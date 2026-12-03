@@ -24,7 +24,8 @@ from .models import Chapter, Download, DownloadKind, DownloadStatus, RootFolder,
 # (a dead SMB mount can block a stat for minutes)
 PATH_TIMEOUT = 10.0
 LOW_SPACE_FRACTION = 0.10
-LOW_SPACE_BYTES = 25 * 1024**3
+# warn below 10% free, or below this much free on any disk however big
+LOW_SPACE_BYTES = 5 * 1024**3
 CRITICAL_SPACE_FRACTION = 0.03
 FAILURES_WARN = 10
 # integration probes are cached so the status page can poll cheaply

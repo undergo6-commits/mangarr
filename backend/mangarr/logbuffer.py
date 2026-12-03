@@ -63,11 +63,21 @@ def log_dir(data_dir: Path) -> Path:
     return path
 
 
+class _ExpectedSkips(logging.Filter):
+    """The download queue and qBittorrent sync now run for as long as there
+    is work, so APScheduler skipping their next 10-second tick is expected,
+    not a problem worth a WARNING every few seconds."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "maximum number of running instances reached" not in record.getMessage()
+
+
 def install(data_dir: Path, level: str) -> None:
     global _installed
     if _installed:
         return
     _installed = True
+    logging.getLogger("apscheduler.scheduler").addFilter(_ExpectedSkips())
     root = logging.getLogger()
     handler.setLevel(logging.DEBUG)
     root.addHandler(handler)
