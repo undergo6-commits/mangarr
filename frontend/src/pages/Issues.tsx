@@ -5,11 +5,13 @@ import type { IssueScanResult, LibraryIssue } from "../api/types";
 import { EmptyState, ErrorNotice, Spinner, Toolbar } from "../components/common";
 import { IssueCard } from "../components/MetadataIssues";
 import { Icon } from "../components/Icon";
+import { useRangeSelection } from "../selection";
 
 export default function Issues() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<"active" | "ignored">("active");
   const ignored = tab === "ignored";
+  const { selected, click, replace } = useRangeSelection<string>();
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["issues", ignored],
     queryFn: () => api.get<LibraryIssue[]>(`/issues?ignored=${ignored}`),
@@ -19,6 +21,22 @@ export default function Issues() {
     queryClient.invalidateQueries({ queryKey: ["issues"] });
     queryClient.invalidateQueries({ queryKey: ["series-issues"] });
   };
+  const bulk = useMutation({
+    mutationFn: (ids: string[]) =>
+      api.post<{ updated: number }>("/issues/bulk-state", { ids, ignored: !ignored }),
+    onSuccess: () => {
+      replace([]);
+      invalidate();
+    },
+  });
+  const switchTab = (next: "active" | "ignored") => {
+    replace([]);
+    setTab(next);
+  };
+  const ids = (data ?? []).map((issue) => issue.id);
+  // only ids still listed count (a scan can remove issues between refetches)
+  const selectedVisible = ids.filter((id) => selected.has(id));
+  const allSelected = ids.length > 0 && selectedVisible.length === ids.length;
   const scan = useMutation({
     mutationFn: () => api.post<IssueScanResult>("/issues/scan"),
     onSuccess: invalidate,
@@ -26,10 +44,10 @@ export default function Issues() {
   return (
     <>
       <Toolbar title="Issues">
-        <button className={`btn${tab === "active" ? " primary" : ""}`} onClick={() => setTab("active")}>
+        <button className={`btn${tab === "active" ? " primary" : ""}`} onClick={() => switchTab("active")}>
           Active
         </button>
-        <button className={`btn${tab === "ignored" ? " primary" : ""}`} onClick={() => setTab("ignored")}>
+        <button className={`btn${tab === "ignored" ? " primary" : ""}`} onClick={() => switchTab("ignored")}>
           Ignored
         </button>
         <button className="btn" disabled={scan.isPending} onClick={() => scan.mutate()}>
@@ -37,7 +55,7 @@ export default function Issues() {
         </button>
       </Toolbar>
       <div className="content issues-page">
-        <ErrorNotice error={error || scan.error} retry={() => void refetch()} />
+        <ErrorNotice error={error || scan.error || bulk.error} retry={() => void refetch()} />
         {scan.data && (
           <div className="scan-banner">
             <strong>Metadata scan complete.</strong> {scan.data.active} active, {scan.data.ignored} ignored.
@@ -50,9 +68,35 @@ export default function Issues() {
             hint={ignored ? "Ignored metadata warnings remain here until fixed." : "Scan metadata to check files now."}
           />
         ) : (
-          <div className="issue-list">
-            {data.map((issue) => <IssueCard key={issue.id} issue={issue} onChanged={invalidate} />)}
-          </div>
+          <>
+            <div className="issue-bulk-actions">
+              <button className="btn" onClick={() => replace(allSelected ? [] : ids)}>
+                {allSelected ? "Clear selected" : "Select all"}
+              </button>
+              <span>{selectedVisible.length} selected</span>
+              <button
+                className="btn primary"
+                disabled={selectedVisible.length === 0 || bulk.isPending}
+                onClick={() => bulk.mutate(selectedVisible)}
+              >
+                {bulk.isPending
+                  ? (ignored ? "Moving…" : "Ignoring…")
+                  : (ignored ? "Move selected to active" : "Ignore selected")}
+              </button>
+              <span className="hint">Shift-click to select a range</span>
+            </div>
+            <div className="issue-list">
+              {data.map((issue) => (
+                <IssueCard
+                  key={issue.id}
+                  issue={issue}
+                  onChanged={invalidate}
+                  selected={selected.has(issue.id)}
+                  onSelect={(shift) => click(ids, issue.id, shift)}
+                />
+              ))}
+            </div>
+          </>
         )}
       </div>
     </>

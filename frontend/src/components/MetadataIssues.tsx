@@ -5,6 +5,7 @@ import { api, ApiError } from "../api/client";
 import type { LibraryIssue } from "../api/types";
 import { chapterLabel, ErrorNotice, Modal } from "./common";
 import { Icon } from "./Icon";
+import { isInteractive, preventShiftTextSelect } from "../selection";
 
 function valueLabel(value: string | null, field: string) {
   if (value == null || value === "") return field === "volume" ? "Remove Volume tag" : "Remove field";
@@ -53,10 +54,13 @@ function IssueReview({ issue, onClose, onChanged }: {
   );
 }
 
-export function IssueCard({ issue, onChanged, compact = false }: {
+export function IssueCard({ issue, onChanged, compact = false, selected = false, onSelect }: {
   issue: LibraryIssue;
   onChanged: () => void;
   compact?: boolean;
+  selected?: boolean;
+  /** When given, the card shows a checkbox; shift=true means range-select. */
+  onSelect?: (shift: boolean) => void;
 }) {
   const [reviewed, setReviewed] = useState<LibraryIssue | null>(null);
   const state = useMutation({
@@ -65,8 +69,24 @@ export function IssueCard({ issue, onChanged, compact = false }: {
   });
   const fileName = issue.file_path.split(/[\\/]/).pop() ?? issue.file_path;
   return (
-    <div className={`issue-card${compact ? " compact" : ""}`}>
-      <div className="issue-icon"><Icon name="warning" /></div>
+    <div
+      className={`issue-card${compact ? " compact" : ""}${onSelect ? " selectable" : ""}${selected ? " selected" : ""}`}
+      onMouseDown={onSelect ? preventShiftTextSelect : undefined}
+      onClick={onSelect ? (e) => { if (!isInteractive(e.target)) onSelect(e.shiftKey); } : undefined}
+    >
+      {onSelect ? (
+        <div className="issue-select">
+          <input
+            type="checkbox"
+            aria-label={`Select ${issue.title}`}
+            checked={selected}
+            onChange={() => {}}
+            onClick={(e) => onSelect(e.shiftKey)}
+          />
+        </div>
+      ) : (
+        <div className="issue-icon"><Icon name="warning" /></div>
+      )}
       <div className="issue-body">
         <div className="issue-heading">
           <strong>{issue.title}</strong>

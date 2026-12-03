@@ -2805,3 +2805,13 @@ select:not([multiple])[size="1"] {
   .issue-change-grid > svg { transform: rotate(90deg); justify-self: center; }
   .comicinfo-fields { grid-template-columns: 1fr; }
 }
+
+/* Fork: range selection in queue and issues ------------------------------ */
+.queue-table tbody tr { cursor: pointer; }
+.queue-table tbody tr.selected td { background: rgba(229, 57, 80, 0.06); }
+.issue-card.selectable { cursor: pointer; }
+.issue-card.selected { background: color-mix(in srgb, var(--warning, #d89b39) 8%, var(--bg-surface)); }
+.issue-select { display: grid; place-items: center; width: 32px; height: 32px; }
+.issue-select input { width: 18px; height: 18px; cursor: pointer; }
+.issue-bulk-actions { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.issue-bulk-actions .hint { color: var(--text-faint); font-size: 0.85em; }

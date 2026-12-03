@@ -337,6 +337,15 @@ class IssueScanOut(BaseModel):
     ignored: int
 
 
+class IssueBulkStateIn(BaseModel):
+    ids: list[str]
+    ignored: bool
+
+
+class IssueBulkStateOut(BaseModel):
+    updated: int
+
+
 class MetadataResult(BaseModel):
     provider: str
     provider_id: str

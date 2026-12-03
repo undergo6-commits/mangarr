@@ -26,6 +26,8 @@ from ..models import Chapter, LibraryIssue, Series
 from ..schemas import (
     ComicInfoOut,
     ComicInfoUpdateIn,
+    IssueBulkStateIn,
+    IssueBulkStateOut,
     IssueResolveIn,
     IssueScanOut,
     LibraryIssueOut,
@@ -248,6 +250,39 @@ async def _locked_issue(session: AsyncSession, issue_id: str):
         if issue is None:
             raise HTTPException(404, "Issue not found")
         yield issue
+
+
+@router.post("/issues/bulk-state", response_model=IssueBulkStateOut)
+async def bulk_issue_state(body: IssueBulkStateIn, session: AsyncSession = Depends(get_session)):
+    """Ignore (or move back to active) many issues in one call. Ids that no
+    longer exist are skipped, since a scan can remove issues at any time."""
+    ids = list(dict.fromkeys(body.ids))
+    if not ids:
+        raise HTTPException(422, "No issue ids given")
+    series_ids = (await session.scalars(
+        select(LibraryIssue.series_id)
+        .join(Series, Series.id == LibraryIssue.series_id)
+        .where(LibraryIssue.public_id.in_(ids), Series.deletion_pending.is_(False))
+        .distinct()
+    )).all()
+    updated = 0
+    for series_id in series_ids:
+        async with series_lock(series_id):
+            issues = (await session.scalars(
+                select(LibraryIssue)
+                .join(Series, Series.id == LibraryIssue.series_id)
+                .where(
+                    LibraryIssue.series_id == series_id,
+                    LibraryIssue.public_id.in_(ids),
+                    Series.deletion_pending.is_(False),
+                )
+            )).all()
+            for issue in issues:
+                if issue.ignored != body.ignored:
+                    issue.ignored = body.ignored
+                    updated += 1
+            await session.commit()
+    return IssueBulkStateOut(updated=updated)
 
 
 @router.post("/issues/{issue_id}/ignore", status_code=204)

@@ -4,10 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { HistoryItem, QueueItem } from "../api/types";
 import { EmptyState, ErrorNotice, Spinner, statusPill, Toolbar } from "../components/common";
+import { isInteractive, preventShiftTextSelect, useRangeSelection } from "../selection";
 
 function Queue() {
   const queryClient = useQueryClient();
-  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const { selected, click, replace } = useRangeSelection<number>();
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["queue"],
     queryFn: () => api.get<QueueItem[]>("/queue"),
@@ -27,7 +28,7 @@ function Queue() {
   const removeSelected = useMutation({
     mutationFn: (ids: number[]) => api.post("/queue/remove", { ids }),
     onSuccess: () => {
-      setSelected(new Set());
+      replace([]);
       queryClient.invalidateQueries({ queryKey: ["queue"] });
     },
   });
@@ -41,14 +42,8 @@ function Queue() {
   const selectedVisible = data.filter((item) => selected.has(item.id)).map((item) => item.id);
   const allSelected = selectedVisible.length === data.length;
 
-  const toggle = (id: number) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+  const ids = data.map((item) => item.id);
+  const toggle = (id: number, shift: boolean) => click(ids, id, shift);
 
   return (
     <>
@@ -57,11 +52,12 @@ function Queue() {
       <div className="table-actions" style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 10 }}>
         <button
           className="btn"
-          onClick={() => setSelected(allSelected ? new Set() : new Set(data.map((i) => i.id)))}
+          onClick={() => replace(allSelected ? [] : ids)}
         >
           {allSelected ? "Clear selected" : "Select all"}
         </button>
         <span>{selectedVisible.length} selected</span>
+        <span style={{ color: "var(--text-faint)", fontSize: "0.85em" }}>Shift-click to select a range</span>
         <button
           className="btn danger"
           disabled={selectedVisible.length === 0 || removeSelected.isPending}
@@ -77,7 +73,7 @@ function Queue() {
               <input
                 type="checkbox"
                 checked={allSelected}
-                onChange={() => setSelected(allSelected ? new Set() : new Set(data.map((i) => i.id)))}
+                onChange={() => replace(allSelected ? [] : ids)}
               />
             </th>
             <th>Title</th>
@@ -90,12 +86,18 @@ function Queue() {
         </thead>
         <tbody>
           {data.map((item) => (
-            <tr key={item.id}>
+            <tr
+              key={item.id}
+              className={selected.has(item.id) ? "selected" : undefined}
+              onMouseDown={preventShiftTextSelect}
+              onClick={(e) => { if (!isInteractive(e.target)) toggle(item.id, e.shiftKey); }}
+            >
               <td className="cell-select">
                 <input
                   type="checkbox"
                   checked={selected.has(item.id)}
-                  onChange={() => toggle(item.id)}
+                  onChange={() => {}}
+                  onClick={(e) => toggle(item.id, e.shiftKey)}
                 />
               </td>
               <td className="cell-qtitle">
