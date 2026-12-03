@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import type { HistoryItem, QueueItem, QueueState } from "../api/types";
 import { EmptyState, ErrorNotice, Spinner, statusPill, Toolbar } from "../components/common";
 import { isInteractive, preventShiftTextSelect, useRangeSelection } from "../selection";
+import { sourceLabel } from "../sources";
 
 function Queue() {
   const queryClient = useQueryClient();
@@ -108,7 +109,7 @@ function Queue() {
                   </div>
                 )}
               </td>
-              <td className="cell-source">{item.source_name}</td>
+              <td className="cell-source">{sourceLabel(item.source_name)}</td>
               <td className="cell-type">
                 <span className={`pill ${item.kind === "torrent" ? "orange" : "blue"}`}>
                   {item.kind}
@@ -187,7 +188,7 @@ function History() {
             </td>
             <td className="cell-series">{ev.series_title}</td>
             <td className="cell-detail" style={{ color: "var(--text-dim)", wordBreak: "break-all" }}>{ev.detail}</td>
-            <td className="cell-source">{ev.source_name}</td>
+            <td className="cell-source">{sourceLabel(ev.source_name)}</td>
             <td className="cell-date" style={{ color: "var(--text-dim)" }}>
               {new Date(ev.created_at).toLocaleString()}
             </td>

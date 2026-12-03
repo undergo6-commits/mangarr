@@ -79,6 +79,13 @@ async def apply_settings(session: AsyncSession) -> dict[str, str]:
     return values
 
 
+def display_name(name: str) -> str:
+    """Fork: a readable source name for logs (Suwayomi sources are suwa-<id>)."""
+    src = DIRECT_SOURCES.get(name)
+    info = getattr(src, "info", None)
+    return info.label if info is not None else name
+
+
 def enabled_direct_sources(values: dict[str, str]) -> list[DirectSource]:
     order = [s.strip() for s in values["source_priority"].split(",") if s.strip()]
     sources = [

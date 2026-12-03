@@ -129,3 +129,14 @@ def test_mangaupdates_type_maps_to_kind():
     assert [series_kind(t) for t in ("Manga", "Manhwa", "Manhua", "Novel", None)] == [
         "manga", "manhwa", "manhua", "other", "",
     ]
+
+
+def test_suwayomi_sources_have_readable_names():
+    assert SourceInfo("1", "Asura Scans (EN)", "en").label == "Asura Scans (EN) · Suwayomi"
+    assert SourceInfo("2", "Flame Comics", "en").label == "Flame Comics (EN) · Suwayomi"
+    suwayomi.sync(registry.DIRECT_SOURCES, {
+        "suwayomi_enabled": "true", "suwayomi_url": "http://suwa:4567",
+        "suwayomi_sources": json.dumps([{"id": "7", "name": "Flame Comics", "lang": "en"}]),
+    })
+    assert registry.display_name("suwa-7") == "Flame Comics (EN) · Suwayomi"
+    assert registry.display_name("asura") == "asura"

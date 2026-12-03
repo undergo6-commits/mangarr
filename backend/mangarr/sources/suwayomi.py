@@ -121,7 +121,11 @@ class SourceInfo:
 
     @property
     def label(self) -> str:
-        lang = f" ({self.lang.upper()})" if self.lang and self.lang not in {"all", "other"} else ""
+        # Suwayomi's display names usually carry the language already
+        # ("Asura Scans (EN)"); only add it when they don't
+        lang = ""
+        if self.lang and self.lang not in {"all", "other"} and not self.name.rstrip().endswith(")"):
+            lang = f" ({self.lang.upper()})"
         return f"{self.name}{lang} · Suwayomi"
 
 

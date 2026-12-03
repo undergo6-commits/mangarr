@@ -35,7 +35,7 @@ import { AutomationModal, monitorModeLabel } from "../components/SeriesAutomatio
 import { RelatedTitles } from "../components/RelatedTitles";
 import { SeriesIssues } from "../components/MetadataIssues";
 import { sanitizeDescription } from "../sanitize";
-import { sourceLabel } from "../sources";
+import { SOURCE_LABELS, sourceLabel } from "../sources";
 
 function InteractiveSearch({
   seriesId,
@@ -204,7 +204,7 @@ function InteractiveSearch({
                   key={source}
                   onClick={() => setActiveSource(source)}
                 >
-                  {source}
+                  {sourceLabel(source)}
                   <span>{sourceCount}</span>
                 </button>
               );
@@ -323,7 +323,7 @@ function VolumeResyncModal({
 }) {
   const selected =
     preview.candidates.find((c) => c.source === source) ?? preview.candidates[0];
-  const sourceLabel = (value: string) => value === "auto" ? "Recommended merge" : value;
+  const sourceLabel = (value: string) => value === "auto" ? "Recommended merge" : (SOURCE_LABELS[value] ?? value);
   const vol = (v: number | null) => (v == null ? "—" : `Vol. ${v}`);
   const bestHasChanges = preview.candidates[0]?.has_changes;
   // when nothing would change, the interesting view is the mapping itself
@@ -1540,7 +1540,7 @@ export default function SeriesDetail() {
             <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               {series.source_links.map((sl) => (
                 <span className="tag" key={sl.id} title={sl.external_title}>
-                  <Icon name="link" /> {sl.source_name}
+                  <Icon name="link" /> {sourceLabel(sl.source_name)}
                 </span>
               ))}
               <button className="btn sm" onClick={() => setShowSources(true)}>

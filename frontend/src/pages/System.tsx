@@ -323,7 +323,7 @@ export function SystemBlocklist() {
                 <button className="btn sm" disabled={retrySource.isPending} onClick={() => retrySource.mutate(c.source_name)}>
                   Retry now
                 </button>
-                <span><strong>{c.source_name}</strong> failed recently and is skipped for another {c.minutes_left} min.</span>
+                <span><strong>{sourceLabel(c.source_name)}</strong> failed recently and is skipped for another {c.minutes_left} min.</span>
               </div>
             </div>
           ))}
@@ -365,7 +365,7 @@ export function SystemBlocklist() {
                     {item.series_id ? <Link to={`/series/${item.series_id}`}>{item.series_title}</Link> : item.title}
                     {item.chapter_number != null && <span className="health-help"> · {chapterLabel(item.chapter_number)}</span>}
                   </td>
-                  <td>{item.source_name}</td>
+                  <td>{sourceLabel(item.source_name)}</td>
                   <td className="health-help" style={{ wordBreak: "break-word" }}>
                     {item.transient && <span className="pill gray" style={{ marginRight: 6 }}>temporary</span>}
                     {item.error}
@@ -450,7 +450,7 @@ export function SystemStats() {
               <tbody>
                 {data.sources.map((s) => (
                   <tr key={s.source_name}>
-                    <td>{s.source_name}</td>
+                    <td>{sourceLabel(s.source_name)}</td>
                     <td>{s.chapters_on_disk.toLocaleString()}</td>
                     <td>{s.imported_30d.toLocaleString()}</td>
                     <td style={s.failed_30d > s.imported_30d && s.failed_30d > 0 ? { color: "var(--warning)" } : undefined}>

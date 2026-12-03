@@ -1442,7 +1442,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
     await session.commit()
     await session.refresh(dl)
     log.info("direct download %d started from %s: %r ch %g",
-             download_id, source_name, series.title, chapter.number)
+             download_id, registry.display_name(source_name), series.title, chapter.number)
 
     async def on_progress(done: int, total: int) -> None:
         nonlocal last_progress_commit, last_activity
@@ -1578,7 +1578,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         log.info(
             "direct download %d done from %s: %r ch %g — download %.1fs, waited %.1fs "
             "for the library lock, install %.1fs",
-            download_id, source_name, series.title, chapter.number,
+            download_id, registry.display_name(source_name), series.title, chapter.number,
             downloaded_at - started_at, locked_at - downloaded_at,
             time.monotonic() - locked_at,
         )
