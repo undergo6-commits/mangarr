@@ -50,7 +50,7 @@ async def get_health(session: AsyncSession = Depends(get_session)):
 @router.post("/system/health/recheck", response_model=list[CheckOut])
 async def recheck_health(session: AsyncSession = Depends(get_session)):
     health.clear_probe_cache()
-    return await get_health(session)
+    return [CheckOut(**vars(check)) for check in await health.run_checks(session, fresh=True)]
 
 
 @router.get("/system/diskspace", response_model=list[DiskOut])
@@ -356,7 +356,9 @@ async def calculate_sizes(session: AsyncSession = Depends(get_session)):
 
     async def run() -> None:
         global _sizes, _sizes_at
-        _sizes = await asyncio.to_thread(health.library_size, paths)
+        from ..workers import BACKGROUND, run_in
+
+        _sizes = await run_in(BACKGROUND, health.library_size, paths)
         _sizes_at = datetime.now(timezone.utc)
 
     _sizes_task = asyncio.create_task(run(), name="library-sizes")

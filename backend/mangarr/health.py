@@ -19,6 +19,7 @@ from .download.qbittorrent import test_connection as qbt_test
 from .jobs import tasks
 from .library.scanner import root_unavailable
 from .models import Chapter, Download, DownloadKind, DownloadStatus, RootFolder, Series
+from .workers import PROBES, run_in
 
 # a path that does not answer within this long is reported as unavailable
 # (a dead SMB mount can block a stat for minutes)
@@ -53,7 +54,8 @@ class DiskInfo:
 
 
 async def _with_timeout(fn, *args):
-    return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=PATH_TIMEOUT)
+    # own pool: a stalled mount ties up probe threads, never file work
+    return await asyncio.wait_for(run_in(PROBES, fn, *args), timeout=PATH_TIMEOUT)
 
 
 async def disk_space(session: AsyncSession) -> list[DiskInfo]:
@@ -92,7 +94,23 @@ def clear_probe_cache() -> None:
     _probe_cache.clear()
 
 
-async def run_checks(session: AsyncSession) -> list[Check]:
+# one result is shared for this long, however many browser tabs poll it
+CHECKS_TTL = 30.0
+_checks_cache: tuple[float, list] | None = None
+_checks_lock = asyncio.Lock()
+
+
+async def run_checks(session: AsyncSession, fresh: bool = False) -> list[Check]:
+    global _checks_cache
+    async with _checks_lock:
+        if not fresh and _checks_cache and time.monotonic() - _checks_cache[0] < CHECKS_TTL:
+            return _checks_cache[1]
+        checks = await _run_checks(session)
+        _checks_cache = (time.monotonic(), checks)
+        return checks
+
+
+async def _run_checks(session: AsyncSession) -> list[Check]:
     checks: list[Check] = []
     values = await settings_service.get_all(session)
     now = datetime.now(timezone.utc)
@@ -207,7 +225,7 @@ async def run_checks(session: AsyncSession) -> list[Check]:
         ))
     if values.get("backup_enabled") == "true":
         hours = max(1, int(values.get("backup_interval_hours") or 24))
-        latest = await asyncio.to_thread(maintenance.latest_scheduled)
+        latest = await run_in(PROBES, maintenance.latest_scheduled)
         overdue = timedelta(hours=hours * 2 + 1)
         if latest is None:
             if now - STARTED > overdue:

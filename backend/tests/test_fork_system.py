@@ -83,6 +83,7 @@ async def test_health_flags_missing_root_and_paused_queue(session, tmp_path, mon
     from mangarr.models import Setting
 
     monkeypatch.setattr(config, "data_dir", tmp_path)
+    monkeypatch.setattr(health, "_checks_cache", None)
 
     missing = RootFolder(path=str(tmp_path / "not-mounted"))
     present = RootFolder(path=str(tmp_path))
@@ -150,3 +151,36 @@ def test_library_size_walks_folders(tmp_path):
     (tmp_path / "A" / "c1.cbz").write_bytes(b"x" * 10)
     (tmp_path / "A" / "c2.cbz").write_bytes(b"x" * 5)
     assert health.library_size([str(tmp_path)]) == {str(tmp_path): (15, 2)}
+
+
+async def test_health_results_are_shared_for_a_short_while(session, tmp_path, monkeypatch):
+    from mangarr.config import config
+
+    monkeypatch.setattr(config, "data_dir", tmp_path)
+    monkeypatch.setattr(health, "_checks_cache", None)
+    runs = []
+    real = health._run_checks
+
+    async def counted(db):
+        runs.append(1)
+        return await real(db)
+
+    monkeypatch.setattr(health, "_run_checks", counted)
+    await health.run_checks(session)
+    await health.run_checks(session)
+    assert len(runs) == 1
+    await health.run_checks(session, fresh=True)
+    assert len(runs) == 2
+
+
+async def test_file_work_gets_its_own_larger_pool():
+    import asyncio
+    import threading
+
+    from mangarr import workers
+
+    workers.install_default_pool()
+    names = await asyncio.gather(*(asyncio.to_thread(lambda: threading.current_thread().name) for _ in range(3)))
+    assert all(name.startswith("mangarr-file") for name in names)
+    probe = await workers.run_in(workers.PROBES, lambda: threading.current_thread().name)
+    assert probe.startswith("mangarr-probe")

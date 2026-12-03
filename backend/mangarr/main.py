@@ -53,6 +53,8 @@ async def lifespan(app: FastAPI):
     # here, before anything opens it
     from . import logbuffer
     from .maintenance import apply_pending_restore
+    from .workers import install_default_pool
+    install_default_pool()  # fork: larger pool for file work (see workers.py)
     logbuffer.install(config.data_dir, config.log_level)
     apply_pending_restore()
     await init_db()
