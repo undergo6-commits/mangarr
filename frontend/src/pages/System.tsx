@@ -9,6 +9,7 @@ import { chapterLabel, EmptyState, ErrorNotice, formatBytes, Spinner, Toolbar } 
 import { Icon } from "../components/Icon";
 import { useRangeSelection } from "../selection";
 import { sourceLabel } from "../sources";
+import { useConfirm } from "../components/Confirm";
 
 const TABS = [
   ["status", "Status"],
@@ -496,6 +497,7 @@ export function SystemCleanup() {
   const queryClient = useQueryClient();
   const { selected, click, replace } = useRangeSelection<number>();
   const [showSkipped, setShowSkipped] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
   const { data, error } = useQuery({
     queryKey: ["cleanup"],
     queryFn: () => api.get<CleanupState>("/system/cleanup"),
@@ -593,8 +595,8 @@ export function SystemCleanup() {
                       <>
                         <div className="health-help">{f.with_files.length}: {numberList(f.with_files, 6)}</div>
                         <button className="btn sm danger" disabled={deleteFiles.isPending}
-                          onClick={() => {
-                            if (window.confirm(`Delete ${f.with_files.length} file(s) of "${f.title}" (chapters ${numberList(f.with_files, 20)}) and remove those chapters? The whole chapters are then downloaded from a source that numbers normally.`)) {
+                          onClick={async () => {
+                            if (await confirm(`Delete ${f.with_files.length} file(s) of "${f.title}" (chapters ${numberList(f.with_files, 20)}) and remove those chapters?\n\nThe whole chapters are then downloaded from a source that numbers normally.`, "Delete files")) {
                               deleteFiles.mutate(f.series_id);
                             }
                           }}>
@@ -609,6 +611,7 @@ export function SystemCleanup() {
           </table>
         </>
       )}
+      {confirmDialog}
       {data && data.skipped.length > 0 && (
         <section className="settings-section">
           <button className="btn sm" onClick={() => setShowSkipped(!showSkipped)}>

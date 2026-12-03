@@ -7,6 +7,7 @@ import type { Settings as SettingsType, SuwayomiExtension, SuwayomiSource, Suway
 import { ErrorNotice, Spinner, Toggle } from "./common";
 import { Icon } from "./Icon";
 import { SOURCE_LABELS } from "../sources";
+import { useConfirm } from "./Confirm";
 
 export function useSuwayomiLabels() {
   // merged into SOURCE_LABELS so every source list shows readable names
@@ -179,6 +180,7 @@ function Extensions() {
   const [filter, setFilter] = useState("");
   const [lang, setLang] = useState("en");
   const [refresh, setRefresh] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
   const { data, isLoading, error, isFetching } = useQuery({
     queryKey: ["suwayomi-extensions", lang, refresh],
     queryFn: () => api.get<SuwayomiExtension[]>(`/suwayomi/extensions?lang=${lang}&refresh=${refresh}`),
@@ -195,6 +197,7 @@ function Extensions() {
   const rows = (data ?? []).filter((e) => !filter || e.name.toLowerCase().includes(filter.toLowerCase()));
   return (
     <>
+      {confirmDialog}
       <div className="log-filters">
         <input placeholder="Filter extensions…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <select value={lang} onChange={(e) => setLang(e.target.value)}>
@@ -227,8 +230,8 @@ function Extensions() {
                   <button className="btn sm primary" disabled={act.isPending} onClick={() => act.mutate({ pkg: e.pkg_name, action: "update" })}>Update</button>
                 )}
                 {e.installed ? (
-                  <button className="btn sm" disabled={act.isPending} onClick={() => {
-                    if (window.confirm(`Uninstall ${e.name}? Series linked to its sources stop downloading from it.`)) {
+                  <button className="btn sm" disabled={act.isPending} onClick={async () => {
+                    if (await confirm(`Uninstall ${e.name}? Series linked to its sources stop downloading from it.`, "Uninstall")) {
                       act.mutate({ pkg: e.pkg_name, action: "uninstall" });
                     }
                   }}>Uninstall</button>

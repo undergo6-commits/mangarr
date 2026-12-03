@@ -7,6 +7,7 @@ import type { DatabaseBackup, DatabaseInfo } from "../api/types";
 import { ErrorNotice, formatBytes, Modal, Spinner, Toolbar } from "../components/common";
 import { Icon } from "../components/Icon";
 import { SystemTabs } from "./System";
+import { useConfirm } from "../components/Confirm";
 
 const KIND_LABEL: Record<DatabaseBackup["kind"], string> = {
   scheduled: "Scheduled",
@@ -21,6 +22,7 @@ export default function Database() {
   const [restoring, setRestoring] = useState<DatabaseBackup | null>(null);
   const [restartNote, setRestartNote] = useState("");
   const [message, setMessage] = useState("");
+  const [confirm, confirmDialog] = useConfirm();
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["database"],
     queryFn: () => api.get<DatabaseInfo>("/system/database"),
@@ -183,7 +185,7 @@ export default function Database() {
                             <button
                               className="btn sm danger"
                               disabled={busy || remove.isPending}
-                              onClick={() => { if (window.confirm(`Delete ${b.name}?`)) remove.mutate(b.name); }}
+                              onClick={async () => { if (await confirm(`Delete backup ${b.name}?`)) remove.mutate(b.name); }}
                             >Delete</button>
                           </div>
                         </td>
@@ -208,6 +210,7 @@ export default function Database() {
           </>
         )}
       </div>
+      {confirmDialog}
       {restoring && (
         <Modal title="Restore backup" onClose={() => setRestoring(null)}>
           <p>
