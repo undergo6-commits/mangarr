@@ -2,7 +2,7 @@ import { Icon, type IconName } from "./Icon";
 import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, appVersion } from "../api/client";
-import type { LibraryIssue, QueueItem } from "../api/types";
+import type { HealthCheck, LibraryIssue, QueueItem } from "../api/types";
 import { paletteShortcut } from "./CommandPalette";
 
 const items: { to: string; label: string; icon: IconName }[] = [
@@ -13,7 +13,7 @@ const items: { to: string; label: string; icon: IconName }[] = [
   { to: "/wanted", label: "Wanted", icon: "wanted" },
   { to: "/issues", label: "Issues", icon: "warning" },
   { to: "/settings", label: "Settings", icon: "settings" },
-  { to: "/system/database", label: "Database", icon: "database" },
+  { to: "/system", label: "System", icon: "database" },
 ];
 
 export default function Sidebar({ onSearch }: { onSearch: () => void }) {
@@ -27,6 +27,14 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
     queryFn: () => api.get<LibraryIssue[]>("/issues?ignored=false"),
     refetchInterval: 30000,
   });
+
+  const { data: health } = useQuery({
+    queryKey: ["health"],
+    queryFn: () => api.get<HealthCheck[]>("/system/health"),
+    refetchInterval: 60000,
+  });
+  const problems = (health ?? []).filter((c) => c.level !== "info");
+  const healthError = problems.some((c) => c.level === "error");
 
   return (
     <div className="sidebar">
@@ -54,6 +62,11 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
             )}
             {item.to === "/issues" && issues && issues.length > 0 && (
               <span className="nav-badge warning">{issues.length}</span>
+            )}
+            {item.to === "/system" && problems.length > 0 && (
+              <span className={`nav-badge${healthError ? " error" : " warning"}`} title="Health checks need attention">
+                {problems.length}
+              </span>
             )}
           </NavLink>
         ))}

@@ -15,6 +15,11 @@ const PAGES = [
   { to: "/wanted", label: "Wanted", keywords: "missing chapters" },
   { to: "/issues", label: "Issues", keywords: "metadata comicinfo warnings ignored" },
   { to: "/settings", label: "Settings", keywords: "sources kavita qbittorrent root folders" },
+  { to: "/system/status", label: "System status", keywords: "health disk space problems" },
+  { to: "/system/tasks", label: "System tasks", keywords: "jobs scheduler run scan" },
+  { to: "/system/logs", label: "Logs", keywords: "errors log file" },
+  { to: "/system/blocklist", label: "Blocklist", keywords: "failed cooldown blocked releases" },
+  { to: "/system/stats", label: "Statistics", keywords: "stats counts size sources" },
   { to: "/system/database", label: "Database", keywords: "backup restore vacuum compact cleanup sqlite" },
 ];
 

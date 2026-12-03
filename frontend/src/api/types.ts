@@ -75,6 +75,77 @@ export interface DatabaseInfo {
   backups: DatabaseBackup[];
 }
 
+export interface HealthCheck {
+  level: "error" | "warning" | "info";
+  source: string;
+  message: string;
+  help: string;
+}
+
+export interface DiskSpace {
+  path: string;
+  label: string;
+  total: number;
+  free: number;
+  available: boolean;
+  error: string;
+}
+
+export interface SystemTask {
+  id: string;
+  name: string;
+  interval: string;
+  next_run: string | null;
+  last_started: string | null;
+  last_finished: string | null;
+  last_duration: number | null;
+  last_error: string;
+  running: boolean;
+}
+
+export interface LogEntry {
+  id: number;
+  time: string;
+  level: string;
+  logger: string;
+  message: string;
+  exception: string;
+}
+
+export interface BlockItem {
+  id: number;
+  series_id: number | null;
+  series_title: string;
+  chapter_number: number | null;
+  source_name: string;
+  kind: string;
+  title: string;
+  error: string;
+  transient: boolean;
+  failed_at: string;
+  expires_at: string;
+}
+
+export interface Blocklist {
+  items: BlockItem[];
+  cooldowns: { source_name: string; minutes_left: number }[];
+}
+
+export interface SystemStats {
+  series_total: number;
+  series_by_status: Record<string, number>;
+  series_monitored: number;
+  chapters_total: number;
+  chapters_downloaded: number;
+  chapters_missing_monitored: number;
+  imported_7d: number;
+  imported_30d: number;
+  roots: { id: number; path: string; series: number; chapters_downloaded: number; size_bytes: number | null; files: number | null }[];
+  sources: { source_name: string; imported_30d: number; failed_30d: number; chapters_on_disk: number }[];
+  sizes_calculated_at: string | null;
+  sizes_running: boolean;
+}
+
 export interface LibraryIssue {
   id: string;
   revision: string;

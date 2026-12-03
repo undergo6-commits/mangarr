@@ -21,6 +21,7 @@ from .api import (
     series,
     settings,
     system,
+    sysinfo,
 )
 from .api.deps import get_api_key, require_api_access
 from .browser_setup import load_browser_login, prepare_environment_login
@@ -49,7 +50,9 @@ async def lifespan(app: FastAPI):
             log.info("Open Mangarr on a trusted network to create the browser login.")
     # Fork: a restore staged from System → Database replaces the database
     # here, before anything opens it
+    from . import logbuffer
     from .maintenance import apply_pending_restore
+    logbuffer.install(config.data_dir, config.log_level)
     apply_pending_restore()
     await init_db()
     app.state.environment_login = await prepare_environment_login()
@@ -75,6 +78,7 @@ api.include_router(settings.router)
 api.include_router(apikeys.router)
 api.include_router(system.router)
 api.include_router(database.router)
+api.include_router(sysinfo.router)
 app.mount("/api/v1", api)
 
 

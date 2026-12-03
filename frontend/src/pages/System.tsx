@@ -1,0 +1,465 @@
+// Fork: System pages — Status, Tasks, Logs, Blocklist, Statistics (Database
+// lives in Database.tsx and shares the tab bar).
+import { useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, NavLink } from "react-router-dom";
+import { api, apiDownload } from "../api/client";
+import type { Blocklist, DiskSpace, HealthCheck, LogEntry, SystemStats as Stats, SystemTask } from "../api/types";
+import { chapterLabel, EmptyState, ErrorNotice, formatBytes, Spinner, Toolbar } from "../components/common";
+import { Icon } from "../components/Icon";
+import { useRangeSelection } from "../selection";
+
+const TABS = [
+  ["status", "Status"],
+  ["tasks", "Tasks"],
+  ["logs", "Logs"],
+  ["blocklist", "Blocklist"],
+  ["stats", "Statistics"],
+  ["database", "Database"],
+] as const;
+
+export function SystemTabs() {
+  return (
+    <div className="system-tabs">
+      {TABS.map(([path, label]) => (
+        <NavLink key={path} to={`/system/${path}`} className={({ isActive }) => `btn${isActive ? " primary" : ""}`}>
+          {label}
+        </NavLink>
+      ))}
+    </div>
+  );
+}
+
+function Page({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+  return (
+    <>
+      <Toolbar title="System">
+        <SystemTabs />
+        {actions}
+      </Toolbar>
+      <div className="content system-page">{children}</div>
+    </>
+  );
+}
+
+function when(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleString() : "—";
+}
+
+function ago(iso: string | null): string {
+  if (!iso) return "never";
+  const seconds = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return `${Math.max(0, seconds)}s ago`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
+  return `${Math.round(seconds / 86400)} d ago`;
+}
+
+function duration(seconds: number | null): string {
+  if (seconds == null) return "—";
+  if (seconds < 1) return "<1s";
+  if (seconds < 120) return `${Math.round(seconds)}s`;
+  return `${Math.round(seconds / 60)} min`;
+}
+
+// ---- Status --------------------------------------------------------------
+
+const LEVEL_PILL: Record<string, string> = { error: "red", warning: "orange", info: "blue" };
+
+export function SystemStatus() {
+  const queryClient = useQueryClient();
+  const health = useQuery({
+    queryKey: ["health"],
+    queryFn: () => api.get<HealthCheck[]>("/system/health"),
+    refetchInterval: 60000,
+  });
+  const disks = useQuery({
+    queryKey: ["diskspace"],
+    queryFn: () => api.get<DiskSpace[]>("/system/diskspace"),
+    refetchInterval: 60000,
+  });
+  const recheck = useMutation({
+    mutationFn: () => api.post<HealthCheck[]>("/system/health/recheck"),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["health"], data);
+      void disks.refetch();
+    },
+  });
+  return (
+    <Page actions={
+      <button className="btn" disabled={recheck.isPending} onClick={() => recheck.mutate()}>
+        <Icon name="refresh" /> {recheck.isPending ? "Checking…" : "Check again"}
+      </button>
+    }>
+      <ErrorNotice error={health.error || disks.error || recheck.error} />
+      <section className="settings-section">
+        <h3>Health</h3>
+        {health.isLoading ? <Spinner /> : !health.data || health.data.length === 0 ? (
+          <p className="health-ok"><Icon name="check" /> No problems found.</p>
+        ) : (
+          <div className="health-list">
+            {health.data.map((check, i) => (
+              <div key={i} className={`health-item ${check.level}`}>
+                <span className={`pill ${LEVEL_PILL[check.level] ?? "gray"}`}>{check.source}</span>
+                <div>
+                  <div>{check.message}</div>
+                  {check.help && <div className="health-help">{check.help}</div>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+      <section className="settings-section">
+        <h3>Disk space</h3>
+        {disks.isLoading ? <Spinner /> : (
+          <table className="data-table">
+            <thead>
+              <tr><th>Location</th><th style={{ width: 280 }}>Used</th><th style={{ width: 110 }}>Free</th><th style={{ width: 110 }}>Total</th></tr>
+            </thead>
+            <tbody>
+              {(disks.data ?? []).map((d) => {
+                const used = d.total ? (d.total - d.free) / d.total : 0;
+                const tone = used > 0.97 ? "var(--danger)" : used > 0.9 ? "var(--warning)" : "var(--success)";
+                return (
+                  <tr key={d.path}>
+                    <td>
+                      <div>{d.path}</div>
+                      <div className="health-help">{d.label}</div>
+                    </td>
+                    <td>
+                      {d.available ? (
+                        <div className="disk-bar" title={`${Math.round(used * 100)}% used`}>
+                          <div style={{ width: `${Math.round(used * 100)}%`, background: tone }} />
+                          <span>{Math.round(used * 100)}%</span>
+                        </div>
+                      ) : <span style={{ color: "var(--danger)" }}>{d.error}</span>}
+                    </td>
+                    <td>{d.available ? formatBytes(d.free) : "—"}</td>
+                    <td>{d.available ? formatBytes(d.total) : "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+        <p className="section-hint">
+          Several SMB shares on the same drive show the same numbers: they are one disk.
+        </p>
+      </section>
+    </Page>
+  );
+}
+
+// ---- Tasks ---------------------------------------------------------------
+
+export function SystemTasks() {
+  const queryClient = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["system-tasks"],
+    queryFn: () => api.get<SystemTask[]>("/system/tasks"),
+    refetchInterval: 3000,
+  });
+  const run = useMutation({
+    mutationFn: (id: string) => api.post(`/system/tasks/${id}/run`),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["system-tasks"] }),
+  });
+  return (
+    <Page>
+      <ErrorNotice error={error || run.error} />
+      {isLoading ? <Spinner /> : (
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Task</th>
+              <th style={{ width: 120 }}>Schedule</th>
+              <th style={{ width: 130 }}>Last run</th>
+              <th style={{ width: 90 }}>Took</th>
+              <th style={{ width: 180 }}>Next run</th>
+              <th style={{ width: 120 }}></th>
+            </tr>
+          </thead>
+          <tbody>
+            {(data ?? []).map((task) => (
+              <tr key={task.id}>
+                <td>
+                  <div>{task.name}</div>
+                  {task.last_error && <div className="health-help" style={{ color: "var(--danger)" }}>{task.last_error}</div>}
+                </td>
+                <td>{task.interval}</td>
+                <td title={when(task.last_started)}>{task.running ? <span className="pill blue">running</span> : ago(task.last_finished)}</td>
+                <td>{task.running ? "…" : duration(task.last_duration)}</td>
+                <td>{task.next_run ? when(task.next_run) : "—"}</td>
+                <td>
+                  <button
+                    className="btn sm"
+                    disabled={task.running || (run.isPending && run.variables === task.id)}
+                    onClick={() => run.mutate(task.id)}
+                  >
+                    <Icon name="refresh" size={16} /> Run now
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="section-hint">
+        "Last run" counts runs since Mangarr last started. Frequent jobs (queue, qBittorrent)
+        run every few seconds, so their numbers change constantly.
+      </p>
+    </Page>
+  );
+}
+
+// ---- Logs ----------------------------------------------------------------
+
+export function SystemLogs() {
+  const [level, setLevel] = useState("INFO");
+  const [text, setText] = useState("");
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+  const { data, isLoading, error, refetch, isFetching } = useQuery({
+    queryKey: ["logs", level, search],
+    queryFn: () => api.get<LogEntry[]>(`/system/logs?level=${level}&q=${encodeURIComponent(search)}&limit=1000`),
+    refetchInterval: 10000,
+  });
+  const download = useMutation({ mutationFn: () => apiDownload("/system/logs/file", "mangarr.log") });
+  return (
+    <Page actions={
+      <button className="btn" onClick={() => download.mutate()} disabled={download.isPending}>
+        <Icon name="download" /> Download log file
+      </button>
+    }>
+      <form className="log-filters" onSubmit={(e) => { e.preventDefault(); setSearch(text); }}>
+        <select value={level} onChange={(e) => setLevel(e.target.value)}>
+          <option value="DEBUG">All</option>
+          <option value="INFO">Info and above</option>
+          <option value="WARNING">Warnings and errors</option>
+          <option value="ERROR">Errors only</option>
+        </select>
+        <input placeholder="Search messages…" value={text} onChange={(e) => setText(e.target.value)} />
+        <button className="btn" type="submit"><Icon name="search" /> Search</button>
+        {search && <button className="btn" type="button" onClick={() => { setText(""); setSearch(""); }}>Clear</button>}
+        <button className="btn" type="button" onClick={() => void refetch()} disabled={isFetching}>
+          <Icon name="refresh" /> Refresh
+        </button>
+      </form>
+      <ErrorNotice error={error || download.error} />
+      {isLoading ? <Spinner /> : !data || data.length === 0 ? (
+        <EmptyState icon="history" title="No log entries" hint="Only entries since Mangarr last started are kept here; the log file has more." />
+      ) : (
+        <table className="data-table log-table">
+          <thead>
+            <tr><th style={{ width: 170 }}>Time</th><th style={{ width: 90 }}>Level</th><th style={{ width: 200 }}>Component</th><th>Message</th></tr>
+          </thead>
+          <tbody>
+            {data.map((entry) => (
+              <tr key={entry.id} className={`log-${entry.level.toLowerCase()}`}
+                onClick={() => entry.exception && setOpen(open === entry.id ? null : entry.id)}
+                style={entry.exception ? { cursor: "pointer" } : undefined}>
+                <td>{new Date(entry.time).toLocaleString()}</td>
+                <td><span className={`pill ${entry.level === "ERROR" || entry.level === "CRITICAL" ? "red" : entry.level === "WARNING" ? "orange" : "gray"}`}>{entry.level}</span></td>
+                <td className="log-logger">{entry.logger.replace(/^mangarr\./, "")}</td>
+                <td>
+                  <div className="log-message">{entry.message}{entry.exception && <span className="log-more"> (click for details)</span>}</div>
+                  {open === entry.id && <pre className="log-exception">{entry.exception}</pre>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Page>
+  );
+}
+
+// ---- Blocklist -----------------------------------------------------------
+
+export function SystemBlocklist() {
+  const queryClient = useQueryClient();
+  const { selected, click, replace } = useRangeSelection<number>();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["blocklist"],
+    queryFn: () => api.get<Blocklist>("/system/blocklist"),
+    refetchInterval: 30000,
+  });
+  const clear = useMutation({
+    mutationFn: (ids: number[]) => api.post<{ cleared: number }>("/system/blocklist/clear", { ids }),
+    onSuccess: () => {
+      replace([]);
+      queryClient.invalidateQueries({ queryKey: ["blocklist"] });
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+  });
+  const retrySource = useMutation({
+    mutationFn: (name: string) => api.post(`/system/sources/${encodeURIComponent(name)}/retry`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["blocklist"] });
+      queryClient.invalidateQueries({ queryKey: ["health"] });
+    },
+  });
+  const items = data?.items ?? [];
+  const ids = items.map((i) => i.id);
+  const selectedVisible = ids.filter((id) => selected.has(id));
+  const allSelected = ids.length > 0 && selectedVisible.length === ids.length;
+  return (
+    <Page>
+      <ErrorNotice error={error || clear.error || retrySource.error} />
+      <p className="section-hint">
+        A chapter that failed on a source isn't retried there until the block expires (2 hours for
+        temporary errors, 7 days otherwise); other sources are still tried. Unblocking lets the next
+        "Check for new chapters" run try it again.
+      </p>
+      {data && data.cooldowns.length > 0 && (
+        <section className="settings-section">
+          <h3>Sources sitting out</h3>
+          {data.cooldowns.map((c) => (
+            <div key={c.source_name} className="db-actions" style={{ marginBottom: 8 }}>
+              <div>
+                <button className="btn sm" disabled={retrySource.isPending} onClick={() => retrySource.mutate(c.source_name)}>
+                  Retry now
+                </button>
+                <span><strong>{c.source_name}</strong> failed recently and is skipped for another {c.minutes_left} min.</span>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+      {isLoading ? <Spinner /> : items.length === 0 ? (
+        <EmptyState icon="check" title="Nothing is blocked" />
+      ) : (
+        <>
+          <div className="issue-bulk-actions">
+            <button className="btn" onClick={() => replace(allSelected ? [] : ids)}>{allSelected ? "Clear selected" : "Select all"}</button>
+            <span>{selectedVisible.length} selected</span>
+            <button className="btn primary" disabled={selectedVisible.length === 0 || clear.isPending}
+              onClick={() => clear.mutate(selectedVisible)}>
+              {clear.isPending ? "Unblocking…" : "Unblock selected"}
+            </button>
+            <span className="hint">Shift-click to select a range</span>
+          </div>
+          <table className="data-table queue-table">
+            <thead>
+              <tr>
+                <th style={{ width: 34 }}></th>
+                <th>Series / chapter</th>
+                <th style={{ width: 120 }}>Source</th>
+                <th>Error</th>
+                <th style={{ width: 150 }}>Unblocks</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <tr key={item.id} className={selected.has(item.id) ? "selected" : undefined}
+                  onClick={(e) => { if (!(e.target as Element).closest("a, input")) click(ids, item.id, e.shiftKey); }}
+                  onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}>
+                  <td className="cell-select">
+                    <input type="checkbox" checked={selected.has(item.id)} onChange={() => {}}
+                      onClick={(e) => { e.stopPropagation(); click(ids, item.id, e.shiftKey); }} />
+                  </td>
+                  <td>
+                    {item.series_id ? <Link to={`/series/${item.series_id}`}>{item.series_title}</Link> : item.title}
+                    {item.chapter_number != null && <span className="health-help"> · {chapterLabel(item.chapter_number)}</span>}
+                  </td>
+                  <td>{item.source_name}</td>
+                  <td className="health-help" style={{ wordBreak: "break-word" }}>
+                    {item.transient && <span className="pill gray" style={{ marginRight: 6 }}>temporary</span>}
+                    {item.error}
+                  </td>
+                  <td title={when(item.expires_at)}>{new Date(item.expires_at).toLocaleDateString()} {new Date(item.expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </Page>
+  );
+}
+
+// ---- Statistics ----------------------------------------------------------
+
+export function SystemStats() {
+  const queryClient = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["stats"],
+    queryFn: () => api.get<Stats>("/system/stats"),
+    refetchInterval: (query) => (query.state.data?.sizes_running ? 3000 : 60000),
+  });
+  const sizes = useMutation({
+    mutationFn: () => api.post("/system/stats/sizes"),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["stats"] }),
+  });
+  const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—");
+  return (
+    <Page actions={
+      <button className="btn" disabled={sizes.isPending || data?.sizes_running} onClick={() => sizes.mutate()}>
+        <Icon name="scan" /> {data?.sizes_running ? "Measuring…" : "Measure folder sizes"}
+      </button>
+    }>
+      <ErrorNotice error={error || sizes.error} />
+      {isLoading || !data ? <Spinner /> : (
+        <>
+          <div className="stat-tiles">
+            <div><span>Series</span><strong>{data.series_total.toLocaleString()}</strong><small>{data.series_monitored.toLocaleString()} monitored</small></div>
+            <div><span>Chapters on disk</span><strong>{data.chapters_downloaded.toLocaleString()}</strong><small>{pct(data.chapters_downloaded, data.chapters_total)} of {data.chapters_total.toLocaleString()} known</small></div>
+            <div><span>Missing (monitored)</span><strong>{data.chapters_missing_monitored.toLocaleString()}</strong><small><Link to="/wanted">Wanted</Link></small></div>
+            <div><span>Imported</span><strong>{data.imported_7d.toLocaleString()}</strong><small>last 7 days · {data.imported_30d.toLocaleString()} in 30</small></div>
+          </div>
+
+          <section className="settings-section">
+            <h3>Series by status</h3>
+            <div className="status-chips">
+              {Object.entries(data.series_by_status).sort((a, b) => b[1] - a[1]).map(([status, count]) => (
+                <span key={status} className="pill gray">{status.replace(/_/g, " ")}: {count.toLocaleString()}</span>
+              ))}
+            </div>
+          </section>
+
+          <section className="settings-section">
+            <h3>Root folders</h3>
+            <table className="data-table">
+              <thead><tr><th>Folder</th><th style={{ width: 90 }}>Series</th><th style={{ width: 140 }}>Chapters on disk</th><th style={{ width: 110 }}>Files</th><th style={{ width: 110 }}>Size</th></tr></thead>
+              <tbody>
+                {data.roots.map((root) => (
+                  <tr key={root.id}>
+                    <td>{root.path}</td>
+                    <td>{root.series.toLocaleString()}</td>
+                    <td>{root.chapters_downloaded.toLocaleString()}</td>
+                    <td>{root.files == null ? "—" : root.files.toLocaleString()}</td>
+                    <td>{root.size_bytes == null ? "—" : formatBytes(root.size_bytes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="section-hint">
+              {data.sizes_calculated_at
+                ? `Sizes measured ${new Date(data.sizes_calculated_at).toLocaleString()}.`
+                : "Sizes aren't measured yet: it reads every folder over the network, so it only runs when you click Measure folder sizes."}
+            </p>
+          </section>
+
+          <section className="settings-section">
+            <h3>Sources</h3>
+            <table className="data-table">
+              <thead><tr><th>Source</th><th style={{ width: 150 }}>Chapters on disk</th><th style={{ width: 150 }}>Imported (30 d)</th><th style={{ width: 140 }}>Failed (30 d)</th></tr></thead>
+              <tbody>
+                {data.sources.map((s) => (
+                  <tr key={s.source_name}>
+                    <td>{s.source_name}</td>
+                    <td>{s.chapters_on_disk.toLocaleString()}</td>
+                    <td>{s.imported_30d.toLocaleString()}</td>
+                    <td style={s.failed_30d > s.imported_30d && s.failed_30d > 0 ? { color: "var(--warning)" } : undefined}>
+                      {s.failed_30d.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        </>
+      )}
+    </Page>
+  );
+}

@@ -13,6 +13,7 @@ import Wanted from "./pages/Wanted";
 import Settings from "./pages/Settings";
 import Issues from "./pages/Issues";
 import Database from "./pages/Database";
+import { SystemBlocklist, SystemLogs, SystemStatus, SystemStats, SystemTasks } from "./pages/System";
 
 export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -32,6 +33,12 @@ export default function App() {
           <Route path="/wanted" element={<Wanted />} />
           <Route path="/issues" element={<Issues />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/system" element={<Navigate to="/system/status" replace />} />
+          <Route path="/system/status" element={<SystemStatus />} />
+          <Route path="/system/tasks" element={<SystemTasks />} />
+          <Route path="/system/logs" element={<SystemLogs />} />
+          <Route path="/system/blocklist" element={<SystemBlocklist />} />
+          <Route path="/system/stats" element={<SystemStats />} />
           <Route path="/system/database" element={<Database />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

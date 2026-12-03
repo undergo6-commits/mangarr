@@ -6,6 +6,7 @@ import { api, apiDownload, apiUpload } from "../api/client";
 import type { DatabaseBackup, DatabaseInfo } from "../api/types";
 import { ErrorNotice, formatBytes, Modal, Spinner, Toolbar } from "../components/common";
 import { Icon } from "../components/Icon";
+import { SystemTabs } from "./System";
 
 const KIND_LABEL: Record<DatabaseBackup["kind"], string> = {
   scheduled: "Scheduled",
@@ -77,7 +78,7 @@ export default function Database() {
   if (restartNote) {
     return (
       <>
-        <Toolbar title="Database" />
+        <Toolbar title="System"><SystemTabs /></Toolbar>
         <div className="content"><div className="scan-banner"><strong>{restartNote}</strong></div></div>
       </>
     );
@@ -85,7 +86,8 @@ export default function Database() {
 
   return (
     <>
-      <Toolbar title="Database">
+      <Toolbar title="System">
+        <SystemTabs />
         <button className="btn" disabled={busy} onClick={() => backup.mutate()}>
           <Icon name="download" /> {backup.isPending ? "Backing up…" : "Back up now"}
         </button>

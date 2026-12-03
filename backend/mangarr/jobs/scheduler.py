@@ -67,6 +67,12 @@ async def start() -> None:
         id="maintenance", max_instances=1, coalesce=True,
         next_run_time=datetime.now() + timedelta(minutes=5),
     )
+    # Fork: System → Tasks
+    from . import tracking
+    from .tasks import scan_all_series, scan_all_metadata_issues
+    scheduler.add_listener(tracking.on_event, tracking.EVENT_MASK)
+    tracking.register_manual("library_scan", scan_all_series)
+    tracking.register_manual("issue_scan", scan_all_metadata_issues)
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
 

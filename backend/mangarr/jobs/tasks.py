@@ -960,6 +960,15 @@ async def scan_all_series() -> None:
     await _scan_metadata_issues(scanned_ids)
 
 
+async def scan_all_metadata_issues() -> None:
+    """Fork: System → Tasks — re-check ComicInfo metadata for every series."""
+    async with session_scope() as session:
+        series_ids = list((await session.scalars(
+            select(Series.id).where(Series.deletion_pending.is_(False))
+        )).all())
+    await _scan_metadata_issues(series_ids)
+
+
 async def _scan_metadata_issues(series_ids: list[int]) -> None:
     """Build one ownership snapshot after all file mappings have been committed."""
     from ..metadata_issues import detect_series_issues, load_archive_ownership
