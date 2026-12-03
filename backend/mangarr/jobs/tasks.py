@@ -1353,7 +1353,7 @@ async def process_direct_queue() -> None:
 
 
 async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
-    from ..metadata_issues import load_archive_ownership, manual_archive_lock
+    from ..metadata_issues import load_series_archive_ownership, manual_archive_lock
 
     download_id = dl.id
     source_name = dl.source_name
@@ -1495,7 +1495,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             dest_stat = dest.stat()
         except FileNotFoundError:
             return None
-        ownership = await load_archive_ownership(session, series)
+        ownership = await load_series_archive_ownership(session, series)
         version = archive_version(dest_stat)
         owners = ownership.owners.get(version[:2], set())
         others = owners - {chapter_id}

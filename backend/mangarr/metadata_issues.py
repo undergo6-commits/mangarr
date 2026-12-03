@@ -177,10 +177,13 @@ def filter_paths_for(series: Series, paths: list[tuple[int, str]]) -> list[tuple
     ]
 
 
-async def load_archive_ownership(session: AsyncSession, series: Series | None = None) -> ArchiveOwnership:
+async def load_archive_ownership(session: AsyncSession) -> ArchiveOwnership:
+    return await asyncio.to_thread(ArchiveOwnership, await chapter_paths(session))
+
+
+async def load_series_archive_ownership(session: AsyncSession, series: Series) -> ArchiveOwnership:
+    """Fork: ownership limited to the paths that can share this series' archives."""
     paths = await chapter_paths(session)
-    if series is None:
-        return await asyncio.to_thread(ArchiveOwnership, paths)
     return await asyncio.to_thread(lambda: ArchiveOwnership(filter_paths_for(series, paths)))
 
 
@@ -474,7 +477,7 @@ async def current_candidates(
         return None
     expect_content = await root_expects_content(session, series)
     if ownership is None:
-        ownership = await load_archive_ownership(session, series)
+        ownership = await load_series_archive_ownership(session, series)
     return await asyncio.to_thread(find_candidates, series, ownership, expect_content)
 
 
