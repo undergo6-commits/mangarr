@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from sqlalchemy import and_, func, or_, select, update as sa_update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kavita, notifications, settings_service
@@ -791,13 +792,18 @@ async def reconcile_downloaded_files(session: AsyncSession, series: Series) -> i
         if series.root_folder is not None else []
     )
     protected = chapters_under_folders(series.chapters, unavailable_extra_folders(extras))
+    candidates = [
+        chapter for chapter in series.chapters
+        if chapter.downloaded and not chapter.excluded and chapter not in protected
+    ]
+    paths = [chapter.file_path for chapter in candidates]
+    # Fork: one stat per chapter over SMB adds up; do it in a worker thread.
+    present = await asyncio.to_thread(
+        lambda: [bool(path) and Path(path).is_file() for path in paths]
+    )
     missing = 0
-    for chapter in series.chapters:
-        if chapter.excluded or chapter in protected:
-            continue
-        if not chapter.downloaded:
-            continue
-        if not chapter.file_path or not Path(chapter.file_path).is_file():
+    for chapter, exists in zip(candidates, present):
+        if not exists:
             chapter.downloaded = False
             chapter.file_path = ""
             missing += 1
@@ -823,16 +829,27 @@ async def scan_series_folder(
         folders = _series_folders(series)
         if not folders:
             return False
-        offsets = resolve_volume_offsets(Path(series.root_folder.path), series)
-        result = scan_series(
+        root = Path(series.root_folder.path)
+        expect_content = await root_expects_content(session, series)
+        # Fork: the folder walk touches every file on the (often SMB) library
+        # share, so it runs in a worker thread instead of freezing the event
+        # loop (and with it the web UI and every download).
+        offsets = await asyncio.to_thread(resolve_volume_offsets, root, series)
+        result = await asyncio.to_thread(
+            scan_series,
             series, [chapter for chapter in series.chapters if not chapter.excluded],
             folders, offsets,
-            root=Path(series.root_folder.path),
-            expect_content=await root_expects_content(session, series),
+            root=root,
+            expect_content=expect_content,
         )
+        # Fork: commit the adoptions now. Issue detection below reads every
+        # archive in the series; with these changes still pending, its flush
+        # would hold SQLite's write lock for that whole read and starve
+        # downloads into "database is locked".
+        await session.commit()
         if scan_issues and not result.root_unavailable:
             await detect_series_issues(session, series)
-        await session.commit()
+            await session.commit()
     return not result.root_unavailable
 
 
@@ -1235,21 +1252,78 @@ async def auto_grab_best_torrent(
 
 # --------------------------------------------------------- direct downloads
 
+# Fork: direct downloads run in parallel, at most one per source (so no site
+# sees more traffic than before) and at most `direct_parallel_downloads` in
+# total. source name -> the task downloading from it.
+ACTIVE_DIRECT: dict[str, asyncio.Task] = {}
+MAX_PARALLEL_DIRECT = 10
+
+
+async def queue_paused(session: AsyncSession) -> bool:
+    return await settings_service.get(session, "queue_paused") == "true"
+
+
+async def _direct_parallel_limit(session: AsyncSession) -> int:
+    raw = await settings_service.get(session, "direct_parallel_downloads")
+    try:
+        return max(1, min(MAX_PARALLEL_DIRECT, int(raw or 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+async def _direct_worker(download_id: int) -> None:
+    async with session_scope() as session:
+        dl = await session.get(Download, download_id)
+        if dl is None or dl.status != DownloadStatus.QUEUED:
+            return
+        await _run_direct_download(session, dl)
+
+
+def active_direct_count() -> int:
+    return sum(1 for task in ACTIVE_DIRECT.values() if not task.done())
+
+
 async def process_direct_queue() -> None:
-    """Processes all queued direct downloads, one chapter at a time."""
+    """Processes all queued direct downloads: one per source at a time, up to
+    the configured number of sources in parallel. Stops starting new ones
+    while the queue is paused; running downloads always finish."""
     while True:
+        for name, task in list(ACTIVE_DIRECT.items()):
+            if task.done():
+                ACTIVE_DIRECT.pop(name, None)
+                if not task.cancelled() and task.exception() is not None:
+                    log.error("direct download worker for %s crashed", name,
+                              exc_info=task.exception())
+        busy = set(ACTIVE_DIRECT)
         async with session_scope() as session:
-            result = await session.execute(
-                select(Download)
-                .where(Download.kind == DownloadKind.DIRECT,
-                       Download.status == DownloadStatus.QUEUED)
-                .order_by(Download.id)
-                .limit(1)
+            paused = await queue_paused(session)
+            limit = await _direct_parallel_limit(session)
+            dl = None
+            if not paused and len(busy) < limit:
+                query = (
+                    select(Download.id, Download.source_name)
+                    .where(Download.kind == DownloadKind.DIRECT,
+                           Download.status == DownloadStatus.QUEUED)
+                    .order_by(Download.id)
+                    .limit(1)
+                )
+                if busy:
+                    query = query.where(Download.source_name.not_in(busy))
+                dl = (await session.execute(query)).first()
+        if dl is not None:
+            download_id, source_name = dl
+            ACTIVE_DIRECT[source_name] = asyncio.create_task(
+                _direct_worker(download_id), name=f"direct-{source_name}-{download_id}",
             )
-            dl = result.scalar_one_or_none()
-            if dl is None:
-                return
-            await _run_direct_download(session, dl)
+            continue
+        if not ACTIVE_DIRECT:
+            return
+        # nothing more can start right now: wait for a worker to finish,
+        # rechecking now and then so newly queued work, a resume, or a
+        # raised limit is picked up while long downloads run
+        await asyncio.wait(
+            list(ACTIVE_DIRECT.values()), timeout=5, return_when=asyncio.FIRST_COMPLETED,
+        )
 
 
 async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
@@ -1357,9 +1431,21 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             now = time.monotonic()
             if done < total and now - last_progress_commit < 1.0:
                 return
-            dl.progress = done / total
             last_progress_commit = now
-            await session.commit()
+            # Fork: progress is cosmetic, so it is written through a separate
+            # short-lived session and a busy database only skips this update.
+            # Committing it on the download's own session let one "database
+            # is locked" fail a chapter whose pages had all downloaded fine.
+            try:
+                async with AsyncSession(session.bind, expire_on_commit=False) as side:
+                    await side.execute(
+                        sa_update(Download)
+                        .where(Download.id == download_id)
+                        .values(progress=done / total)
+                    )
+                    await side.commit()
+            except OperationalError as exc:
+                log.debug("progress update for download %d skipped: %s", download_id, exc)
 
     async def check_destination_owner(dest: Path) -> ArchiveVersion | None:
         # A template that drops precision can map two chapters to one file.
@@ -2342,6 +2428,12 @@ async def grab_missing_chapters(
                                  commit=False, group=sc.group, upgrade=True)
             queued += 1
             upgrades_queued += 1
+        # Fork: save this source's grabs before asking the next source's
+        # website for its chapter list. Left pending, the next query's
+        # autoflush would hold SQLite's write lock through that (possibly
+        # slow, Cloudflare-fronted) request and starve running downloads.
+        if queued:
+            await session.commit()
     if upgrades_queued:
         log.info("monitor: queued %d upgrade(s) for %r", upgrades_queued, series.title)
     if queued:

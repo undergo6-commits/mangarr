@@ -15,6 +15,7 @@ const PAGES = [
   { to: "/wanted", label: "Wanted", keywords: "missing chapters" },
   { to: "/issues", label: "Issues", keywords: "metadata comicinfo warnings ignored" },
   { to: "/settings", label: "Settings", keywords: "sources kavita qbittorrent root folders" },
+  { to: "/system/database", label: "Database", keywords: "backup restore vacuum compact cleanup sqlite" },
 ];
 
 const MAX_SERIES = 8;

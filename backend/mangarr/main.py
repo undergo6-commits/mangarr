@@ -11,6 +11,7 @@ from . import __version__
 from .api import (
     apikeys,
     calendar,
+    database,
     import_lists,
     issues,
     library,
@@ -46,6 +47,10 @@ async def lifespan(app: FastAPI):
             log.warning("Browser login is disabled; reachable clients can obtain API access. Set MANGARR_AUTH_USERNAME and MANGARR_AUTH_PASSWORD to enable login.")
         else:
             log.info("Open Mangarr on a trusted network to create the browser login.")
+    # Fork: a restore staged from System → Database replaces the database
+    # here, before anything opens it
+    from .maintenance import apply_pending_restore
+    apply_pending_restore()
     await init_db()
     app.state.environment_login = await prepare_environment_login()
     await scheduler.start()
@@ -69,6 +74,7 @@ api.include_router(queue.router)
 api.include_router(settings.router)
 api.include_router(apikeys.router)
 api.include_router(system.router)
+api.include_router(database.router)
 app.mount("/api/v1", api)
 
 

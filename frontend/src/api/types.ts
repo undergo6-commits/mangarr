@@ -54,6 +54,27 @@ export interface ComicInfo {
   actual_page_count: number;
 }
 
+// ---- fork ----
+export interface QueueState {
+  paused: boolean;
+  active_direct: number;
+  parallel_limit: number;
+}
+
+export interface DatabaseBackup {
+  name: string;
+  kind: "scheduled" | "manual" | "pre-restore" | "uploaded";
+  created_at: string;
+  size: number;
+}
+
+export interface DatabaseInfo {
+  database_bytes: number;
+  wal_bytes: number;
+  tables: Record<string, number>;
+  backups: DatabaseBackup[];
+}
+
 export interface LibraryIssue {
   id: string;
   revision: string;

@@ -891,6 +891,14 @@ export default function Settings() {
             {text("monitor_interval_minutes")}
           </div>
           <div className="form-row">
+            <label>Parallel downloads (sources at once)</label>
+            {text("direct_parallel_downloads")}
+          </div>
+          <p className="section-hint">
+            How many sources download at the same time, 1–10. Each source still downloads one
+            chapter at a time, so no site sees more traffic than before.
+          </p>
+          <div className="form-row">
             <label>Finished series</label>
             <select value={form.finished_series_mode ?? "slow"} onChange={set("finished_series_mode")}>
               <option value="keep">Keep checking every pass</option>
@@ -910,6 +918,36 @@ export default function Settings() {
         </div>
 
         <ImageOptimizationSettings form={form} setForm={setForm} />
+
+        {/* Fork: database maintenance schedule (actions live on the Database page) */}
+        <div className="settings-section">
+          <h3>Database</h3>
+          <div className="form-row">
+            <label>Scheduled backups</label>
+            <Toggle on={(form.backup_enabled ?? "true") === "true"} onChange={setBool("backup_enabled")} label="Scheduled backups" />
+          </div>
+          {(form.backup_enabled ?? "true") === "true" && (
+            <>
+              <div className="form-row">
+                <label>Back up every (hours)</label>
+                {text("backup_interval_hours")}
+              </div>
+              <div className="form-row">
+                <label>Scheduled backups to keep</label>
+                {text("backup_retention")}
+              </div>
+            </>
+          )}
+          <div className="form-row">
+            <label>Delete history older than (days)</label>
+            {text("history_retention_days")}
+          </div>
+          <p className="section-hint">
+            0 keeps all history. Any other value is at least 30 days and also removes finished
+            download records that old. Backups, compacting and cleanup are on
+            the <a href="/system/database">Database</a> page.
+          </p>
+        </div>
 
         <div className="settings-section">
           <h3>Sources</h3>

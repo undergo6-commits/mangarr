@@ -99,6 +99,14 @@ DEFAULTS: dict[str, str] = {
     "finished_series_check_days": "7",
     # how often enabled import lists are synced
     "import_list_sync_hours": "6",
+    # Fork: how many sources may download at once (one chapter per source)
+    "direct_parallel_downloads": "1",
+    # Fork: database maintenance
+    "backup_enabled": "true",
+    "backup_interval_hours": "24",
+    "backup_retention": "7",
+    # history events older than this many days are deleted daily; 0 = keep all
+    "history_retention_days": "0",
     # Library
     "library_scan_on_add": "true",  # adopt existing on-disk files on add/refresh
     # Outbound webhook fired when chapters are imported (e.g. NextPanel's
@@ -169,6 +177,10 @@ def validate(values: dict[str, str]) -> None:
         ("torrent_auto_min_seeders", 0),
         ("finished_series_check_days", 1),
         ("import_list_sync_hours", 1),
+        ("direct_parallel_downloads", 1),
+        ("backup_interval_hours", 1),
+        ("backup_retention", 1),
+        ("history_retention_days", 0),
     ):
         if key not in values:
             continue
@@ -178,6 +190,11 @@ def validate(values: dict[str, str]) -> None:
             raise ValueError(f"{key} must be a whole number") from None
         if number < minimum:
             raise ValueError(f"{key} must be at least {minimum}")
+
+    if "direct_parallel_downloads" in values and int(values["direct_parallel_downloads"]) > 10:
+        raise ValueError("direct_parallel_downloads must be at most 10")
+    if values.get("backup_enabled", "true") not in {"true", "false"}:
+        raise ValueError("backup_enabled must be true or false")
 
     if "finished_series_mode" in values:
         from .automation import FINISHED_SERIES_MODES

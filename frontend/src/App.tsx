@@ -12,6 +12,7 @@ import Activity from "./pages/Activity";
 import Wanted from "./pages/Wanted";
 import Settings from "./pages/Settings";
 import Issues from "./pages/Issues";
+import Database from "./pages/Database";
 
 export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/wanted" element={<Wanted />} />
           <Route path="/issues" element={<Issues />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/system/database" element={<Database />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </div>

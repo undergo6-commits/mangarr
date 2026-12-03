@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -58,6 +59,13 @@ async def start() -> None:
     scheduler.add_job(
         sync_all_lists, "interval", hours=list_hours,
         id="import_lists", max_instances=1, coalesce=True,
+    )
+    # Fork: backups due / history retention, checked hourly
+    from .maintenance_jobs import run_scheduled_maintenance
+    scheduler.add_job(
+        run_scheduled_maintenance, "interval", hours=1,
+        id="maintenance", max_instances=1, coalesce=True,
+        next_run_time=datetime.now() + timedelta(minutes=5),
     )
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)

@@ -10,6 +10,9 @@ from ..download.qbittorrent import QbtClient
 from ..jobs.tasks import (
     REMOVED_BY_USER,
     DownloadCancelled,
+    _direct_parallel_limit,
+    active_direct_count,
+    queue_paused,
     enqueue_direct,
     enqueue_torrent,
     failed_grab_blocks,
@@ -23,8 +26,11 @@ from ..models import (
     DownloadStatus,
     HistoryEvent,
     Series,
+    Setting,
 )
-from ..schemas import GrabIn, HistoryOut, QueueItemOut, QueueRemoveIn, QueueRemoveOut
+from ..schemas import (
+    GrabIn, HistoryOut, QueueItemOut, QueueRemoveIn, QueueRemoveOut, QueueStateOut,
+)
 from ..sources import registry
 
 log = logging.getLogger(__name__)
@@ -281,3 +287,46 @@ async def get_history(limit: int = 100, session: AsyncSession = Depends(get_sess
         out.series_title = series_title or ""
         items.append(out)
     return items
+
+
+# ---- Fork: pause/resume -------------------------------------------------
+# Stored as a plain settings row rather than in settings_service.DEFAULTS so
+# saving the Settings page (which posts every default key) can never undo a
+# pause or resume made from the Activity page.
+
+async def set_queue_paused(session: AsyncSession, paused: bool) -> None:
+    row = await session.get(Setting, "queue_paused")
+    value = "true" if paused else "false"
+    if row is None:
+        session.add(Setting(key="queue_paused", value=value))
+    else:
+        row.value = value
+    await session.commit()
+
+
+async def _queue_state(session: AsyncSession) -> QueueStateOut:
+    return QueueStateOut(
+        paused=await queue_paused(session),
+        active_direct=active_direct_count(),
+        parallel_limit=await _direct_parallel_limit(session),
+    )
+
+
+@router.get("/queue/state", response_model=QueueStateOut)
+async def get_queue_state(session: AsyncSession = Depends(get_session)):
+    return await _queue_state(session)
+
+
+@router.post("/queue/pause", response_model=QueueStateOut)
+async def pause_queue(session: AsyncSession = Depends(get_session)):
+    """New direct downloads stop starting; running ones finish."""
+    await set_queue_paused(session, True)
+    log.info("queue paused")
+    return await _queue_state(session)
+
+
+@router.post("/queue/resume", response_model=QueueStateOut)
+async def resume_queue(session: AsyncSession = Depends(get_session)):
+    await set_queue_paused(session, False)
+    log.info("queue resumed")
+    return await _queue_state(session)

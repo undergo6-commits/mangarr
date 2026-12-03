@@ -400,6 +400,12 @@ class QueueRemoveOut(BaseModel):
     removed: int
 
 
+class QueueStateOut(BaseModel):
+    paused: bool
+    active_direct: int
+    parallel_limit: int
+
+
 class QueueItemOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int

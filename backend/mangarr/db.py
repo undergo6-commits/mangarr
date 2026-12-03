@@ -8,7 +8,7 @@ from .config import config
 
 # how long a writer waits for another connection's write lock before failing
 # with "database is locked" (the sqlite3 driver's own default is 5s)
-BUSY_TIMEOUT_MS = 30_000
+BUSY_TIMEOUT_MS = 60_000  # fork: 60s (was 30s)
 
 engine = create_async_engine(config.db_url, echo=False)
 

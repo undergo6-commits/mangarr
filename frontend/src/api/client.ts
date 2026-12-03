@@ -68,6 +68,40 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return resp.json();
 }
 
+/** Fork: download an API file response (auth header required, so no plain link). */
+export async function apiDownload(path: string, filename: string): Promise<void> {
+  const resp = await fetch(`/api/v1${path}`, { headers: apiKey ? { "X-Api-Key": apiKey } : {} });
+  if (!resp.ok) throw new ApiError(resp.status, resp.statusText);
+  const url = URL.createObjectURL(await resp.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/** Fork: multipart upload of one file as the "file" field. */
+export async function apiUpload<T>(path: string, file: File): Promise<T> {
+  const form = new FormData();
+  form.append("file", file);
+  const resp = await fetch(`/api/v1${path}`, {
+    method: "POST",
+    headers: apiKey ? { "X-Api-Key": apiKey } : {},
+    body: form,
+  });
+  if (!resp.ok) {
+    let detail = resp.statusText;
+    try {
+      const data = await resp.json();
+      detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    } catch { /* not json */ }
+    throw new ApiError(resp.status, detail);
+  }
+  return resp.json();
+}
+
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),

@@ -2,7 +2,7 @@ import { Icon } from "../components/Icon";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { HistoryItem, QueueItem } from "../api/types";
+import type { HistoryItem, QueueItem, QueueState } from "../api/types";
 import { EmptyState, ErrorNotice, Spinner, statusPill, Toolbar } from "../components/common";
 import { isInteractive, preventShiftTextSelect, useRangeSelection } from "../selection";
 
@@ -199,6 +199,40 @@ function History() {
   );
 }
 
+// Fork: pause/resume the direct-download queue
+function QueueControls() {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["queue-state"],
+    queryFn: () => api.get<QueueState>("/queue/state"),
+    refetchInterval: 3000,
+  });
+  const toggle = useMutation({
+    mutationFn: (pause: boolean) => api.post<QueueState>(pause ? "/queue/pause" : "/queue/resume"),
+    onSuccess: (state) => queryClient.setQueryData(["queue-state"], state),
+  });
+  if (!data) return null;
+  return (
+    <>
+      <span className="queue-state" title="Direct downloads running / parallel limit (Settings → Media Management)">
+        {data.paused
+          ? data.active_direct > 0
+            ? `Paused · finishing ${data.active_direct}`
+            : "Paused"
+          : `${data.active_direct}/${data.parallel_limit} downloading`}
+      </span>
+      <button
+        className={`btn${data.paused ? " primary" : ""}`}
+        disabled={toggle.isPending}
+        title={data.paused ? "Start downloading again" : "Stop starting new downloads; running ones finish"}
+        onClick={() => toggle.mutate(!data.paused)}
+      >
+        <Icon name={data.paused ? "play" : "pause"} /> {data.paused ? "Resume" : "Pause"}
+      </button>
+    </>
+  );
+}
+
 export default function Activity() {
   const [tab, setTab] = useState<"queue" | "history">("queue");
   return (
@@ -213,6 +247,7 @@ export default function Activity() {
         >
           History
         </button>
+        <QueueControls />
       </Toolbar>
       <div className="content">{tab === "queue" ? <Queue /> : <History />}</div>
     </>

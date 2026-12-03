@@ -13,6 +13,7 @@ const items: { to: string; label: string; icon: IconName }[] = [
   { to: "/wanted", label: "Wanted", icon: "wanted" },
   { to: "/issues", label: "Issues", icon: "warning" },
   { to: "/settings", label: "Settings", icon: "settings" },
+  { to: "/system/database", label: "Database", icon: "database" },
 ];
 
 export default function Sidebar({ onSearch }: { onSearch: () => void }) {
