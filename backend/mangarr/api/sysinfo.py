@@ -362,3 +362,41 @@ async def calculate_sizes(session: AsyncSession = Depends(get_session)):
     _sizes_task = asyncio.create_task(run(), name="library-sizes")
     return {"detail": "started"}
 
+
+
+# ---- chapter cleanup (fork) ----------------------------------------------
+
+class CleanupRemoveIn(BaseModel):
+    series_ids: list[int] | None = None
+
+
+@router.get("/system/cleanup")
+async def get_cleanup():
+    from ..jobs import chapter_cleanup
+
+    return chapter_cleanup.snapshot()
+
+
+@router.post("/system/cleanup/scan", status_code=202)
+async def start_cleanup_scan():
+    if not tracking.start_manual("chapter_cleanup"):
+        raise HTTPException(409, "A cleanup scan is already running")
+    return {"detail": "started"}
+
+
+@router.post("/system/cleanup/remove")
+async def cleanup_remove(body: CleanupRemoveIn):
+    from ..jobs import chapter_cleanup
+
+    if chapter_cleanup.state["running"]:
+        raise HTTPException(409, "Wait for the scan to finish")
+    return {"removed": await chapter_cleanup.remove(body.series_ids)}
+
+
+@router.post("/system/cleanup/series/{series_id}/delete-files")
+async def cleanup_delete_files(series_id: int):
+    from ..jobs import chapter_cleanup
+
+    if chapter_cleanup.state["running"]:
+        raise HTTPException(409, "Wait for the scan to finish")
+    return {"deleted": await chapter_cleanup.delete_files(series_id)}

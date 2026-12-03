@@ -638,6 +638,10 @@ async def _apply_series_edit(
         series.upgrade_cutoff = body.upgrade_cutoff
     if body.merge_volumes is not None:
         series.merge_volumes = body.merge_volumes
+    if body.chapter_list_mode is not None:
+        if body.chapter_list_mode not in {"", "main", "all"}:
+            raise HTTPException(422, "chapter_list_mode must be '', main or all")
+        series.chapter_list_mode = body.chapter_list_mode
     if body.root_folder_id is not None:
         series.root_folder_id = body.root_folder_id
     if body.folder_name is not None:

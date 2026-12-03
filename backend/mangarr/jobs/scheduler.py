@@ -85,6 +85,8 @@ async def start() -> None:
     scheduler.add_listener(tracking.on_event, tracking.EVENT_MASK)
     tracking.register_manual("library_scan", scan_all_series)
     tracking.register_manual("issue_scan", scan_all_metadata_issues)
+    from .chapter_cleanup import scan as chapter_cleanup_scan
+    tracking.register_manual("chapter_cleanup", chapter_cleanup_scan)
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
 

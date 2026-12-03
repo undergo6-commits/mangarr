@@ -55,6 +55,7 @@ from ..library.matcher import (
     split_pdf_title_conflicts,
 )
 from ..library.naming import chapter_path, series_folder, templates_for, volume_filename
+from ..chapter_authority import creation_filter, effective_mode as effective_chapter_mode
 from ..library.publish import publish_new_file
 from ..library.volume_merge import merge_chapter_archives
 from ..metadata.anilist import provider as anilist
@@ -441,12 +442,15 @@ async def update_chapters(
         for number, chapter in existing.items()
         if not chapter.excluded
     }
+    # Fork: fetch every list first, then decide which sources may add
+    # chapters (chapter_authority) before applying them
+    fetched: dict[str, list[SourceChapter]] = {}
     for src in enabled_sources:
         link = links.get(src.name)
         if link is None:
             continue
         try:
-            source_chapters = await _list_chapters_cached(
+            fetched[src.name] = await _list_chapters_cached(
                 src, link.external_id, chapter_cache, series
             )
         except SourceCoolingDown as exc:
@@ -455,6 +459,22 @@ async def update_chapters(
         except Exception as exc:
             log.warning("chapter list failed on %s for %r: %s", src.name, series.title, exc)
             continue
+    release_data = None
+    if series.mangaupdates_id is not None:
+        try:
+            release_data = await mangaupdates.get_release_data(series.mangaupdates_id)
+        except Exception as exc:
+            log.warning("mangaupdates releases failed for %r: %s", series.title, exc)
+            release_data = None
+    allowed_new = creation_filter(
+        effective_chapter_mode(series, values), fetched,
+        [s.name for s in registry.series_direct_sources(values, series) if s.name in fetched],
+        set(release_data.chapters) if release_data else None,
+    )
+    for src in enabled_sources:
+        if src.name not in fetched:
+            continue
+        source_chapters = fetched[src.name]
         # This source answered successfully, so its previous availability
         # claims can be replaced by the fresh list.  A transient source error
         # above deliberately preserves the last known state instead.
@@ -463,6 +483,8 @@ async def update_chapters(
         for sc in source_chapters:
             ch = existing.get(sc.number)
             if ch is None:
+                if allowed_new is not None and not allowed_new(src.name, sc.number):
+                    continue  # fork: this source may not add chapters
                 ch = Chapter(
                     number=sc.number,
                     monitored=chapter_is_wanted(series, sc.number),
@@ -488,11 +510,6 @@ async def update_chapters(
     # MangaUpdates tracks releases even when no direct source serves them
     # yet (or ever) — add those chapters so Wanted reflects reality
     if series.mangaupdates_id is not None:
-        try:
-            release_data = await mangaupdates.get_release_data(series.mangaupdates_id)
-        except Exception as exc:
-            log.warning("mangaupdates releases failed for %r: %s", series.title, exc)
-            release_data = None
         if release_data:
             for number, released_at in sorted(release_data.chapters.items()):
                 ch = existing.get(number)

@@ -959,6 +959,19 @@ export default function Settings() {
             {text("monitor_interval_minutes")}
           </div>
           <div className="form-row">
+            <label>New chapters come from</label>
+            <select value={form.chapter_list_mode ?? "all"} onChange={set("chapter_list_mode")}>
+              <option value="main">MangaUpdates + each series' top source</option>
+              <option value="all">Any linked source</option>
+            </select>
+          </div>
+          <p className="section-hint">
+            With "MangaUpdates + top source", other sources only fill chapters already on a series'
+            list, so one site's split parts (154.1, 154.2) or episode numbering can't add fake
+            chapters. Series can override this in their source settings. Remove chapters added the old
+            way with System → Cleanup.
+          </p>
+          <div className="form-row">
             <label>Parallel downloads (sources at once)</label>
             {text("direct_parallel_downloads")}
           </div>

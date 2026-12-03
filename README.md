@@ -72,6 +72,16 @@ review the code and keep backups before relying on it.
   extensions, and pick which Suwayomi sources Mangarr uses.
 - A banner on every page when **extension updates** are available, with **Update all**.
 
+**Chapter numbering across sources**
+- **"New chapters come from"** (Settings → Media Management, per-series
+  override): with *MangaUpdates + each series' top source*, only MangaUpdates
+  and the series' numbering source (the linked source with the most whole
+  chapters) can add chapters; other sources fill chapters already on the list.
+  One site's split parts (154.1, 154.2) or episode numbering no longer turn
+  into fake "special" chapters.
+- **System → Cleanup**: finds chapters added by such numbering, removes the
+  file-less ones in bulk, and deletes the files of the rest per series.
+
 **Library**
 - **Per-root-folder naming templates** (for example chapter-only names for a
   manhwa folder while the manga folder keeps volumes).

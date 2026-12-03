@@ -112,6 +112,8 @@ class Series(Base):
     upgrade_cutoff: Mapped[str] = mapped_column(String, default="")
     # pack each complete volume's chapter files into one volume archive
     merge_volumes: Mapped[bool] = mapped_column(Boolean, default=False)
+    # fork: "" = global setting, "main" or "all" (see chapter_authority)
+    chapter_list_mode: Mapped[str] = mapped_column(String, default="", server_default="")
     # last scheduled monitor pass; finished, complete series are checked less
     last_monitored_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

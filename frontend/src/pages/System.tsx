@@ -8,6 +8,7 @@ import type { Blocklist, DiskSpace, HealthCheck, LogEntry, SystemStats as Stats,
 import { chapterLabel, EmptyState, ErrorNotice, formatBytes, Spinner, Toolbar } from "../components/common";
 import { Icon } from "../components/Icon";
 import { useRangeSelection } from "../selection";
+import { sourceLabel } from "../sources";
 
 const TABS = [
   ["status", "Status"],
@@ -15,6 +16,7 @@ const TABS = [
   ["logs", "Logs"],
   ["blocklist", "Blocklist"],
   ["stats", "Statistics"],
+  ["cleanup", "Cleanup"],
   ["database", "Database"],
 ] as const;
 
@@ -459,6 +461,169 @@ export function SystemStats() {
             </table>
           </section>
         </>
+      )}
+    </Page>
+  );
+}
+
+// ---- Chapter cleanup (fork) ----------------------------------------------
+
+interface CleanupFinding {
+  series_id: number;
+  title: string;
+  numbering_source: string;
+  removable: { id: number; number: number }[];
+  with_files: { id: number; number: number; path: string }[];
+}
+
+interface CleanupState {
+  running: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  scanned: number;
+  total: number;
+  skipped: { series_id: number; title: string; reason: string }[];
+  findings: CleanupFinding[];
+  error: string;
+}
+
+function numberList(items: { number: number }[], max = 12): string {
+  const shown = items.slice(0, max).map((c) => String(c.number)).join(", ");
+  return items.length > max ? `${shown} … (+${items.length - max})` : shown;
+}
+
+export function SystemCleanup() {
+  const queryClient = useQueryClient();
+  const { selected, click, replace } = useRangeSelection<number>();
+  const [showSkipped, setShowSkipped] = useState(false);
+  const { data, error } = useQuery({
+    queryKey: ["cleanup"],
+    queryFn: () => api.get<CleanupState>("/system/cleanup"),
+    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+  });
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.get<Record<string, string>>("/settings"),
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["cleanup"] });
+  const scan = useMutation({ mutationFn: () => api.post("/system/cleanup/scan"), onSuccess: refresh });
+  const remove = useMutation({
+    mutationFn: (ids: number[] | null) => api.post<{ removed: number }>("/system/cleanup/remove", { series_ids: ids }),
+    onSuccess: () => { replace([]); refresh(); },
+  });
+  const deleteFiles = useMutation({
+    mutationFn: (id: number) => api.post<{ deleted: number }>(`/system/cleanup/series/${id}/delete-files`),
+    onSuccess: refresh,
+  });
+  const findings = data?.findings ?? [];
+  const withRemovable = findings.filter((f) => f.removable.length > 0);
+  const ids = withRemovable.map((f) => f.series_id);
+  const selectedVisible = ids.filter((id) => selected.has(id));
+  const totalRemovable = withRemovable.reduce((n, f) => n + f.removable.length, 0);
+  const mainMode = settings?.chapter_list_mode === "main";
+  return (
+    <Page actions={
+      <button className="btn primary" disabled={data?.running || scan.isPending} onClick={() => scan.mutate()}>
+        <Icon name="scan" /> {data?.running ? `Scanning ${data.scanned}/${data.total}…` : "Scan library"}
+      </button>
+    }>
+      <ErrorNotice error={error || scan.error || remove.error || deleteFiles.error} />
+      {settings && !mainMode && (
+        <div className="error-banner">
+          Settings → Media Management → "New chapters come from" is set to "Any linked source". Switch it to
+          "MangaUpdates + each series' top source" first, or chapters removed here come straight back on the
+          next refresh. (Series with their own override are scanned per their override.)
+        </div>
+      )}
+      <p className="section-hint">
+        Finds chapters a series only has because one source numbered them its own way (split parts like
+        154.1/154.2, episode offsets). Each series is compared against MangaUpdates plus its numbering
+        source: the linked source listing the most whole chapters. A series is skipped if any of its
+        sources didn't answer. Nothing changes until you click Remove or Delete files.
+      </p>
+      {data?.error && <div className="error-banner">Scan failed: {data.error}</div>}
+      {data && !data.running && data.finished_at && (
+        <div className="scan-banner">
+          <strong>Scan finished {new Date(data.finished_at).toLocaleString()}.</strong>{" "}
+          {findings.length} series with extra chapters · {totalRemovable} without files ·{" "}
+          {findings.reduce((n, f) => n + f.with_files.length, 0)} with files · {data.skipped.length} skipped
+        </div>
+      )}
+      {findings.length > 0 && (
+        <>
+          <div className="issue-bulk-actions">
+            <button className="btn" onClick={() => replace(selectedVisible.length === ids.length ? [] : ids)}>
+              {selectedVisible.length === ids.length && ids.length > 0 ? "Clear selected" : "Select all"}
+            </button>
+            <span>{selectedVisible.length} selected</span>
+            <button className="btn primary" disabled={selectedVisible.length === 0 || remove.isPending || data?.running}
+              onClick={() => remove.mutate(selectedVisible)}>
+              {remove.isPending ? "Removing…" : "Remove file-less extras of selected"}
+            </button>
+            <span className="hint">Chapters with files are never removed here; use Delete files per series.</span>
+          </div>
+          <table className="data-table queue-table">
+            <thead>
+              <tr>
+                <th style={{ width: 34 }}></th>
+                <th>Series</th>
+                <th style={{ width: 170 }}>Numbering from</th>
+                <th>Extra chapters without files</th>
+                <th style={{ width: 230 }}>Extra chapters with files</th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <tr key={f.series_id} className={selected.has(f.series_id) ? "selected" : undefined}
+                  onClick={(e) => {
+                    if (f.removable.length && !(e.target as Element).closest("a, button, input")) click(ids, f.series_id, e.shiftKey);
+                  }}
+                  onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}>
+                  <td className="cell-select">
+                    {f.removable.length > 0 && (
+                      <input type="checkbox" checked={selected.has(f.series_id)} onChange={() => {}}
+                        onClick={(e) => { e.stopPropagation(); click(ids, f.series_id, e.shiftKey); }} />
+                    )}
+                  </td>
+                  <td><Link to={`/series/${f.series_id}`}>{f.title}</Link></td>
+                  <td>{f.numbering_source === "MangaUpdates" ? "MangaUpdates" : sourceLabel(f.numbering_source)}</td>
+                  <td className="health-help">{f.removable.length ? `${f.removable.length}: ${numberList(f.removable)}` : "—"}</td>
+                  <td>
+                    {f.with_files.length ? (
+                      <>
+                        <div className="health-help">{f.with_files.length}: {numberList(f.with_files, 6)}</div>
+                        <button className="btn sm danger" disabled={deleteFiles.isPending}
+                          onClick={() => {
+                            if (window.confirm(`Delete ${f.with_files.length} file(s) of "${f.title}" (chapters ${numberList(f.with_files, 20)}) and remove those chapters? The whole chapters are then downloaded from a source that numbers normally.`)) {
+                              deleteFiles.mutate(f.series_id);
+                            }
+                          }}>
+                          Delete {f.with_files.length} file{f.with_files.length === 1 ? "" : "s"}
+                        </button>
+                      </>
+                    ) : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {data && data.skipped.length > 0 && (
+        <section className="settings-section">
+          <button className="btn sm" onClick={() => setShowSkipped(!showSkipped)}>
+            {showSkipped ? "Hide" : "Show"} {data.skipped.length} skipped series
+          </button>
+          {showSkipped && (
+            <table className="data-table" style={{ marginTop: 10 }}>
+              <tbody>
+                {data.skipped.map((s) => (
+                  <tr key={s.series_id}><td><Link to={`/series/${s.series_id}`}>{s.title}</Link></td><td className="health-help">{s.reason}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
       )}
     </Page>
   );

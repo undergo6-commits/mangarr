@@ -33,6 +33,7 @@ TASK_NAMES = {
     "suwayomi_updates": "Check Suwayomi extension updates",
     "library_scan": "Scan library folders",
     "issue_scan": "Scan metadata issues",
+    "chapter_cleanup": "Find chapters from other sources' numbering",
 }
 
 

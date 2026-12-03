@@ -90,6 +90,7 @@ _COLUMN_MIGRATIONS: list[tuple[str, str, str, str | None]] = [
     ("root_folders", "naming_template", "TEXT NOT NULL DEFAULT ''", None),
     ("root_folders", "naming_template_no_volume", "TEXT NOT NULL DEFAULT ''", None),
     ("root_folders", "content_types", "VARCHAR NOT NULL DEFAULT ''", None),
+    ("series", "chapter_list_mode", "VARCHAR NOT NULL DEFAULT ''", None),
 ]
 
 # Chapters mangarr downloaded before file provenance was tracked: the latest

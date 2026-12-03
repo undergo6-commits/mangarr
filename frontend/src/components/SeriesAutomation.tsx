@@ -111,6 +111,7 @@ export function AutomationModal({
   const [upgrades, setUpgrades] = useState(series.upgrades_enabled);
   const [cutoff, setCutoff] = useState(series.upgrade_cutoff);
   const [mergeVolumes, setMergeVolumes] = useState(series.merge_volumes);
+  const [chapterMode, setChapterMode] = useState(series.chapter_list_mode ?? "");
   const [searchTitle, setSearchTitle] = useState(series.search_title || "");
   const [searchTemplates, setSearchTemplates] = useState(series.search_templates || "");
   const [showGroups, setShowGroups] = useState(false);
@@ -143,6 +144,7 @@ export function AutomationModal({
         upgrades_enabled: upgrades,
         upgrade_cutoff: cutoff,
         merge_volumes: mergeVolumes,
+        chapter_list_mode: chapterMode,
         search_title: searchTitle,
         search_templates: searchTemplates,
       }),
@@ -308,6 +310,23 @@ export function AutomationModal({
             </tbody>
           </table>
         )}
+      </div>
+
+      <div className="automation-section">
+        <h4>Chapter list</h4>
+        <div className="form-row">
+          <label htmlFor="chapter-list-mode">New chapters come from</label>
+          <select id="chapter-list-mode" value={chapterMode} onChange={(e) => setChapterMode(e.target.value)}>
+            <option value="">Global setting (Settings → Media Management)</option>
+            <option value="main">MangaUpdates + the top source only</option>
+            <option value="all">Any linked source</option>
+          </select>
+        </div>
+        <p className="form-hint">
+          "MangaUpdates + the top source" stops other sources from adding their own numbering
+          (split parts like 154.1/154.2, episode offsets); they can still supply chapters already on
+          the list. Use "Any linked source" for a series where only a lower source has some chapters.
+        </p>
       </div>
 
       <div className="automation-section">
