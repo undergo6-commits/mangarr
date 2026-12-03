@@ -84,16 +84,21 @@ this fork and switch back to the original image later.
 
 ### Running the fork
 
-There is no published image; build it yourself:
+Use the published image in your compose file in place of
+`kirantheram/mangarr:latest`, keeping the same `/config` volume:
+
+```yaml
+image: ghcr.io/undergo6-commits/mangarr:latest
+```
+
+The image is rebuilt automatically on every change to `main`. To build it
+yourself instead:
 
 ```bash
 git clone https://github.com/undergo6-commits/mangarr.git
 cd mangarr
 docker build -t mangarr-fork -f docker/Dockerfile .
 ```
-
-Then use `image: mangarr-fork:latest` in your compose file in place of
-`kirantheram/mangarr:latest`, keeping the same `/config` volume.
 
 For the Suwayomi bridge, run Suwayomi-Server (and optionally FlareSolverr) next
 to Mangarr, for example:
