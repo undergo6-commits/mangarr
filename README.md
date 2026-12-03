@@ -61,6 +61,10 @@ review the code and keep backups before relying on it.
 
 **Issues**
 - **Bulk ignore / restore** of metadata warnings with checkboxes and shift-click.
+- **Apply recommended fixes** to many issues at once (one archive write per
+  chapter, one re-check per series), and much faster single fixes: ComicInfo
+  reads are cached until a file changes instead of reopening every archive in
+  the series twice per fix.
 
 **Sources: Suwayomi bridge**
 - Connect a headless [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server)
