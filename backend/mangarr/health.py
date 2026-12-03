@@ -178,6 +178,16 @@ async def run_checks(session: AsyncSession) -> list[Check]:
         if error:
             checks.append(Check("warning", "Kavita", f"Kavita is unreachable: {error}",
                                 "New chapters still download; Kavita just isn't told to scan."))
+    if values.get("suwayomi_enabled") == "true" and values.get("suwayomi_url"):
+        from .sources.suwayomi import SuwayomiClient
+
+        error = await _probe("suwayomi", lambda: SuwayomiClient(values["suwayomi_url"], timeout=15).about())
+        if error:
+            checks.append(Check(
+                "error", "Suwayomi", f"Suwayomi is unreachable: {error}",
+                "Suwayomi sources can't search or download until it is back. "
+                "On manga-mgr: sudo docker ps; sudo docker logs suwayomi",
+            ))
     if values.get("qbittorrent_enabled") == "true":
         async def qbt():
             await qbt_test(values["qbittorrent_url"], values["qbittorrent_username"],

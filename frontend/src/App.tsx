@@ -14,14 +14,17 @@ import Settings from "./pages/Settings";
 import Issues from "./pages/Issues";
 import Database from "./pages/Database";
 import { SystemBlocklist, SystemLogs, SystemStatus, SystemStats, SystemTasks } from "./pages/System";
+import { SuwayomiUpdateBanner, useSuwayomiLabels } from "./components/SuwayomiSettings";
 
 export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  useSuwayomiLabels();
   return (
     <div className="app">
       <Sidebar onSearch={() => setPaletteOpen(true)} />
       <CommandPalette open={paletteOpen} setOpen={setPaletteOpen} />
       <div className="main">
+        <SuwayomiUpdateBanner />
         <Routes>
           <Route path="/" element={<Library />} />
           <Route path="/add" element={<AddSeries />} />

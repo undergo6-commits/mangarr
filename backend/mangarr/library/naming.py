@@ -174,3 +174,31 @@ def chapter_path(
     return root / folder / chapter_filename(
         template, template_no_volume, series_title, chapter, volume, title
     )
+
+
+# ---- fork: per-root-folder naming -----------------------------------------
+
+SERIES_TYPES = ("manga", "manhwa", "manhua", "other")
+
+
+def _loaded_root(series):
+    """The series' root folder if it is already loaded (never lazy-loads)."""
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        state = sa_inspect(series)
+    except Exception:  # not a mapped object (tests pass SimpleNamespace)
+        return getattr(series, "root_folder", None)
+    if "root_folder" in state.unloaded:
+        return None
+    return series.root_folder
+
+
+def templates_for(series, values: dict[str, str]) -> tuple[str, str]:
+    """(with-volume, no-volume) templates for a series: its root folder's own
+    templates where set, else the global ones."""
+    root = _loaded_root(series)
+    with_volume = (getattr(root, "naming_template", "") or "").strip() or values["naming_template"]
+    no_volume = (getattr(root, "naming_template_no_volume", "") or "").strip() \
+        or values["naming_template_no_volume"]
+    return with_volume, no_volume

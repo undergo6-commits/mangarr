@@ -118,6 +118,7 @@ class MangaUpdatesProvider(MetadataProvider):
             genres=[g["genre"] for g in (record.get("genres") or []) if g.get("genre")],
             total_chapters=int(latest) if latest else None,
             total_volumes=parse_total_volumes(record.get("status")),
+            kind=series_kind(record.get("type")),
         )
 
     async def search(self, query: str, limit: int = 20) -> list[SeriesMetadata]:
@@ -178,6 +179,15 @@ class MangaUpdatesProvider(MetadataProvider):
                 break
         self._release_cache[series_id] = (time.monotonic() + RELEASE_CACHE_TTL, data)
         return data
+
+
+def series_kind(raw) -> str:
+    """Fork: MangaUpdates' type ("Manga", "Manhwa", "Manhua", "Doujinshi",
+    "Novel", "OEL", ...) as a root-folder routing kind."""
+    value = str(raw or "").strip().lower()
+    if not value:
+        return ""
+    return value if value in {"manga", "manhwa", "manhua"} else "other"
 
 
 def _parse_date(raw: str | None) -> datetime | None:

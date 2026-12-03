@@ -18,6 +18,11 @@ DEFAULT_IMPORT_LIST_HOURS = 6
 
 async def start() -> None:
     from ..api.series import resume_pending_deletions
+    from ..sources import registry
+
+    # Fork: register Suwayomi sources before anything looks a source up
+    async with session_scope() as session:
+        await registry.apply_settings(session)
 
     async with session_scope() as session:
         raw = await settings_service.get(session, "monitor_interval_minutes")
@@ -66,6 +71,13 @@ async def start() -> None:
         run_scheduled_maintenance, "interval", hours=1,
         id="maintenance", max_instances=1, coalesce=True,
         next_run_time=datetime.now() + timedelta(minutes=5),
+    )
+    # Fork: Suwayomi extension update check (banner)
+    from ..api.suwayomi import check_updates
+    scheduler.add_job(
+        check_updates, "interval", hours=6,
+        id="suwayomi_updates", max_instances=1, coalesce=True,
+        next_run_time=datetime.now() + timedelta(minutes=2),
     )
     # Fork: System → Tasks
     from . import tracking

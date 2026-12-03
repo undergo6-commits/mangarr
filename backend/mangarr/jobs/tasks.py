@@ -54,7 +54,7 @@ from ..library.matcher import (
     find_media_files, find_series_media_files, manual_pdf_mappings, match_files, pdf_file_identity,
     split_pdf_title_conflicts,
 )
-from ..library.naming import chapter_path, series_folder, volume_filename
+from ..library.naming import chapter_path, series_folder, templates_for, volume_filename
 from ..library.publish import publish_new_file
 from ..library.volume_merge import merge_chapter_archives
 from ..metadata.anilist import provider as anilist
@@ -1492,7 +1492,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
     def destination_path(directory: str) -> Path:
         return chapter_path(
             Path(directory),
-            values["naming_template"], values["naming_template_no_volume"],
+            *templates_for(series, values),
             series.title, series.folder_name,
             chapter.number, chapter.volume, chapter.title,
         )
@@ -2088,7 +2088,7 @@ async def _import_torrent(
                         for chapter in candidates.values()
                     ],
                     library_root,
-                    values["naming_template"], values["naming_template_no_volume"],
+                    *templates_for(series, values),
                     import_mode=values.get("import_mode", "hardlink"), files=files,
                 )
                 # External copies run without the archive lock. Recheck the

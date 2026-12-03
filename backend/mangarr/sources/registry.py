@@ -19,6 +19,7 @@ from .webtoons import source as webtoons_source
 from .weebcentral import source as weebcentral_source
 from .viz import source as viz_source
 from .wikipedia import source as wikipedia_source
+from . import suwayomi
 
 DIRECT_SOURCES: dict[str, DirectSource] = {
     mangaplus_source.name: mangaplus_source,
@@ -43,6 +44,8 @@ ALL_SOURCE_NAMES = [*DIRECT_SOURCES, *TORRENT_INDEXERS]
 async def apply_settings(session: AsyncSession) -> dict[str, str]:
     """Bind a routing snapshot to this task; returns the settings dict."""
     values = await settings_service.get_all(session)
+    # Fork: register/unregister the selected Suwayomi sources
+    suwayomi.sync(DIRECT_SOURCES, values)
     mangadex_source.configure(
         client_id=values["mangadex_client_id"],
         client_secret=values["mangadex_client_secret"],

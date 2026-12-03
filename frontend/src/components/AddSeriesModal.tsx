@@ -15,6 +15,7 @@ export type AddTarget = Pick<
   "provider" | "provider_id" | "title" | "english_title" | "alt_titles"
 > & {
   preferred_title?: string;
+  kind?: string;
 };
 
 export function AddSeriesModal({
@@ -29,7 +30,15 @@ export function AddSeriesModal({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const [rootFolderId, setRootFolderId] = useState<number>(rootFolders[0].id);
+  // fork: a root folder marked for this series' type (manga / manhwa /
+  // manhua) is preselected; otherwise the first one, as before
+  const [rootFolderId, setRootFolderId] = useState<number>(() => {
+    const kind = result.kind ?? "";
+    const match = kind
+      ? rootFolders.find((rf) => (rf.content_types ?? "").split(",").includes(kind))
+      : undefined;
+    return (match ?? rootFolders[0]).id;
+  });
   const [monitored, setMonitored] = useState(true);
   const [monitorMode, setMonitorMode] = useState<MonitorMode>("all");
   const [monitorFrom, setMonitorFrom] = useState("");

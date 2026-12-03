@@ -29,6 +29,15 @@ class RootFolderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     path: str
+    naming_template: str = ""
+    naming_template_no_volume: str = ""
+    content_types: str = ""
+
+
+class RootFolderUpdateIn(BaseModel):
+    naming_template: str | None = None
+    naming_template_no_volume: str | None = None
+    content_types: list[str] | None = None
 
 
 class RootFolderIn(BaseModel):
@@ -362,6 +371,7 @@ class MetadataResult(BaseModel):
     total_chapters: int | None
     total_volumes: int | None
     in_library: bool = False
+    kind: str = ""
 
 
 class ReleaseOut(BaseModel):

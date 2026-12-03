@@ -2851,3 +2851,16 @@ select:not([multiple])[size="1"] {
 .stat-tiles strong { font-size: 26px; }
 .stat-tiles small { color: var(--text-faint); }
 .status-chips { display: flex; gap: 8px; flex-wrap: wrap; text-transform: capitalize; }
+
+/* Fork: Suwayomi + root folders ------------------------------------------ */
+.update-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; background: color-mix(in srgb, var(--info) 12%, var(--bg-surface)); border-bottom: 1px solid color-mix(in srgb, var(--info) 35%, var(--border)); font-size: 14px; }
+.update-banner > span { flex: 1; min-width: 200px; }
+.suwa-list { display: flex; flex-direction: column; max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: 7px; }
+.suwa-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.suwa-row:last-child { border-bottom: 0; }
+.suwa-row img { border-radius: 5px; }
+.suwa-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.root-folder-row { border-bottom: 1px solid var(--border); padding-bottom: 6px; margin-bottom: 6px; }
+.root-folder-edit { padding: 8px 0 8px 12px; border-left: 3px solid var(--border); margin: 4px 0 10px; }
+.type-checks { display: flex; gap: 14px; flex-wrap: wrap; text-transform: capitalize; }
+.type-checks label { width: auto; display: flex; align-items: center; gap: 5px; }

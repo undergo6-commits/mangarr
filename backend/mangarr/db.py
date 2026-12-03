@@ -86,6 +86,10 @@ _COLUMN_MIGRATIONS: list[tuple[str, str, str, str | None]] = [
     ("series", "deletion_pending", "BOOLEAN NOT NULL DEFAULT 0", None),
     ("library_issues", "public_id", "VARCHAR NOT NULL DEFAULT ''", "ux_library_issues_public_id"),
     ("library_issues", "revision", "VARCHAR NOT NULL DEFAULT ''", None),
+    # fork: per-root-folder naming and default series types
+    ("root_folders", "naming_template", "TEXT NOT NULL DEFAULT ''", None),
+    ("root_folders", "naming_template_no_volume", "TEXT NOT NULL DEFAULT ''", None),
+    ("root_folders", "content_types", "VARCHAR NOT NULL DEFAULT ''", None),
 ]
 
 # Chapters mangarr downloaded before file provenance was tracked: the latest

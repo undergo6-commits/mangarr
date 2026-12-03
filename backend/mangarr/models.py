@@ -44,6 +44,12 @@ class RootFolder(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     path: Mapped[str] = mapped_column(String, unique=True)
+    # Fork: per-folder naming ("" = use the global templates) and the series
+    # types this folder is the default for when adding (comma-separated:
+    # manga, manhwa, manhua, other)
+    naming_template: Mapped[str] = mapped_column(Text, default="", server_default="")
+    naming_template_no_volume: Mapped[str] = mapped_column(Text, default="", server_default="")
+    content_types: Mapped[str] = mapped_column(String, default="", server_default="")
 
     series: Mapped[list[Series]] = relationship(back_populates="root_folder")
 

@@ -18,6 +18,7 @@ bannerImage
 genres
 chapters
 volumes
+countryOfOrigin
 """
 
 SEARCH_QUERY = f"""
@@ -129,6 +130,8 @@ class AniListProvider(MetadataProvider):
             year=(media.get("startDate") or {}).get("year"),
             cover_url=cover.get("extraLarge") or cover.get("large") or "",
             banner_url=media.get("bannerImage") or "",
+            kind={"JP": "manga", "KR": "manhwa", "CN": "manhua", "TW": "manhua"}.get(
+                media.get("countryOfOrigin") or "", "other" if media.get("countryOfOrigin") else ""),
             genres=media.get("genres") or [],
             total_chapters=media.get("chapters"),
             total_volumes=media.get("volumes"),

@@ -90,6 +90,7 @@ async def metadata_results(
                 total_chapters=r.total_chapters,
                 total_volumes=r.total_volumes,
                 in_library=int(r.provider_id) in in_library,
+                kind=getattr(r, "kind", ""),
             )
         )
     return out

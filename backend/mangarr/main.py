@@ -20,6 +20,7 @@ from .api import (
     search,
     series,
     settings,
+    suwayomi,
     system,
     sysinfo,
 )
@@ -79,6 +80,7 @@ api.include_router(apikeys.router)
 api.include_router(system.router)
 api.include_router(database.router)
 api.include_router(sysinfo.router)
+api.include_router(suwayomi.router)
 app.mount("/api/v1", api)
 
 

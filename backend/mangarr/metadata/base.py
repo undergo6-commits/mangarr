@@ -17,6 +17,9 @@ class SeriesMetadata:
     genres: list[str] = field(default_factory=list)
     total_chapters: int | None = None
     total_volumes: int | None = None
+    # fork: manga | manhwa | manhua | other | "" (unknown) — picks the
+    # default root folder when adding
+    kind: str = ""
 
 
 class MetadataProvider(ABC):

@@ -1,6 +1,10 @@
 export interface RootFolder {
   id: number;
   path: string;
+  // fork: per-folder naming ("" = global) and default series types
+  naming_template: string;
+  naming_template_no_volume: string;
+  content_types: string;
 }
 
 export interface KavitaLibrary {
@@ -55,6 +59,41 @@ export interface ComicInfo {
 }
 
 // ---- fork ----
+export interface SuwayomiStatus {
+  enabled: boolean;
+  url: string;
+  reachable: boolean;
+  version: string;
+  error: string;
+}
+
+export interface SuwayomiExtension {
+  pkg_name: string;
+  name: string;
+  lang: string;
+  version: string;
+  installed: boolean;
+  has_update: boolean;
+  obsolete: boolean;
+  icon_url: string;
+}
+
+export interface SuwayomiSource {
+  id: string;
+  name: string;
+  lang: string;
+  extension: string;
+  selected: boolean;
+  mangarr_name: string;
+}
+
+export interface SuwayomiUpdates {
+  checked_at: string | null;
+  count: number;
+  names: string[];
+  error: string;
+}
+
 export interface QueueState {
   paused: boolean;
   active_direct: number;
@@ -260,6 +299,7 @@ export interface MetadataResult {
   total_chapters: number | null;
   total_volumes: number | null;
   in_library: boolean;
+  kind?: string;
 }
 
 export interface FolderPreview {

@@ -14,6 +14,7 @@ from ..db import get_session
 from ..library.matcher import (
     find_series_media_files, manual_pdf_mappings, match_files, pdf_file_identity, split_pdf_title_conflicts,
 )
+from ..library.naming import templates_for
 from ..library.rename import apply_renames, plan_renames
 from ..library.scanner import (
     chapters_under_folders,
@@ -196,7 +197,7 @@ async def _plan(session: AsyncSession, series: Series):
     values = await settings_service.get_all(session)
     return plan_renames(
         series, _active_chapters(series),
-        values["naming_template"], values["naming_template_no_volume"],
+        *templates_for(series, values),
     )
 
 
@@ -301,7 +302,7 @@ async def cleanup_plan(series_id: int, session: AsyncSession = Depends(get_sessi
     values = await settings_service.get_all(session)
     plan = analyze(
         series, _active_chapters(series), _folders_of(series),
-        values["naming_template"], values["naming_template_no_volume"],
+        *templates_for(series, values),
         media=_media_of(series, include_pdfs=False),
     )
 

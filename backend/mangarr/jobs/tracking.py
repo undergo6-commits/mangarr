@@ -30,6 +30,7 @@ TASK_NAMES = {
     "import_lists": "Sync import lists",
     "series_deletions": "Finish series deletions",
     "maintenance": "Database backup & cleanup",
+    "suwayomi_updates": "Check Suwayomi extension updates",
     "library_scan": "Scan library folders",
     "issue_scan": "Scan metadata issues",
 }

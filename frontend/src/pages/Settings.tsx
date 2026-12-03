@@ -12,6 +12,7 @@ import { ImageOptimizationPreview } from "../components/ImageOptimizationPreview
 import { FolderBrowser } from "../components/FolderBrowser";
 import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
 import { SOURCE_LABELS } from "../sources";
+import { SuwayomiSettings } from "../components/SuwayomiSettings";
 
 function BrowserSecurity({ dirty }: { dirty: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -77,6 +78,76 @@ function BrowserSecurity({ dirty }: { dirty: boolean }) {
   );
 }
 
+const SERIES_TYPES = ["manga", "manhwa", "manhua", "other"] as const;
+
+// Fork: per-root-folder naming and default series types
+function RootFolderRow({ rf, onRemove }: { rf: RootFolder; onRemove: () => void }) {
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [withVolume, setWithVolume] = useState(rf.naming_template ?? "");
+  const [noVolume, setNoVolume] = useState(rf.naming_template_no_volume ?? "");
+  const [types, setTypes] = useState<string[]>((rf.content_types ?? "").split(",").filter(Boolean));
+  const save = useMutation({
+    mutationFn: () => api.put<RootFolder>(`/rootfolders/${rf.id}`, {
+      naming_template: withVolume, naming_template_no_volume: noVolume, content_types: types,
+    }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rootfolders"] }),
+  });
+  const tags = [
+    ...(rf.content_types ? rf.content_types.split(",") : []),
+    ...(rf.naming_template || rf.naming_template_no_volume ? ["own naming"] : []),
+  ];
+  return (
+    <div className="root-folder-row">
+      <div className="form-row">
+        <label style={{ width: "auto", flex: 1 }}>
+          {rf.path}
+          {tags.map((t) => <span key={t} className="pill gray" style={{ marginLeft: 8 }}>{t}</span>)}
+        </label>
+        <button className="btn sm" onClick={() => setOpen(!open)}>{open ? "Close" : "Edit"}</button>
+        <button className="btn icon-btn" aria-label={`Remove root folder ${rf.path}`} onClick={onRemove}>
+          <Icon name="close" />
+        </button>
+      </div>
+      {open && (
+        <div className="root-folder-edit">
+          <div className="form-row">
+            <label>Default for</label>
+            <div className="type-checks">
+              {SERIES_TYPES.map((t) => (
+                <label key={t}>
+                  <input
+                    type="checkbox"
+                    checked={types.includes(t)}
+                    onChange={(e) => setTypes(e.target.checked ? [...types, t] : types.filter((x) => x !== t))}
+                  /> {t}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="form-row">
+            <label>Naming (with volume)</label>
+            <input type="text" value={withVolume} placeholder="blank = Media Management setting" onChange={(e) => setWithVolume(e.target.value)} />
+          </div>
+          <div className="form-row">
+            <label>Naming (no volume)</label>
+            <input type="text" value={noVolume} placeholder="blank = Media Management setting" onChange={(e) => setNoVolume(e.target.value)} />
+          </div>
+          <p className="section-hint">
+            For chapter-only names in this folder even when a volume is known, use the same template in
+            both, e.g. <code>{"{series} - Ch. {chapter:04.1f}"}</code>. New downloads use it right away;
+            existing files change when you run Rename on a series.
+          </p>
+          {save.error && <div className="error-banner">{(save.error as Error).message}</div>}
+          <button className="btn primary" disabled={save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? "Saving…" : save.isSuccess ? "Saved" : "Save folder"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RootFolders() {
   const queryClient = useQueryClient();
   const [path, setPath] = useState("");
@@ -102,14 +173,11 @@ function RootFolders() {
     <div className="settings-section">
       <h3>Root Folders</h3>
       <p className="section-hint">Library locations where series folders and CBZ files are created.</p>
-      {data?.map((rf) => (
-        <div className="form-row" key={rf.id}>
-          <label style={{ width: "auto", flex: 1 }}>{rf.path}</label>
-          <button className="btn icon-btn" aria-label={`Remove root folder ${rf.path}`} onClick={() => remove.mutate(rf.id)}>
-            <Icon name="close" />
-          </button>
-        </div>
-      ))}
+      {data?.map((rf) => <RootFolderRow key={rf.id} rf={rf} onRemove={() => remove.mutate(rf.id)} />)}
+      <p className="section-hint">
+        <strong>Edit</strong> a folder to give it its own file naming (blank uses Media Management's)
+        and to make it the default when adding manga, manhwa or manhua.
+      </p>
       {add.isError && <div className="error-banner">{(add.error as Error).message}</div>}
       <div className="form-row">
         <input
@@ -977,6 +1045,13 @@ export default function Settings() {
           </div>
           <SourcePriority form={form} setForm={setForm} />
         </div>
+
+        <SuwayomiSettings
+          form={form}
+          setForm={setForm}
+          savedEnabled={saved.suwayomi_enabled === "true"}
+          savedUrl={saved.suwayomi_url ?? ""}
+        />
 
         <ProxySettings form={form} setForm={setForm} set={set} />
         <SourceRequestProxySettings form={form} set={set} />

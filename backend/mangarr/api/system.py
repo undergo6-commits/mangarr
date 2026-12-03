@@ -8,7 +8,7 @@ from .. import __version__
 from ..db import get_session
 from ..metadata_issues import manual_archive_lock
 from ..models import Chapter, Download, DownloadStatus, RootFolder, Series
-from ..schemas import RootFolderIn, RootFolderOut, SystemStatus, WantedItemOut
+from ..schemas import RootFolderIn, RootFolderOut, RootFolderUpdateIn, SystemStatus, WantedItemOut
 
 router = APIRouter(tags=["system"])
 
@@ -107,6 +107,43 @@ async def add_root_folder(body: RootFolderIn, session: AsyncSession = Depends(ge
         raise HTTPException(400, f"Cannot create folder: {exc}") from exc
     folder = RootFolder(path=str(path))
     session.add(folder)
+    await session.commit()
+    await session.refresh(folder)
+    return folder
+
+
+@router.put("/rootfolders/{folder_id}", response_model=RootFolderOut)
+async def update_root_folder(
+    folder_id: int, body: RootFolderUpdateIn, session: AsyncSession = Depends(get_session),
+):
+    """Fork: per-folder naming templates (blank = global) and the series
+    types this folder is the default for when adding."""
+    from .. import settings_service
+    from ..library.naming import SERIES_TYPES
+
+    folder = await session.get(RootFolder, folder_id)
+    if folder is None:
+        raise HTTPException(404, "Root folder not found")
+    templates = {
+        key: value.strip() for key, value in (
+            ("naming_template", body.naming_template),
+            ("naming_template_no_volume", body.naming_template_no_volume),
+        ) if value is not None
+    }
+    try:
+        for key, value in templates.items():
+            if value:
+                settings_service.validate_template(key, value)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    for key, value in templates.items():
+        setattr(folder, key, value)
+    if body.content_types is not None:
+        wanted = [t.strip().lower() for t in body.content_types if t.strip()]
+        bad = [t for t in wanted if t not in SERIES_TYPES]
+        if bad:
+            raise HTTPException(422, f"Unknown series type(s): {', '.join(bad)}")
+        folder.content_types = ",".join(dict.fromkeys(wanted))
     await session.commit()
     await session.refresh(folder)
     return folder

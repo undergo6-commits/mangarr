@@ -107,6 +107,11 @@ DEFAULTS: dict[str, str] = {
     "backup_retention": "7",
     # history events older than this many days are deleted daily; 0 = keep all
     "history_retention_days": "0",
+    # Fork: Suwayomi bridge. suwayomi_sources is a JSON list of the Suwayomi
+    # sources used as Mangarr sources: [{"id": "123", "name": "...", "lang": "en"}]
+    "suwayomi_enabled": "false",
+    "suwayomi_url": "",
+    "suwayomi_sources": "[]",
     # Library
     "library_scan_on_add": "true",  # adopt existing on-disk files on add/refresh
     # Outbound webhook fired when chapters are imported (e.g. NextPanel's
@@ -133,11 +138,24 @@ SECRET_KEYS = {
 }
 
 
+def validate_template(key: str, template: str) -> None:
+    from .library.naming import chapter_filename
+
+    try:
+        # render with and without a volume — both paths must work
+        chapter_filename(template, template, "Sample Series", 12.5, 3, "Title")
+        chapter_filename(template, template, "Sample Series", 12.5, None, "Title")
+    except (KeyError, ValueError, IndexError) as exc:
+        raise ValueError(
+            f"{key} is not a valid template (use {{series}}, {{volume}}, "
+            f"{{chapter}}, {{title}}): {exc}"
+        ) from exc
+
+
 def validate(values: dict[str, str]) -> None:
     """Reject values that would break things later if stored: a bad naming
     template fails every download at rename time, and a non-numeric monitor
     interval would abort scheduler startup. Raises ValueError."""
-    from .library.naming import chapter_filename
     from .download.images import ImageOptimization
 
     from .sources.torznab import validate_indexers
@@ -154,16 +172,7 @@ def validate(values: dict[str, str]) -> None:
     for key in ("naming_template", "naming_template_no_volume"):
         if key not in values:
             continue
-        template = values[key]
-        try:
-            # render with and without a volume — both paths must work
-            chapter_filename(template, template, "Sample Series", 12.5, 3, "Title")
-            chapter_filename(template, template, "Sample Series", 12.5, None, "Title")
-        except (KeyError, ValueError, IndexError) as exc:
-            raise ValueError(
-                f"{key} is not a valid template (use {{series}}, {{volume}}, "
-                f"{{chapter}}, {{title}}): {exc}"
-            ) from exc
+        validate_template(key, values[key])
     if "monitor_interval_minutes" in values:
         raw = values["monitor_interval_minutes"]
         try:
@@ -239,19 +248,52 @@ def validate(values: dict[str, str]) -> None:
             "download_proxy_url is required when a source content proxy is enabled"
         )
 
+    if "suwayomi_sources" in values:
+        import json
+
+        try:
+            parsed = json.loads(values["suwayomi_sources"] or "[]")
+        except ValueError:
+            raise ValueError("suwayomi_sources must be a JSON list") from None
+        if not isinstance(parsed, list):
+            raise ValueError("suwayomi_sources must be a JSON list")
+    if values.get("suwayomi_enabled", "false") not in {"true", "false"}:
+        raise ValueError("suwayomi_enabled must be true or false")
+    if values.get("suwayomi_url") and not values["suwayomi_url"].startswith(("http://", "https://")):
+        raise ValueError("suwayomi_url must start with http:// or https://")
+    for key, value in values.items():
+        if _is_dynamic_key(key) and value not in {"true", "false"}:
+            raise ValueError(f"{key} must be true or false")
+
     from .kavita import validate_settings as validate_kavita
 
     validate_kavita(values)
+
+
+def _dynamic_defaults(values: dict[str, str]) -> dict[str, str]:
+    """Fork: enable flags for the selected Suwayomi sources (on by default)."""
+    from .sources.suwayomi import selected_names
+
+    return {f"source_{info.mangarr_name}_enabled": "true" for info in selected_names(values)}
+
+
+def _is_dynamic_key(key: str) -> bool:
+    return key.startswith("source_suwa-") and key.endswith("_enabled")
 
 
 async def get_all(session: AsyncSession) -> dict[str, str]:
     rows = (await session.execute(select(Setting))).scalars().all()
     values = dict(DEFAULTS)
     values.update({r.key: r.value for r in rows if r.key in DEFAULTS})
+    dynamic = _dynamic_defaults(values)
+    dynamic.update({r.key: r.value for r in rows if r.key in dynamic})
+    values.update(dynamic)
     return values
 
 
 async def get(session: AsyncSession, key: str) -> str:
+    if _is_dynamic_key(key):
+        return (await get_all(session)).get(key, "")
     row = await session.get(Setting, key)
     if row is not None:
         return row.value
@@ -260,7 +302,7 @@ async def get(session: AsyncSession, key: str) -> str:
 
 async def set_many(session: AsyncSession, values: dict[str, str]) -> None:
     for key, value in values.items():
-        if key not in DEFAULTS:
+        if key not in DEFAULTS and not _is_dynamic_key(key):
             continue
         row = await session.get(Setting, key)
         if row is None:
