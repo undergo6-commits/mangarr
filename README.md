@@ -12,6 +12,125 @@ design; it is the automation half of your manga stack.
 
 ![stack](https://img.shields.io/badge/backend-FastAPI-009688) ![stack](https://img.shields.io/badge/frontend-React-61dafb) ![stack](https://img.shields.io/badge/db-SQLite-003b57)
 
+> **This is a fork** of [KiranTheRam/mangarr](https://github.com/KiranTheRam/mangarr)
+> with extra features for larger libraries, listed below. Everything else in this
+> README describes the original project and still applies. All credit for Mangarr
+> itself goes to its original author.
+
+## About this fork
+
+### AI-assisted development
+
+**The changes in this fork were written with the help of AI** (Anthropic's Claude),
+working from my requirements and tested on my own server. Each change runs the
+project's existing test suite plus new tests for the added features, but please
+review the code and keep backups before relying on it.
+
+### What this fork adds
+
+**Queue and downloads**
+- **Shift-click range selection** in the Activity queue (select 120 items in two
+  clicks), plus click-anywhere-on-a-row selection.
+- **Pause / Resume** for the download queue. Running downloads finish; nothing new starts.
+- **Parallel direct downloads**: up to N sources download at the same time
+  (Settings → Media Management → Parallel downloads). Each source still downloads
+  one chapter at a time, so no site sees more traffic than before.
+
+**Database reliability**
+- **"database is locked" fix**: library scans no longer hold SQLite's write lock
+  while reading every archive over a network share, folder scans run off the
+  event loop (a slow SMB share no longer freezes the UI), the monitor saves each
+  source's grabs before contacting the next source, and download progress
+  updates can never fail a download.
+- **System → Database**: scheduled and on-demand **backups** (download, upload,
+  delete), one-click **restore** (saves a copy of the current database first and
+  restarts paused), **compact** (VACUUM), **integrity check**, and **cleanup** of
+  old history and orphaned rows.
+
+**System pages (Sonarr/Radarr style)**
+- **Status**: health checks (root folder / SMB share unavailable, low disk space,
+  failing sources, Kavita / qBittorrent / Suwayomi unreachable, lock errors,
+  overdue backups, stuck downloads) and **disk space** per root folder. The
+  sidebar shows a badge when something needs attention.
+- **Tasks**: every scheduled job with last/next run, duration and **Run now**.
+- **Logs**: searchable, filterable log viewer with tracebacks, and log file download.
+- **Blocklist**: chapters blocked on a source after failing, when each block
+  expires, and bulk **Unblock**. Sources sitting out after errors can be retried now.
+- **Statistics**: series/chapter totals, per-root-folder and per-source counts,
+  and on-demand folder size measurement.
+
+**Issues**
+- **Bulk ignore / restore** of metadata warnings with checkboxes and shift-click.
+
+**Sources: Suwayomi bridge**
+- Connect a headless [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server)
+  and use any **Tachiyomi/Mihon extension** as a Mangarr source. Each selected
+  Suwayomi source joins the normal source priority list; Mangarr searches, lists
+  chapters and downloads pages through Suwayomi (including its FlareSolverr
+  support) and builds the CBZ files itself.
+- **Settings → Suwayomi**: connection test, install / update / uninstall
+  extensions, and pick which Suwayomi sources Mangarr uses.
+- A banner on every page when **extension updates** are available, with **Update all**.
+
+**Library**
+- **Per-root-folder naming templates** (for example chapter-only names for a
+  manhwa folder while the manga folder keeps volumes).
+- **Root folder picked by series type**: mark folders as the default for manga,
+  manhwa or manhua, and Add Series preselects the right one from the
+  MangaUpdates/AniList type.
+
+All database changes are add-only: you can point an existing Mangarr install at
+this fork and switch back to the original image later.
+
+### Running the fork
+
+There is no published image; build it yourself:
+
+```bash
+git clone https://github.com/undergo6-commits/mangarr.git
+cd mangarr
+docker build -t mangarr-fork -f docker/Dockerfile .
+```
+
+Then use `image: mangarr-fork:latest` in your compose file in place of
+`kirantheram/mangarr:latest`, keeping the same `/config` volume.
+
+For the Suwayomi bridge, run Suwayomi-Server (and optionally FlareSolverr) next
+to Mangarr, for example:
+
+```yaml
+services:
+  suwayomi:
+    image: ghcr.io/suwayomi/suwayomi-server:stable
+    environment:
+      EXTENSION_STORES: '["https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"]'
+      FLARESOLVERR_ENABLED: "true"
+      FLARESOLVERR_URL: http://flaresolverr:8191
+      UPDATE_INTERVAL: "0"
+    volumes:
+      - ./data:/home/suwayomi/.local/share/Tachidesk
+    ports:
+      - "4567:4567"
+    restart: unless-stopped
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    restart: unless-stopped
+```
+
+Then enable it under **Settings → Suwayomi** with the server's URL.
+
+### Support
+
+If this fork is useful to you, donations are appreciated:
+**[Donate with PayPal](https://www.paypal.com/ncp/payment/3P7UGPY6ZKZE8)**
+
+### License
+
+Same as the original project: **GPL-3.0** (see [LICENSE](LICENSE)). The source
+for every change is in this repository.
+
+---
+
 ## Features
 
 - **Library management** — add series via MangaUpdates metadata search
