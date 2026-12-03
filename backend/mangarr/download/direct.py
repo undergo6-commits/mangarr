@@ -149,7 +149,9 @@ async def download_chapter_to_cbz(
     downloaded_bytes = 0
     retained_bytes = 0
     transferred_bytes = 0
-    sem = asyncio.Semaphore(PAGE_CONCURRENCY)
+    # fork: a source may allow more pages in flight (Suwayomi applies each
+    # extension's own rate limits, so it can take more at once)
+    sem = asyncio.Semaphore(getattr(source, "page_concurrency", None) or PAGE_CONCURRENCY)
 
     def account_bytes(size: int) -> None:
         nonlocal transferred_bytes

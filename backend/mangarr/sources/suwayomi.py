@@ -26,7 +26,7 @@ PREFIX = "suwa-"
 NAME_RE = re.compile(r"^suwa-(\d+)$")
 # Suwayomi fetches from the site per request; pace the API a little
 _api_limiter = RateLimiter(rate=4, per_seconds=1)
-_image_limiter = RateLimiter(rate=8, per_seconds=1)
+_image_limiter = RateLimiter(rate=12, per_seconds=1)
 CHAPTER_PREFIX_RE = re.compile(
     r"^\s*(?:vol(?:ume)?\.?\s*\d+\s*)?(?:ch(?:apter)?|ep(?:isode)?)\.?\s*\d+(?:\.\d+)?\s*[:\-–—]?\s*",
     re.IGNORECASE,
@@ -127,6 +127,10 @@ class SourceInfo:
 
 class SuwayomiSource(DirectSource):
     image_limiter = _image_limiter
+    # each page request makes Suwayomi fetch the image from the site (about
+    # a second each), and the extension applies the site's own rate limit,
+    # so more pages in flight is what makes these chapters fast
+    page_concurrency = 8
 
     def __init__(self, info: SourceInfo, client: SuwayomiClient) -> None:
         self.info = info
