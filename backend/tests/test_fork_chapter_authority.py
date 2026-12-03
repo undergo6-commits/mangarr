@@ -92,3 +92,32 @@ async def test_remove_rows_keeps_files_and_running_downloads(maker):
         assert numbers == [4.2, 5.1]
         assert (await session.scalars(select(Download.status))).all() == [DownloadStatus.DOWNLOADING]
         assert (await session.scalars(select(HistoryEvent.chapter_id))).all() == [None]
+
+
+def test_comicinfo_reads_are_cached_until_the_file_changes(tmp_path, monkeypatch):
+    import os
+    from zipfile import ZipFile
+
+    from mangarr import comicinfo
+
+    path = tmp_path / "Series - Ch. 0001.cbz"
+
+    def write(number: str) -> None:
+        with ZipFile(path, "w") as archive:
+            archive.writestr("ComicInfo.xml", f"<ComicInfo><Number>{number}</Number></ComicInfo>")
+            archive.writestr("001.jpg", b"page")
+
+    write("1")
+    reads = []
+    real = comicinfo._read_comicinfo_uncached
+    monkeypatch.setattr(comicinfo, "_read_comicinfo_uncached", lambda p: reads.append(p) or real(p))
+
+    assert comicinfo.read_comicinfo(path).number == "1"
+    assert comicinfo.read_comicinfo(path).number == "1"
+    assert len(reads) == 1
+
+    write("12")  # different size and mtime: a new archive version
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    assert comicinfo.read_comicinfo(path).number == "12"
+    assert len(reads) == 2

@@ -29,6 +29,14 @@ export default function Issues() {
       invalidate();
     },
   });
+  const fix = useMutation({
+    mutationFn: (ids: string[]) =>
+      api.post<{ applied: number; skipped: number; errors: string[] }>("/issues/bulk-resolve", { ids }),
+    onSuccess: () => {
+      replace([]);
+      invalidate();
+    },
+  });
   const switchTab = (next: "active" | "ignored") => {
     replace([]);
     setTab(next);
@@ -55,7 +63,14 @@ export default function Issues() {
         </button>
       </Toolbar>
       <div className="content issues-page">
-        <ErrorNotice error={error || scan.error || bulk.error} retry={() => void refetch()} />
+        <ErrorNotice error={error || scan.error || bulk.error || fix.error} retry={() => void refetch()} />
+        {fix.data && (
+          <div className="scan-banner">
+            <strong>Applied {fix.data.applied} fix{fix.data.applied === 1 ? "" : "es"}.</strong>
+            {fix.data.skipped > 0 && <> {fix.data.skipped} skipped (changed since listed; scan and review again).</>}
+            {fix.data.errors.map((e, i) => <div key={i} className="health-help">{e}</div>)}
+          </div>
+        )}
         {scan.data && (
           <div className="scan-banner">
             <strong>Metadata scan complete.</strong> {scan.data.active} active, {scan.data.ignored} ignored.
@@ -83,6 +98,16 @@ export default function Issues() {
                   ? (ignored ? "Moving…" : "Ignoring…")
                   : (ignored ? "Move selected to active" : "Ignore selected")}
               </button>
+              {!ignored && (
+                <button
+                  className="btn"
+                  disabled={selectedVisible.length === 0 || fix.isPending}
+                  title="Apply each selected issue's recommended change to its ComicInfo.xml"
+                  onClick={() => fix.mutate(selectedVisible)}
+                >
+                  {fix.isPending ? `Applying ${selectedVisible.length}…` : "Apply recommended fixes"}
+                </button>
+              )}
               <span className="hint">Shift-click to select a range</span>
             </div>
             <div className="issue-list">

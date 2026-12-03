@@ -26,6 +26,7 @@ from ..models import Chapter, LibraryIssue, Series
 from ..schemas import (
     ComicInfoOut,
     ComicInfoUpdateIn,
+    IssueBulkResolveIn,
     IssueBulkStateIn,
     IssueBulkStateOut,
     IssueResolveIn,
@@ -325,6 +326,79 @@ async def resolve_issue(
             raise HTTPException(409, "The chapter archive changed; scan issues again")
         await _write_archive(series, chapter, path, info, {candidate.field: candidate.suggested_value})
         await session.delete(issue)
+        # Fork: save first; re-detection reads every archive in the series
+        # and must not hold SQLite's write lock while it does
+        await session.commit()
         await detect_series_issues(session, series)
         await session.commit()
         await _notify_reader(session, series)
+
+
+@router.post("/issues/bulk-resolve")
+async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = Depends(get_session)):
+    """Fork: apply the recommended fix of many issues. Issues are grouped by
+    series so each series' archives are checked once before and once after,
+    instead of twice per issue. An issue whose recommendation changed since
+    it was listed is skipped, not applied."""
+    ids = list(dict.fromkeys(body.ids))
+    if not ids:
+        raise HTTPException(422, "No issue ids given")
+    rows = (await session.execute(
+        select(LibraryIssue.public_id, LibraryIssue.series_id)
+        .join(Series, Series.id == LibraryIssue.series_id)
+        .where(LibraryIssue.public_id.in_(ids), Series.deletion_pending.is_(False))
+    )).all()
+    by_series: dict[int, list[str]] = {}
+    for public_id, series_id in rows:
+        by_series.setdefault(series_id, []).append(public_id)
+    applied = skipped = 0
+    errors: list[str] = []
+    for series_id, public_ids in by_series.items():
+        async with series_lock(series_id), manual_archive_lock:
+            series = await _series(session, series_id)
+            if series is None:
+                skipped += len(public_ids)
+                continue
+            issues = (await session.scalars(
+                select(LibraryIssue).where(LibraryIssue.public_id.in_(public_ids))
+            )).all()
+            candidates = await current_candidates(session, series)
+            if candidates is None:
+                skipped += len(issues)
+                errors.append(f"{series.title}: library files are unavailable")
+                continue
+            touched = False
+            # one archive write per chapter, with every accepted field
+            per_chapter: dict[int, list] = {}
+            for issue in issues:
+                candidate = next((
+                    item for item in candidates if item.chapter_id == issue.chapter_id
+                    and item.file_path == issue.file_path and item.field == issue.field
+                ), None)
+                if issue.ignored or candidate is None or candidate.revision != issue.revision:
+                    skipped += 1
+                    continue
+                per_chapter.setdefault(candidate.chapter_id, []).append((issue, candidate))
+            for chapter_id, pairs in per_chapter.items():
+                try:
+                    chapter, path, info = await _inspect(session, series, chapter_id)
+                    if any(info.revision != candidate.archive_revision for _, candidate in pairs):
+                        skipped += len(pairs)
+                        continue
+                    await _write_archive(series, chapter, path, info, {
+                        candidate.field: candidate.suggested_value for _, candidate in pairs
+                    })
+                except HTTPException as exc:
+                    skipped += len(pairs)
+                    errors.append(f"{series.title}: {exc.detail}")
+                    continue
+                for issue, _ in pairs:
+                    await session.delete(issue)
+                applied += len(pairs)
+                touched = True
+            await session.commit()
+            if touched:
+                await detect_series_issues(session, series)
+                await session.commit()
+                await _notify_reader(session, series)
+    return {"applied": applied, "skipped": skipped, "errors": errors[:20]}

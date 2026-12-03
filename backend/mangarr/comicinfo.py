@@ -210,7 +210,34 @@ def _require_revision(path: Path, expected: str) -> None:
         raise ArchiveChanged("The chapter archive changed; reopen it and review the metadata")
 
 
+# Fork: ComicInfo read cache. Applying one metadata fix re-checks every
+# archive in the series (twice), which over SMB meant reopening hundreds of
+# CBZ files per click. Keyed by path and archive version (device, inode,
+# size, mtime), so any change to a file is a miss; entries are immutable.
+_READ_CACHE: dict[tuple[str, tuple], ComicInfoMetadata] = {}
+_READ_CACHE_MAX = 50_000
+
+
 def read_comicinfo(path: Path) -> ComicInfoMetadata:
+    try:
+        current = os.stat(path, follow_symlinks=False)
+    except OSError:
+        current = None
+    key = None
+    if current is not None and stat.S_ISREG(current.st_mode):
+        key = (str(path), archive_version(current))
+        cached = _READ_CACHE.get(key)
+        if cached is not None:
+            return cached
+    info = _read_comicinfo_uncached(path)
+    if key is not None and info.revision == _revision(current):
+        if len(_READ_CACHE) >= _READ_CACHE_MAX:
+            _READ_CACHE.pop(next(iter(_READ_CACHE)))
+        _READ_CACHE[key] = info
+    return info
+
+
+def _read_comicinfo_uncached(path: Path) -> ComicInfoMetadata:
     try:
         with _archive_reader(path) as handle, zipfile.ZipFile(handle) as archive:
             revision = _revision(os.fstat(handle.fileno()))

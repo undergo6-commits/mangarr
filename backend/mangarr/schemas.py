@@ -357,6 +357,10 @@ class IssueBulkStateOut(BaseModel):
     updated: int
 
 
+class IssueBulkResolveIn(BaseModel):
+    ids: list[str]
+
+
 class MetadataResult(BaseModel):
     provider: str
     provider_id: str
