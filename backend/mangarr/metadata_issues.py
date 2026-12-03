@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import stat
 from collections import defaultdict
 from dataclasses import asdict, dataclass
@@ -142,8 +143,45 @@ async def chapter_paths(session: AsyncSession) -> list[tuple[int, str]]:
     return [(chapter_id, path) for chapter_id, path in rows]
 
 
-async def load_archive_ownership(session: AsyncSession) -> ArchiveOwnership:
-    return await asyncio.to_thread(ArchiveOwnership, await chapter_paths(session))
+def filter_paths_for(series: Series, paths: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Fork: the chapter paths that can share an archive with this series.
+
+    Building ownership stats every mapped file in the library; over SMB with
+    tens of thousands of chapters that took minutes, and a single metadata fix
+    did it three times. Another chapter can only own one of this series'
+    archives through the same file name (another spelling of the same path,
+    an alias) or the same folder, so only those are kept, plus the real
+    name of any symlinked file's target. A hardlink with a different name in an
+    unrelated folder is the one case this does not see.
+    """
+    names: set[str] = set()
+    dirs: set[str] = set()
+    for chapter in series.chapters:
+        if not chapter.file_path:
+            continue
+        raw = Path(chapter.file_path)
+        names.add(raw.name)
+        dirs.add(str(raw.parent))
+        try:
+            if raw.is_symlink():
+                names.add(Path(os.path.realpath(raw)).name)
+        except OSError:
+            continue
+    try:
+        dirs.update(str(folder) for folder in _archive_folders(series))
+    except OSError:
+        pass
+    return [
+        (chapter_id, raw) for chapter_id, raw in paths
+        if Path(raw).name in names or str(Path(raw).parent) in dirs
+    ]
+
+
+async def load_archive_ownership(session: AsyncSession, series: Series | None = None) -> ArchiveOwnership:
+    paths = await chapter_paths(session)
+    if series is None:
+        return await asyncio.to_thread(ArchiveOwnership, paths)
+    return await asyncio.to_thread(lambda: ArchiveOwnership(filter_paths_for(series, paths)))
 
 
 def _archive_folders(series: Series) -> list[Path]:
@@ -436,7 +474,7 @@ async def current_candidates(
         return None
     expect_content = await root_expects_content(session, series)
     if ownership is None:
-        ownership = await load_archive_ownership(session)
+        ownership = await load_archive_ownership(session, series)
     return await asyncio.to_thread(find_candidates, series, ownership, expect_content)
 
 

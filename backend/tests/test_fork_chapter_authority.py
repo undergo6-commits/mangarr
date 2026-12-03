@@ -121,3 +121,31 @@ def test_comicinfo_reads_are_cached_until_the_file_changes(tmp_path, monkeypatch
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
     assert comicinfo.read_comicinfo(path).number == "12"
     assert len(reads) == 2
+
+
+def test_ownership_paths_are_limited_to_what_can_share_an_archive(tmp_path):
+    from mangarr.metadata_issues import filter_paths_for
+    from mangarr.models import RootFolder
+
+    root = tmp_path / "lib"
+    folder = root / "Series A"
+    folder.mkdir(parents=True)
+    other = root / "Series B"
+    other.mkdir()
+    mine = folder / "Series A - Ch. 0001.cbz"
+    mine.write_bytes(b"x")
+    alias_dir = tmp_path / "elsewhere"
+    alias_dir.mkdir()
+    alias = alias_dir / "renamed.cbz"
+    alias.symlink_to(other / "Series B - Ch. 0001.cbz")
+    series = Series(title="Series A", folder_name="Series A", root_folder=RootFolder(path=str(root)),
+                    chapters=[Chapter(id=1, number=1, file_path=str(mine)),
+                              Chapter(id=2, number=2, file_path=str(alias))])
+    paths = [
+        (1, str(mine)),                                    # its own file
+        (2, str(alias)),                                   # its symlinked file
+        (3, str(other / "Series B - Ch. 0001.cbz")),       # the symlink's target: shared
+        (4, str(other / "Series B - Ch. 0002.cbz")),       # unrelated
+        (5, str(tmp_path / "x" / "Series A - Ch. 0001.cbz")),  # same name elsewhere: an alias
+    ]
+    assert [cid for cid, _ in filter_paths_for(series, paths)] == [1, 2, 3, 5]

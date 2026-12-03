@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,7 +21,8 @@ from ..db import get_session
 from ..jobs.tasks import series_lock
 from ..metadata_issues import (
     ArchiveIneligible, chapter_paths, current_candidates, detect_series_issues,
-    filename_conflicts_with_mapping, inspect_chapter_archive, load_archive_ownership, manual_archive_lock,
+    filename_conflicts_with_mapping, filter_paths_for, inspect_chapter_archive, load_archive_ownership,
+    manual_archive_lock,
     metadata_identifies_volume, preserves_chapter_number_mapping, reconcile_candidates,
 )
 from ..models import Chapter, LibraryIssue, Series
@@ -36,6 +39,7 @@ from ..schemas import (
 from ..util import run_file_work
 
 router = APIRouter(tags=["issues"])
+log = logging.getLogger(__name__)
 
 
 async def _series(session: AsyncSession, series_id: int) -> Series | None:
@@ -57,8 +61,10 @@ async def _inspect(
     if chapter is None:
         raise HTTPException(404, "Chapter not found")
     try:
+        paths = await chapter_paths(session)
+        # fork: only the paths that can share an archive with this series
         path, info = await run_in_threadpool(
-            inspect_chapter_archive, series, chapter, await chapter_paths(session),
+            lambda: inspect_chapter_archive(series, chapter, filter_paths_for(series, paths)),
         )
         return chapter, path, info
     except ArchiveIneligible as exc:
@@ -304,7 +310,9 @@ async def restore_issue(issue_id: str, session: AsyncSession = Depends(get_sessi
 async def resolve_issue(
     issue_id: str, body: IssueResolveIn, session: AsyncSession = Depends(get_session)
 ):
+    started = time.monotonic()
     async with _locked_issue(session, issue_id) as issue, manual_archive_lock:
+        locked = time.monotonic()
         if issue.ignored or body.revision != issue.revision:
             raise HTTPException(409, "The issue changed; review the current recommendation")
         series = await _series(session, issue.series_id)
@@ -332,6 +340,8 @@ async def resolve_issue(
         await detect_series_issues(session, series)
         await session.commit()
         await _notify_reader(session, series)
+        log.info("metadata fix applied to %r: waited %.1fs for locks, took %.1fs",
+                 series.title, locked - started, time.monotonic() - locked)
 
 
 @router.post("/issues/bulk-resolve")

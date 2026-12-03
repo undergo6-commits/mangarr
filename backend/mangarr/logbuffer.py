@@ -78,6 +78,9 @@ def install(data_dir: Path, level: str) -> None:
         return
     _installed = True
     logging.getLogger("apscheduler.scheduler").addFilter(_ExpectedSkips())
+    # "Running job … / … executed successfully" every few seconds for the
+    # queue and qBittorrent checks drowned out everything else in the logs
+    logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)
     root = logging.getLogger()
     handler.setLevel(logging.DEBUG)
     root.addHandler(handler)

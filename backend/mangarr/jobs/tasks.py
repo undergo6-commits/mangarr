@@ -1495,7 +1495,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             dest_stat = dest.stat()
         except FileNotFoundError:
             return None
-        ownership = await load_archive_ownership(session)
+        ownership = await load_archive_ownership(session, series)
         version = archive_version(dest_stat)
         owners = ownership.owners.get(version[:2], set())
         others = owners - {chapter_id}
