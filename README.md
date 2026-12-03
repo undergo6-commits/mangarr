@@ -92,22 +92,43 @@ review the code and keep backups before relying on it.
 All database changes are add-only: you can point an existing Mangarr install at
 this fork and switch back to the original image later.
 
+**Other improvements**
+- Confirmations (delete files, delete backups, uninstall extensions) use an
+  in-app dialog, so a browser's "block more dialogs" option can't silently
+  turn those buttons off.
+- Each direct download logs when it starts and how its time split between
+  fetching pages, waiting for the library lock and installing (System → Logs).
+- Suwayomi sources fetch 8 pages of a chapter at once (each page is fetched
+  live from the site by Suwayomi, which applies the site's own rate limit).
+
 ### Running the fork
 
-Use the published image in your compose file in place of
-`kirantheram/mangarr:latest`, keeping the same `/config` volume:
+The image is published to GitHub Container Registry and rebuilt automatically
+on every change, so there is nothing to compile. Use it in your compose file:
 
 ```yaml
-image: ghcr.io/undergo6-commits/mangarr:latest
+services:
+  mangarr:
+    image: ghcr.io/undergo6-commits/mangarr:latest
+    container_name: mangarr
+    ports:
+      - "6996:6996"
+    volumes:
+      - ./data/mangarr-config:/config
+      - ./data/media:/media
+    restart: unless-stopped
 ```
 
-The image is rebuilt automatically on every change to `main`. To build it
-yourself instead:
+**Switching from the original Mangarr:** change only the `image:` line from
+`kirantheram/mangarr:latest` to `ghcr.io/undergo6-commits/mangarr:latest` and
+keep your existing `/config` volume; settings, series and history carry over.
+A `restart:` policy (`unless-stopped` or `always`) is needed for restoring
+database backups, which restarts Mangarr.
+
+**Updating:**
 
 ```bash
-git clone https://github.com/undergo6-commits/mangarr.git
-cd mangarr
-docker build -t mangarr-fork -f docker/Dockerfile .
+docker compose pull && docker compose up -d
 ```
 
 For the Suwayomi bridge, run Suwayomi-Server (and optionally FlareSolverr) next
@@ -221,12 +242,13 @@ for every change is in this repository.
 ## Quick start (Docker)
 
 ```bash
-git clone <this repo> mangarr && cd mangarr
+git clone https://github.com/undergo6-commits/mangarr.git mangarr && cd mangarr
 docker compose up -d
 ```
 
-The default Compose file runs the published `kirantheram/mangarr:latest`
-Docker Hub image and stores configuration and media under `./data`. Open
+The default Compose file runs this fork's published
+`ghcr.io/undergo6-commits/mangarr:latest` image and stores configuration and
+media under `./data`. Open
 <http://localhost:6996> after it starts.
 Follow the setup screen to create a browser login.
 The image's healthcheck polls `GET /ping` (no API key needed), so
