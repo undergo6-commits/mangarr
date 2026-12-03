@@ -53,6 +53,17 @@ def _stamp() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+def _unique_dest(kind: str) -> Path:
+    """A new backup path; backups made within the same second get _1, _2…"""
+    stamp = _stamp()
+    dest = backup_dir() / f"mangarr_backup_{stamp}_{kind}.zip"
+    n = 0
+    while dest.exists():
+        n += 1
+        dest = backup_dir() / f"mangarr_backup_{stamp}_{n}_{kind}.zip"
+    return dest
+
+
 def _parse(path: Path) -> BackupInfo | None:
     match = BACKUP_RE.match(path.name)
     if not match:
@@ -96,9 +107,7 @@ def create_backup(kind: str = "manual") -> BackupInfo:
     """Snapshot the live database (plus API key / login files) into a zip."""
     if kind not in {"scheduled", "manual", "pre-restore"}:
         raise ValueError(kind)
-    dest = backup_dir() / f"mangarr_backup_{_stamp()}_{kind}.zip"
-    if dest.exists():  # two in the same second
-        dest = dest.with_name(dest.name.replace(f"_{kind}.zip", f"_1_{kind}.zip"))
+    dest = _unique_dest(kind)
     with tempfile.TemporaryDirectory(dir=backup_dir()) as tmp:
         snapshot = Path(tmp) / DB_NAME
         src = sqlite3.connect(config.db_path, timeout=60)
@@ -177,9 +186,7 @@ def validate_backup(path: Path) -> None:
 
 def store_upload(source: Path) -> BackupInfo:
     """Keep an uploaded backup (zip, or a bare mangarr.db) in the backup folder."""
-    dest = backup_dir() / f"mangarr_backup_{_stamp()}_uploaded.zip"
-    if dest.exists():
-        dest = dest.with_name(dest.name.replace("_uploaded.zip", "_1_uploaded.zip"))
+    dest = _unique_dest("uploaded")
     if zipfile.is_zipfile(source):
         validate_backup(source)
         shutil.copyfile(source, dest)
