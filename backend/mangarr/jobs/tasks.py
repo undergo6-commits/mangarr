@@ -1424,6 +1424,8 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         return
     await session.commit()
     await session.refresh(dl)
+    log.info("direct download %d started from %s: %r ch %g",
+             download_id, source_name, series.title, chapter.number)
 
     async def on_progress(done: int, total: int) -> None:
         nonlocal last_progress_commit, last_activity
@@ -1515,6 +1517,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         # mapping. Keep it on the destination filesystem for atomic install.
         # Name it for the download so a retry overwrites what a crash left.
         staged = dest.with_name(f".mangarr-direct-{download_id}.staged")
+        started_at = time.monotonic()  # fork: timing log
         download_task = asyncio.create_task(download_chapter_to_cbz(
             source, dl.payload, series, chapter, staged,
             progress_cb=on_progress,
@@ -1540,7 +1543,9 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
                     f"stalled: no page finished for {stall_seconds / 60:g} minutes; "
                     "download cancelled so the queue can continue"
                 )
+        downloaded_at = time.monotonic()
         async with series_lock(series_id), manual_archive_lock:
+            locked_at = time.monotonic()
             # A rename or manual mapping could have changed the current file
             # while pages were in flight. Install against the current mapping.
             await ensure_not_cancelled(force=True)
@@ -1552,6 +1557,14 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             await finish_before_cancel(asyncio.create_task(_install_direct_download(
                 session, dl, series, chapter, staged, dest, check_still_wanted, expected_destination,
             )))
+        # Fork: where the time went, for System → Logs
+        log.info(
+            "direct download %d done from %s: %r ch %g — download %.1fs, waited %.1fs "
+            "for the library lock, install %.1fs",
+            download_id, source_name, series.title, chapter.number,
+            downloaded_at - started_at, locked_at - downloaded_at,
+            time.monotonic() - locked_at,
+        )
     except DownloadCancelled as cancel_exc:
         await session.rollback()
         current = await session.get(Download, download_id)
