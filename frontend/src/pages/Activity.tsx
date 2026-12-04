@@ -64,6 +64,28 @@ function Queue() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["queue"] }),
   });
 
+  // Fork: queue a failed chapter from the next linked source that has it
+  interface AlternativeResult { id: number; failed_source: string; queued_from: string | null; queued_from_label: string }
+  const [altNote, setAltNote] = useState("");
+  const alternative = useMutation({
+    mutationFn: (id: number) => api.post<AlternativeResult>(`/queue/${id}/alternative`),
+    onSuccess: (r) => {
+      setAltNote(`Failed on ${sourceLabel(r.failed_source)} → queued from ${r.queued_from_label || r.queued_from}.`);
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+  });
+  const alternativeSelected = useMutation({
+    mutationFn: (ids: number[]) =>
+      api.post<{ queued: number; results: AlternativeResult[] }>("/queue/alternative", { ids }),
+    onSuccess: (r) => {
+      replace([]);
+      const missed = r.results.length - r.queued;
+      setAltNote(`Queued ${r.queued.toLocaleString()} from another source` +
+        (missed ? `; ${missed.toLocaleString()} had no other source with the chapter.` : "."));
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+  });
+
   const removeSelected = useMutation({
     mutationFn: (ids: number[]) => api.post("/queue/remove", { ids }),
     onSuccess: () => {
@@ -80,6 +102,9 @@ function Queue() {
   // only ids still in the queue count (items can finish between refetches)
   const selectedVisible = data.filter((item) => selected.has(item.id)).map((item) => item.id);
   const allSelected = selectedVisible.length === data.length;
+  const selectedFailed = data
+    .filter((item) => selected.has(item.id) && item.status === "failed" && item.kind === "direct")
+    .map((item) => item.id);
 
   const ids = data.map((item) => item.id);
   const toggle = (id: number, shift: boolean) => click(ids, id, shift);
@@ -87,7 +112,8 @@ function Queue() {
   return (
     <>
       <ErrorNotice error={error} retry={() => void refetch()} />
-      <ErrorNotice error={remove.error || retry.error || removeSelected.error || removeMatching.error} />
+      <ErrorNotice error={remove.error || retry.error || removeSelected.error || removeMatching.error
+        || alternative.error || alternativeSelected.error} />
       {confirmDialog}
       {summary && (
         <div className="queue-summary">
@@ -130,6 +156,17 @@ function Queue() {
         >
           {removeSelected.isPending ? "Removing…" : "Remove selected"}
         </button>
+        <button
+          className="btn"
+          title="Queue each selected failed chapter from the next linked source that has it"
+          disabled={selectedFailed.length === 0 || alternativeSelected.isPending}
+          onClick={() => alternativeSelected.mutate(selectedFailed)}
+        >
+          {alternativeSelected.isPending
+            ? "Searching other sources…"
+            : `Try another source${selectedFailed.length ? ` (${selectedFailed.length})` : ""}`}
+        </button>
+        {altNote && <span>{altNote}</span>}
       </div>
       <table className="data-table card-table queue-table">
         <thead>
@@ -146,7 +183,7 @@ function Queue() {
             <th style={{ width: 90 }}>Type</th>
             <th style={{ width: 110 }}>Status</th>
             <th style={{ width: 180 }}>Progress</th>
-            <th style={{ width: 96 }}></th>
+            <th style={{ width: 132 }}></th>
           </tr>
         </thead>
         <tbody>
@@ -199,6 +236,17 @@ function Queue() {
                       onClick={() => retry.mutate(item.id)}
                     >
                       <Icon name="refresh" />
+                    </button>
+                  )}
+                  {item.status === "failed" && item.kind === "direct" && (
+                    <button
+                      className="btn icon-btn"
+                      title="Try another source"
+                      aria-label={`Try another source for ${item.title || item.series_title}`}
+                      disabled={alternative.isPending}
+                      onClick={() => alternative.mutate(item.id)}
+                    >
+                      <Icon name="arrow-right" />
                     </button>
                   )}
                   <button

@@ -1711,6 +1711,11 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             source_name=source_name, detail=dl.error,
         ))
         await session.commit()
+        # Fork: the chapter is now blocked on this source; try the next
+        # source right away instead of waiting for the next monitor run
+        if (not unavailable and not dl.transient_error and chapter_id is not None
+                and values.get("auto_source_fallback") == "true"):
+            await _queue_duplicate_fallback(session, series_id, download_id, dl.error)
         return
     finally:
         if download_task is not None and not download_task.done():
@@ -2265,26 +2270,66 @@ def failed_grab_blocks(now: datetime, *, include_series: bool = False):
     )
 
 
+async def queue_source_fallback(
+    session: AsyncSession, download_id: int, chapter_cache: ChapterListCache | None = None,
+) -> str | None:
+    """Fork: queue a failed download's chapter from the next linked source
+    that has it (the failed source and any source blocked for the chapter
+    are skipped). Returns the source it was queued from, or None."""
+    failed = await session.get(Download, download_id, populate_existing=True)
+    if failed is None or failed.status != DownloadStatus.FAILED or failed.chapter_id is None \
+            or failed.series_id is None or failed.error == REMOVED_BY_USER:
+        return None
+    return await _queue_duplicate_fallback(
+        session, failed.series_id, download_id, failed.error, chapter_cache,
+    )
+
+
 async def _queue_duplicate_fallback(
     session: AsyncSession, series_id: int, download_id: int, error: str,
-) -> None:
+    chapter_cache: ChapterListCache | None = None,
+) -> str | None:
     # Share the monitor and refresh lock so automatic grabs cannot race the
     # fallback. The rejection is already committed before any provider calls.
     lock = await acquire_series_lock(series_id)
     try:
         failed = await session.get(Download, download_id, populate_existing=True)
         if failed is None or failed.status != DownloadStatus.FAILED or failed.error != error:
-            return
+            return None
+        failed_source, chapter_id = failed.source_name, failed.chapter_id
         series = await _load_series(session, series_id)
-        if series is not None:
-            values = await registry.apply_settings(session)
-            # The original attempt may have been explicitly requested.
-            await grab_missing_chapters(
-                session, series, values, only_monitored=False, fallback_from=failed,
-            )
+        if series is None:
+            return None
+        values = await registry.apply_settings(session)
+        # The original attempt may have been explicitly requested.
+        queued = await grab_missing_chapters(
+            session, series, values, only_monitored=False, fallback_from=failed,
+            chapter_cache=chapter_cache,
+        )
+        if not queued or chapter_id is None:
+            return None
+        # Fork: say where the chapter went, in History and the logs
+        new_source = await session.scalar(
+            select(Download.source_name).where(
+                Download.chapter_id == chapter_id,
+                Download.status.in_(ACTIVE_DOWNLOAD_STATUSES),
+                Download.id > download_id,
+            ).order_by(Download.id.desc()).limit(1)
+        )
+        if new_source:
+            detail = (f"failed on {registry.display_name(failed_source)} "
+                      f"→ queued from {registry.display_name(new_source)}")
+            session.add(HistoryEvent(
+                series_id=series_id, chapter_id=chapter_id, event="fallback",
+                source_name=new_source, detail=detail,
+            ))
+            await session.commit()
+            log.info("download %d: %s", download_id, detail)
+        return new_source
     except Exception:
         await session.rollback()
         log.exception("could not queue fallback for direct download %d", download_id)
+        return None
     finally:
         lock.release()
 

@@ -980,6 +980,19 @@ export default function Settings() {
             chapter at a time, so no site sees more traffic than before.
           </p>
           <div className="form-row">
+            <label>When a source fails a chapter</label>
+            <select value={form.auto_source_fallback ?? "false"} onChange={set("auto_source_fallback")}>
+              <option value="false">Wait for the next new-chapter check</option>
+              <option value="true">Try the next source right away</option>
+            </select>
+          </div>
+          <p className="section-hint">
+            Only for failures that block the chapter on that source (bad pages, removed chapter,
+            broken extension, or a source that kept failing) — not a brief outage or a missing library. The failed source stays blocked for that
+            chapter, and the failed item leaves the queue once another source picks it up. Activity
+            also has a "Try another source" button for failed items.
+          </p>
+          <div className="form-row">
             <label>Finished series</label>
             <select value={form.finished_series_mode ?? "slow"} onChange={set("finished_series_mode")}>
               <option value="keep">Keep checking every pass</option>
