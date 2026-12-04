@@ -583,3 +583,39 @@ async def test_import_path_queues_the_series(maker):
     await asyncio.sleep(0.1)
     state = await row(maker, sid)
     assert state.pending and state.reason == "import"
+
+
+
+@respx.mock
+async def test_a_series_that_becomes_busy_before_dispatch_is_deferred(maker, monkeypatch):
+    """KAV-R01: the lock is checked again right before Kavita is asked."""
+    from mangarr.jobs import tasks
+
+    sid = await add_series(maker, "Late")
+    scans, library = kavita_with({"/data/manga/Late": 4})
+    real_libraries = kavita.KavitaClient.libraries
+    lock = tasks.series_lock(sid)
+
+    async def libraries_then_busy(self):
+        result = await real_libraries(self)
+        await lock.acquire()  # an import starts writing this series now
+        return result
+
+    monkeypatch.setattr(kavita.KavitaClient, "libraries", libraries_then_busy)
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    try:
+        await kavita_sync.process_queue()
+    finally:
+        lock.release()
+    assert scans == [] and library.call_count == 0
+    state = await row(maker, sid)
+    assert state.pending and not state.last_error
+
+
+async def test_drain_saves_requests_still_in_flight(maker):
+    """KAV-R02: shutdown waits briefly for queued requests to be saved."""
+    sid = await add_series(maker, "Draining")
+    kavita_sync.notify(ENABLED, sid, "import")
+    await kavita_sync.drain()
+    assert (await row(maker, sid)).pending

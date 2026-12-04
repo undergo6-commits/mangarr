@@ -9,10 +9,12 @@ from mangarr import source_health
 from mangarr.models import Base, SourceHealth
 
 
-def row(name="slow", calls=0, timeouts=0, streak=0, age_days=1, series="X"):
+def row(name="slow", calls=0, timeouts=0, streak=0, age_days=1, series="X", timeout_days_ago=1):
+    now = source_health.utcnow()
     return SourceHealth(
         source_name=name, calls=calls, timeouts=timeouts, consecutive_timeouts=streak,
-        window_started_at=source_health.utcnow() - timedelta(days=age_days),
+        window_started_at=now - timedelta(days=age_days),
+        last_timeout_at=now - timedelta(days=timeout_days_ago),
         last_timeout_series=series,
     )
 
@@ -75,3 +77,26 @@ async def test_an_answer_ends_the_streak(maker):
     async with maker() as session:
         [state] = await source_health.load(session)
     assert state.consecutive_timeouts == 0 and state.timeouts == 3 and state.calls == 4
+
+
+def test_an_expired_streak_is_not_suggested():
+    # review M-24: not asked for over a week — no longer a current problem
+    stale = row(calls=10, timeouts=6, streak=6, age_days=20, timeout_days_ago=9)
+    assert source_health.suggestions([stale], {"slow"}) == []
+
+
+async def test_failed_flush_keeps_the_newest_results_within_the_limit(maker, monkeypatch):
+    # review M-23
+    monkeypatch.setattr(source_health, "MAX_PENDING", 5)
+    for i in range(4):
+        source_health.record("slow", True, f"old {i}")
+
+    def broken_scope():
+        for i in range(3):  # results keep arriving while the flush fails
+            source_health.record("slow", True, f"new {i}")
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(source_health, "session_scope", broken_scope)
+    await source_health.flush()
+    kept = [e.series for e in source_health._pending["slow"]]
+    assert kept == ["old 2", "old 3", "new 0", "new 1", "new 2"]

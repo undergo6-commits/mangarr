@@ -435,4 +435,6 @@ class SourceHealth(Base):
     consecutive_timeouts: Mapped[int] = mapped_column(Integer, default=0)
     last_timeout_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_timeout_series: Mapped[str] = mapped_column(String, default="")
+    # review M-25: last time the source answered *in time* — with data or an
+    # error. This tracks timeouts only, not whether requests succeeded.
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

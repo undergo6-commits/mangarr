@@ -337,6 +337,10 @@ async def cleanup_apply(
         )
         await _reconcile_issues(session, series)
         await session.commit()
+        if result.deleted:
+            # Fork (review KAV-R05): Kavita drops deleted files only on a rescan
+            from .. import kavita_sync
+            kavita_sync.notify(await settings_service.get_all(session), series_id, "cleanup")
         return CleanupResultOut(
             deleted=result.deleted, repointed=result.repointed,
             skipped=result.skipped, freed_bytes=result.freed_bytes,

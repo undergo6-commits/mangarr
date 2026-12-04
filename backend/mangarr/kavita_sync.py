@@ -127,6 +127,16 @@ async def _request_logged(series_id: int, reason: str) -> None:
         log.exception("could not queue a Kavita scan for series %d", series_id)
 
 
+async def drain(timeout: float = 5.0) -> None:
+    """Review KAV-R02: at shutdown, give queued-but-unsaved requests a moment
+    to reach the database instead of dropping them."""
+    if not _tasks:
+        return
+    done, pending = await asyncio.wait(set(_tasks), timeout=timeout)
+    if pending:
+        log.warning("%d Kavita scan request(s) not saved before shutdown", len(pending))
+
+
 # ------------------------------------------------------------------ sending
 
 @dataclass
@@ -216,6 +226,8 @@ async def process_queue() -> None:
 
 
 async def _send(values: dict[str, str], jobs: list[_Job], now: datetime) -> dict[int, _Result]:
+    from .jobs.tasks import series_lock
+
     client = kavita.KavitaClient(values["kavita_url"].strip(), values["kavita_api_key"].strip())
     results: dict[int, _Result] = {}
     try:
@@ -226,6 +238,13 @@ async def _send(values: dict[str, str], jobs: list[_Job], now: datetime) -> dict
         by_id = {lib.id: lib for lib in libraries}
         scanned_now: set[int] = set()
         for job in jobs:
+            # review KAV-R01: the series may have become busy since the batch
+            # was prepared — check again right before asking Kavita
+            if series_lock(job.series_id).locked():
+                results[job.series_id] = _Result(
+                    "defer", retry_at=now + timedelta(seconds=BUSY_RETRY_SECONDS),
+                )
+                continue
             try:
                 results[job.series_id] = await _send_one(client, values, by_id, libraries, job, now, scanned_now)
             except _Defer as wait:
