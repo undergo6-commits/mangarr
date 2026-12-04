@@ -404,6 +404,11 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
                     continue
                 for issue, _ in pairs:
                     await session.delete(issue)
+                # Review M-03: save now. Left pending, these deletes would be
+                # flushed by the next chapter's first query and hold SQLite's
+                # write lock while that chapter's archive is read and written
+                # over the network share.
+                await session.commit()
                 applied += len(pairs)
                 touched = True
             await session.commit()

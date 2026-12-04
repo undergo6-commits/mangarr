@@ -55,9 +55,40 @@ class DiskInfo:
     error: str = ""
 
 
+# Review M-06: a timed-out probe's thread stays blocked on the hung mount, so
+# never start a second probe of the same thing while one is still running,
+# and after a timeout report the path as not responding for a while instead
+# of probing it again on every page load. Only 4 probe threads exist.
+STALL_COOLDOWN = 300.0
+_outstanding: dict[tuple, asyncio.Future] = {}
+_stalled_until: dict[tuple, float] = {}
+
+
+def _probe_finished(key: tuple, future: asyncio.Future) -> None:
+    if _outstanding.get(key) is future:
+        del _outstanding[key]
+    if future.cancelled():
+        return
+    if future.exception() is None:
+        # it answered after all: the mount is back
+        _stalled_until.pop(key, None)
+
+
 async def _with_timeout(fn, *args):
     # own pool: a stalled mount ties up probe threads, never file work
-    return await asyncio.wait_for(run_in(PROBES, fn, *args), timeout=PATH_TIMEOUT)
+    key = (getattr(fn, "__qualname__", repr(fn)), *args)
+    if time.monotonic() < _stalled_until.get(key, 0.0):
+        raise asyncio.TimeoutError
+    future = _outstanding.get(key)
+    if future is None:
+        future = asyncio.ensure_future(run_in(PROBES, fn, *args))
+        _outstanding[key] = future
+        future.add_done_callback(lambda done, key=key: _probe_finished(key, done))
+    try:
+        return await asyncio.wait_for(asyncio.shield(future), timeout=PATH_TIMEOUT)
+    except asyncio.TimeoutError:
+        _stalled_until[key] = time.monotonic() + STALL_COOLDOWN
+        raise
 
 
 async def disk_space(session: AsyncSession) -> list[DiskInfo]:
@@ -230,9 +261,20 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
         ))
     if values.get("backup_enabled") == "true":
         hours = max(1, int(values.get("backup_interval_hours") or 24))
-        latest = await run_in(PROBES, maintenance.latest_scheduled)
+        # Review M-06: the backup folder is local; keep it out of the probe
+        # pool that hung network mounts can fill, and never wait unbounded
+        stalled = False
+        try:
+            latest = await asyncio.wait_for(
+                asyncio.to_thread(maintenance.latest_scheduled), timeout=PATH_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            latest, stalled = None, True
+            checks.append(Check("warning", "Database", "The backup folder is not responding."))
         overdue = timedelta(hours=hours * 2 + 1)
-        if latest is None:
+        if stalled:
+            pass
+        elif latest is None:
             if now - STARTED > overdue:
                 checks.append(Check("warning", "Database", "No scheduled backup has been made yet."))
         elif now - latest.created_at > overdue:
