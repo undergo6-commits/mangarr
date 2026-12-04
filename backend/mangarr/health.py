@@ -18,6 +18,8 @@ from .config import config
 from .download.qbittorrent import test_connection as qbt_test
 from .jobs import tasks
 from .library.scanner import root_unavailable
+from .sources import registry
+from .sources.suwayomi import SERVER_FAILURE_MARKERS
 from .models import Chapter, Download, DownloadKind, DownloadStatus, RootFolder, Series
 from .workers import PROBES, run_in
 
@@ -174,7 +176,9 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
         select(Download.source_name, Download.status, func.count(Download.id))
         .where(Download.kind == DownloadKind.DIRECT, Download.updated_at >= day_ago,
                Download.status.in_([DownloadStatus.DONE, DownloadStatus.FAILED]),
-               Download.error != tasks.REMOVED_BY_USER)
+               Download.error != tasks.REMOVED_BY_USER,
+               # Fork: a broken Suwayomi server is not the site's fault
+               *[~func.lower(Download.error).contains(m) for m in SERVER_FAILURE_MARKERS])
         .group_by(Download.source_name, Download.status)
     )).all()
     by_source: dict[str, dict[DownloadStatus, int]] = {}
@@ -186,7 +190,8 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
         if failed >= FAILURES_WARN and failed > done:
             checks.append(Check(
                 "warning", "Source",
-                f"{source}: {failed} failed and {done} successful downloads in the last 24 hours",
+                f"{registry.display_name(source)}: {failed} failed and {done} successful "
+                "downloads in the last 24 hours",
                 "The site may have changed or be blocking requests. See System → Blocklist.",
             ))
 
