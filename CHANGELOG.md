@@ -46,7 +46,7 @@ repository.
 - CI tests against the versions the Docker image pins (#2).
 
 ### Documentation
-- README shortened; details moved to `docs/`.
+- README shortened; details moved to `docs/`. Bug report form added.
 
 ## Earlier fork changes
 

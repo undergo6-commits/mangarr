@@ -198,6 +198,10 @@ This fork is based on [KiranTheRam/mangarr](https://github.com/KiranTheRam/manga
 
 Development of this fork is AI-assisted, using Anthropic's Claude, guided by the requirements of a self-hosted setup and checked by the project's automated tests. Keep backups and review changes before relying on new releases.
 
+## Reporting a bug
+
+Check [Troubleshooting](docs/troubleshooting.md) first. If the problem remains, [open a bug report](https://github.com/undergo6-commits/mangarr/issues/new?template=bug_report.yml) with the Mangarr version (bottom of the sidebar), what happened, and the relevant lines from **System → Logs**. Remove API keys, passwords and personal paths first.
+
 ## Support
 
 If you find this fork useful, donations are appreciated: [Support development through PayPal](https://www.paypal.com/ncp/payment/3P7UGPY6ZKZE8)

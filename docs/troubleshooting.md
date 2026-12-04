@@ -61,9 +61,8 @@ restore or compact.
 
 See [Configuration](configuration.md#browser-access-and-upgrading).
 
-## Asking for help
+## Reporting a bug
 
-This fork does not take bug reports through GitHub Issues at the moment. When
-you describe a problem, include the Mangarr version (shown at the bottom of the sidebar), the
-relevant lines from **System → Logs**, and the steps that led to it. Remove
-API keys, passwords and personal paths first.
+If none of the above helps, [open a bug report](https://github.com/undergo6-commits/mangarr/issues/new?template=bug_report.yml). Include the Mangarr version (shown at the bottom of the sidebar), what
+happened, the steps that led to it and the relevant lines from
+**System → Logs**. Remove API keys, passwords and personal paths first.

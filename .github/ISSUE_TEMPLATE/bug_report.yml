@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in Mangarr isn't working as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [Troubleshooting](https://github.com/undergo6-commits/mangarr/blob/main/docs/troubleshooting.md) first.
+        Remove API keys, passwords and personal paths from anything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: Mangarr version
+      description: Shown at the bottom of the sidebar.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+  - type: input
+    id: source
+    attributes:
+      label: Source or integration involved
+      placeholder: e.g. MangaDex, a Suwayomi source, Kavita, qBittorrent
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: Relevant lines from System → Logs.
+      render: text
