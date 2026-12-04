@@ -20,8 +20,9 @@ from .queue import set_queue_paused
 
 router = APIRouter(tags=["database"])
 
-# one maintenance operation at a time
-_busy = asyncio.Lock()
+# one maintenance operation at a time — shared with the scheduled backup
+# job (review M-12)
+_busy = maintenance_jobs.busy
 
 
 class BackupOut(BaseModel):
@@ -96,10 +97,12 @@ async def delete_backup(name: str):
 async def upload_backup(file: UploadFile = File(...)):
     """Store an uploaded backup (a Mangarr backup zip or a bare mangarr.db).
     Restoring it is a separate step."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=maintenance.backup_dir()) as tmp:
         dest = Path(tmp) / "upload"
-        with dest.open("wb") as out:
-            await asyncio.to_thread(shutil.copyfileobj, file.file, out)
+        try:
+            await asyncio.to_thread(_save_upload, file.file, dest)
+        except ValueError as exc:
+            raise HTTPException(413, str(exc)) from None
         try:
             info = await asyncio.to_thread(maintenance.store_upload, dest)
         except ValueError as exc:
@@ -107,19 +110,51 @@ async def upload_backup(file: UploadFile = File(...)):
     return _out(info)
 
 
+def _save_upload(source, dest: Path) -> None:
+    """Review M-05: copy an upload to disk, giving up before it can fill the
+    disk the backups live on."""
+    room = shutil.disk_usage(dest.parent).free - 256 * 1024 * 1024
+    written = 0
+    with dest.open("wb") as out:
+        while chunk := source.read(1024 * 1024):
+            written += len(chunk)
+            if written > room:
+                raise ValueError("upload is larger than the free disk space allows")
+            out.write(chunk)
+
+
 @router.post("/system/database/backups/{name}/restore", status_code=202)
 async def restore_backup(name: str, session: AsyncSession = Depends(get_session)):
     """Stage the backup and restart; it replaces the database on startup
-    (after saving a pre-restore copy of the current one)."""
+    (after saving a pre-restore copy of the current one).
+
+    Review M-01: check the backup, pause the queue and wait for running
+    downloads before anything is staged; if they don't finish, nothing is
+    staged, nothing restarts and the previous pause state comes back."""
     async with _busy:
         try:
-            await asyncio.to_thread(maintenance.stage_restore, name)
+            path = maintenance.backup_path(name)
+            await asyncio.to_thread(maintenance.validate_backup, path)
         except FileNotFoundError:
             raise HTTPException(404, "Backup not found") from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+        was_paused = await tasks.queue_paused(session)
         await set_queue_paused(session, True)
-        await maintenance_jobs.wait_for_idle_queue(timeout=120)
+        staged = False
+        try:
+            if not await maintenance_jobs.wait_for_idle_queue(timeout=120):
+                raise HTTPException(409, "Downloads are still running; nothing was restored. Try again shortly")
+            try:
+                await asyncio.to_thread(maintenance.stage_restore, name)
+            except FileNotFoundError:
+                raise HTTPException(404, "Backup not found") from None
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            staged = True
+        finally:
+            if not staged and not was_paused:
+                await set_queue_paused(session, False)
         maintenance.request_restart()
     return {"detail": "Restoring — Mangarr restarts now. Reload the page in about 30 seconds."}
 

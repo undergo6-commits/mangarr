@@ -41,6 +41,9 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["queue"])
 
+QUEUE_LIMIT_DEFAULT = 500  # what the Activity page asks for
+QUEUE_LIMIT_MAX = 5_000
+
 ACTIVE = [DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING]
 
 # failed downloads stay visible in the queue this long — otherwise a failure
@@ -88,11 +91,15 @@ def _visible(now: datetime):
 @router.get("/queue", response_model=list[QueueItemOut])
 async def get_queue(
     session: AsyncSession = Depends(get_session),
-    limit: Annotated[int | None, Query(ge=1, le=100_000)] = None,
+    limit: Annotated[int, Query(ge=1, le=QUEUE_LIMIT_MAX)] = QUEUE_LIMIT_DEFAULT,
     series_id: int | None = None,
 ):
     """Fork: `limit` (running and queued first, then the newest failures)
-    and `series_id` keep large queues cheap to poll."""
+    and `series_id` keep large queues cheap to poll.
+
+    Review M-09: there is always a limit, so a huge queue can't be loaded
+    into memory by one request. Bulk actions work server-side
+    (remove-matching) and don't need every row here."""
     now = datetime.now(timezone.utc)
     query = (
         select(Download, Series.title)
@@ -101,15 +108,12 @@ async def get_queue(
     )
     if series_id is not None:
         query = query.where(Download.series_id == series_id)
-    if limit is not None:
-        rank = case(
-            (Download.status.in_([DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING]), 0),
-            (Download.status == DownloadStatus.QUEUED, 1),
-            else_=2,
-        )
-        query = query.order_by(rank, case((rank == 2, -Download.id), else_=Download.id)).limit(limit)
-    else:
-        query = query.order_by(Download.id)
+    rank = case(
+        (Download.status.in_([DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING]), 0),
+        (Download.status == DownloadStatus.QUEUED, 1),
+        else_=2,
+    )
+    query = query.order_by(rank, case((rank == 2, -Download.id), else_=Download.id)).limit(limit)
     result = await session.execute(query)
     items = []
     for dl, series_title in result.all():
@@ -170,13 +174,18 @@ async def remove_matching(body: RemoveMatchingIn, session: AsyncSession = Depend
     if body.error_contains:
         query = query.where(Download.error.contains(body.error_contains))
     ids = list((await session.scalars(query)).all())
+    # Review M-07: only rows still in the status that was selected; one that
+    # started downloading (or finished) meanwhile is left alone
+    expected = [DownloadStatus.FAILED] if body.status == "failed" else [DownloadStatus.QUEUED]
     removed = 0
     for start in range(0, len(ids), 500):
-        removed += await _remove_downloads(session, ids[start:start + 500])
+        removed += await _remove_downloads(session, ids[start:start + 500], expected)
     return QueueRemoveOut(removed=removed)
 
 
-async def _remove_downloads(session: AsyncSession, ids: list[int]) -> int:
+async def _remove_downloads(
+    session: AsyncSession, ids: list[int], statuses: list[DownloadStatus] | None = None,
+) -> int:
     """Mark downloads as removed and stop their torrents in qBittorrent.
 
     Direct downloads that are merely queued never start (the queue worker only
@@ -193,10 +202,11 @@ async def _remove_downloads(session: AsyncSession, ids: list[int]) -> int:
     the chapter the way a real download failure does. Dismissing an
     already-failed row works the same way — the failure is cleared from the
     queue view and the chapter becomes eligible for retry again."""
+    statuses = statuses or [*ACTIVE, DownloadStatus.FAILED]
     result = await session.execute(
         select(Download).where(
             Download.id.in_(ids),
-            Download.status.in_([*ACTIVE, DownloadStatus.FAILED]),
+            Download.status.in_(statuses),
         )
     )
     downloads = result.scalars().all()
@@ -227,7 +237,7 @@ async def _remove_downloads(session: AsyncSession, ids: list[int]) -> int:
     removed = await session.execute(
         update(Download)
         .where(Download.id.in_([dl.id for dl in downloads]),
-               Download.status.in_([*ACTIVE, DownloadStatus.FAILED]))
+               Download.status.in_(statuses))
         .values(status=DownloadStatus.FAILED, error=REMOVED_BY_USER)
         .execution_options(synchronize_session="evaluate")
     )

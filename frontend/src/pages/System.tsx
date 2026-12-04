@@ -510,6 +510,8 @@ interface CleanupFinding {
   numbering_source: string;
   removable: { id: number; number: number }[];
   with_files: { id: number; number: number; path: string }[];
+  // review M-18: not removed, and why
+  kept?: { number: number; reason: string }[];
 }
 
 interface CleanupState {
@@ -639,6 +641,11 @@ export function SystemCleanup() {
                         </button>
                       </>
                     ) : "—"}
+                    {(f.kept?.length ?? 0) > 0 && (
+                      <div className="health-help" title={f.kept!.map((k) => `${k.number}: ${k.reason}`).join("\n")}>
+                        Kept {f.kept!.length}: {[...new Set(f.kept!.map((k) => k.reason))].join("; ")}
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

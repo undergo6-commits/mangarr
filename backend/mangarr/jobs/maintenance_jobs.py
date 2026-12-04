@@ -29,11 +29,21 @@ log = logging.getLogger(__name__)
 # activity history read recent events
 MIN_RETENTION_DAYS = 30
 
+# Review M-12: one maintenance operation at a time, whether started from
+# System → Database or by the hourly job (backup vs. compact vs. restore)
+busy = asyncio.Lock()
+
 
 async def cleanup(retention_days: int) -> dict[str, int]:
-    """Delete history and finished downloads older than `retention_days`
-    (0 = keep them) plus rows left behind by series that no longer exist.
-    Failed downloads are never deleted: they drive source cooldowns."""
+    """Delete history, finished downloads and failed downloads older than
+    `retention_days` (0 = keep them) plus rows left behind by series that no
+    longer exist.
+
+    Review M-04: failures drive source cooldowns, but none of them looks
+    back further than FAILED_GRAB_RETRY_AFTER (7 days), and the statistics
+    look back 30 days, so with the 30-day minimum below an old failure (or a
+    user-removed item, which is stored as a failure) no longer means
+    anything."""
     removed: dict[str, int] = {}
     async with session_scope() as session:
         series_ids = select(Series.id)
@@ -46,6 +56,11 @@ async def cleanup(retention_days: int) -> dict[str, int]:
             removed["finished_downloads"] = (await session.execute(
                 delete(Download).where(
                     Download.status == DownloadStatus.DONE, Download.updated_at < before,
+                )
+            )).rowcount
+            removed["old_failures"] = (await session.execute(
+                delete(Download).where(
+                    Download.status == DownloadStatus.FAILED, Download.updated_at < before,
                 )
             )).rowcount
         removed["orphaned_history"] = (await session.execute(
@@ -102,6 +117,11 @@ async def run_scheduled_maintenance() -> None:
     apply history retention."""
     async with session_scope() as session:
         values = await settings_service.get_all(session)
+    async with busy:
+        await _scheduled_maintenance(values)
+
+
+async def _scheduled_maintenance(values: dict[str, str]) -> None:
     try:
         if values.get("backup_enabled") == "true":
             hours = max(1, int(values.get("backup_interval_hours") or 24))

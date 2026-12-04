@@ -85,7 +85,8 @@ def test_vacuum_and_integrity(data_dir):
     assert maintenance.integrity_check() == "ok"
 
 
-async def test_cleanup_respects_retention_and_keeps_failures(tmp_path, monkeypatch):
+async def test_cleanup_respects_retention(tmp_path, monkeypatch):
+    # review M-04: old failures are removed with the rest of the history
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'c.db'}")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -113,7 +114,8 @@ async def test_cleanup_respects_retention_and_keeps_failures(tmp_path, monkeypat
     removed = await maintenance_jobs.cleanup(90)
     assert removed["history"] == 1
     assert removed["finished_downloads"] == 1
+    assert removed["old_failures"] == 1
     async with maker() as session:
         titles = (await session.scalars(select(Download.title))).all()
-    assert titles == ["old failure"]
+    assert titles == []
     await engine.dispose()
