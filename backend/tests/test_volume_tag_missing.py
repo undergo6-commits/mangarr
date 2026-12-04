@@ -63,3 +63,35 @@ def test_applying_the_fix_clears_the_issue(tmp_path):
     info = read_comicinfo(path)
     assert info.volume == "3" and info.number == "12"
     assert findings(series, chapter) == []
+
+
+# ---- roadmap V-06: "These volumes are correct" ----------------------------
+
+from tests.test_metadata_issues import archive, repair_db  # noqa: E402,F401
+
+
+async def test_confirming_volumes_marks_them_verified_and_offers_the_tags(repair_db):  # noqa: F811
+    from mangarr.api import issues as issues_api, library as library_api
+
+    session, _, series, path = repair_db
+    second = path.with_name("Tracked Ch. 2.cbz")
+    archive(second, "<ComicInfo><Number>2</Number></ComicInfo>")
+    series.chapters.append(Chapter(
+        number=2, volume=1, volume_source="mangadex", downloaded=True, file_path=str(second),
+    ))
+    series.chapters.append(Chapter(number=3, volume=None, volume_source=""))
+    await session.commit()
+    await issues_api.scan_issues(session)
+    kinds = {i.kind for i in await issues_api.list_issues(ignored=False, series_id=series.id, session=session)}
+    assert "comicinfo_volume_missing" not in kinds  # MangaDex volumes are never written
+
+    out = await library_api.confirm_volumes(series.id, session)
+    assert out.confirmed == 2  # chapters 1 and 2; chapter 3 has no volume
+    by_number = {ch.number: ch for ch in series.chapters}
+    assert by_number[2].volume_source == "manual" and by_number[2].volume_locked
+    assert by_number[3].volume is None and by_number[3].volume_source == ""
+    issues = await issues_api.list_issues(ignored=False, series_id=series.id, session=session)
+    missing = [i for i in issues if i.kind == "comicinfo_volume_missing"]
+    assert [(i.file_path, i.suggested_value) for i in missing] == [(str(second), "1")]
+
+    assert (await library_api.confirm_volumes(series.id, session)).confirmed == 0
