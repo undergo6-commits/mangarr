@@ -330,6 +330,7 @@ function VolumeResyncModal({
 }) {
   const selected =
     preview.candidates.find((c) => c.source === source) ?? preview.candidates[0];
+  const [armed, setArmed] = useState(false);
   const sourceLabel = (value: string) => value === "auto" ? "Recommended merge" : (SOURCE_LABELS[value] ?? value);
   const vol = (v: number | null) => (v == null ? "—" : `Vol. ${v}`);
   const bestHasChanges = preview.candidates[0]?.has_changes;
@@ -501,11 +502,20 @@ function VolumeResyncModal({
             disabled={confirming}
             title="Use after checking these volumes against the printed books or the publisher. Marks every assigned chapter as your own verified volume (like editing each chapter by hand), so Issues offers to write the volume tags. Unassigned chapters are left alone."
             onClick={() => {
-              if (confirm("Mark the current volume assignments as verified? Only do this after checking them against the printed volumes."))
-                onConfirm();
+              // asked inside the dialog: browsers can silently block confirm() popups
+              if (!armed) {
+                setArmed(true);
+                return;
+              }
+              setArmed(false);
+              onConfirm();
             }}
           >
-            {confirming ? "Saving…" : "These volumes are correct"}
+            {confirming
+              ? "Saving… (waits if this series is busy)"
+              : armed
+                ? "Click again to mark them verified"
+                : "These volumes are correct"}
           </button>
         )}
         <button className="btn" onClick={onClose}>
