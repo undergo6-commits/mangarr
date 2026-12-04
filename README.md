@@ -66,6 +66,22 @@ review the code and keep backups before relying on it.
 - **Statistics**: series/chapter totals, per-root-folder and per-source counts,
   and on-demand folder size measurement.
 
+**Safety fixes from a code review (December 2026)**
+- **Restore is atomic**: the backup is checked and unpacked next to the database
+  first and only then swapped in; if downloads don't finish within 2 minutes,
+  nothing is staged or restarted. Uploads and backup zips are size-checked, and
+  a restore only writes the database, API key and login files.
+- **Chapter Cleanup never deletes a shared volume archive** (one used by other
+  chapters), judges each series again just before deleting, runs file deletes
+  off the event loop, and keeps skipped or failed items listed with the reason.
+- Bulk metadata fixes save after each chapter, so SQLite's write lock is never
+  held while archives are read over a network share.
+- History retention also removes old failed and user-removed downloads.
+- A hung network mount no longer piles up health checks; scheduled backups and
+  manual compacting can't overlap; the log viewer can't error while other
+  threads are logging; the queue list always has a size limit; "Remove all
+  queued" no longer cancels a download that just started.
+
 **Issues**
 - **Bulk ignore / restore** of metadata warnings with checkboxes and shift-click.
 - **Apply recommended fixes** to many issues at once (one archive write per
@@ -102,6 +118,30 @@ review the code and keep backups before relying on it.
 - **System → Cleanup**: finds chapters added by such numbering, removes the
   file-less ones in bulk, and deletes the files of the rest per series.
 
+**Refreshing series**
+- Linked sources are asked **at the same time, each with a 90-second limit**:
+  one slow site (for example a Suwayomi source waiting on Cloudflare) is
+  skipped for that refresh instead of stalling it for many minutes, and is asked
+  again next time. Each timeout is logged as "no answer within 90s".
+- **Slow-source warning**: System → Status points out an enabled source that
+  timed out in most of its recent requests (80% of 5+ this week) or 5 times in a
+  row, names the last series it stalled on, and suggests disabling it, moving it
+  lower or replacing it.
+
+**Volumes**
+- **Wikipedia** chapter lists written as plain numbered lists (no chapter
+  numbers) are now read when the neighbouring volumes confirm the count;
+  anything that doesn't add up stays unassigned.
+- **Issues → "ComicInfo has no volume"**: when a chapter's volume comes from VIZ,
+  Wikipedia or a manual assignment and its file has no Volume tag, Issues offers
+  to write it. Volumes from weaker sources are never written.
+- **"These volumes are correct"** in the volume dialog (after Refresh): for a
+  series no official source covers, mark the checked mapping as your own
+  verified volumes in one step (two clicks, no browser popup).
+- To group volumes in Kavita by filename instead, set *Chapter naming (with
+  volume)* to `{series} - Vol. {volume:02d} Ch. {chapter:04.1f}` and use
+  **Rename** on each series.
+
 **Library**
 - **Per-root-folder naming templates** (for example chapter-only names for a
   manhwa folder while the manga folder keeps volumes).
@@ -111,6 +151,16 @@ review the code and keep backups before relying on it.
 
 All database changes are add-only: you can point an existing Mangarr install at
 this fork and switch back to the original image later.
+
+**Settings**
+- **MangaDex → Test login** logs in with the credentials as typed and shows the
+  account name, or says whether the API client or the username/password was
+  rejected.
+- **Unused features stay out of the way**: the qBittorrent sync job is paused
+  while qBittorrent is off; Nyaa and the Torznab section appear only once
+  qBittorrent is enabled; per-source Proxy switches appear only once a proxy
+  address is set, and the proxy sections are folded away until a proxy is in
+  use. Nothing is removed — everything reappears when switched on.
 
 **Other improvements**
 - Confirmations (delete files, delete backups, uninstall extensions) use an
@@ -364,12 +414,30 @@ the reader immediately:
    explicitly if the two paths have nothing in common.
 
 **Scan scope** decides how much Kavita re-reads. *Series* scans only the
-affected series folder, which is much cheaper on a large library. Kavita cannot
-scan a series it has never indexed, so the first import for a newly added
-series scans its whole library — as does a title Kavita holds more than once,
-since guessing between them could scan the wrong one. *Whole library every
-time* skips the lookup. Bursts of imports are batched into a single scan, and a
-Kavita that is down or misconfigured never fails a download.
+affected series folder, which is much cheaper on a large library. *Whole
+library every time* skips the lookup.
+
+In this fork, scan requests are **queued in the database** and sent by a job
+every 15 seconds:
+
+- Mangarr finds the series in Kavita **by its folder** (else by title) and
+  remembers Kavita's id, so later scans target the series directly.
+- A series Kavita has never seen needs one **library scan**, sent at most once
+  per library every 10 minutes; one scan covers every new series in it.
+- A burst of imports is one scan; while downloads keep arriving, a series is
+  still scanned within 10 minutes.
+- Scans wait while Mangarr is writing that series' files, survive a restart,
+  and are **retried** with growing waits (at most hourly) when Kavita is down.
+- Imports, upgrades, volume merges, metadata fixes, renames, root-folder moves
+  and Chapter Cleanup deletions all notify Kavita.
+- If two Kavita libraries match a root folder equally well, Mangarr asks for an
+  explicit mapping instead of guessing.
+- **System → Status** lists waiting and failing scans with **Retry now**; each
+  series page has **Rescan in Kavita**.
+- Optional **Kavita's path** per root folder (Settings → Kavita) — only needed
+  if Kavita can't be found by folder automatically.
+
+A Kavita that is down or misconfigured never fails a download.
 
 ## Using an existing library
 
