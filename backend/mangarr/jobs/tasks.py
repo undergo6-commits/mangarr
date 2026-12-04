@@ -238,15 +238,24 @@ async def _raise_if_download_removed(session: AsyncSession, download_id: int) ->
 SOURCE_CALL_SECONDS = 90.0
 
 
-async def _bounded(name: str, call) -> tuple[str, object, Exception | None]:
+async def _bounded(name: str, call, series_title: str = "") -> tuple[str, object, Exception | None]:
+    from .. import source_health
+
     try:
-        return name, await asyncio.wait_for(call, SOURCE_CALL_SECONDS), None
+        result = await asyncio.wait_for(call, SOURCE_CALL_SECONDS)
     except asyncio.TimeoutError:
+        # Fork: counted, so a source that keeps doing this is pointed out
+        source_health.record(name, True, series_title)
         return name, None, TimeoutError(
             f"no answer within {SOURCE_CALL_SECONDS:.0f}s; skipped this time"
         )
+    except SourceCoolingDown as exc:
+        return name, None, exc  # not asked at all
     except Exception as exc:  # noqa: BLE001 — reported per source by the caller
+        source_health.record(name, False, series_title)  # it answered, if badly
         return name, None, exc
+    source_health.record(name, False, series_title)
+    return name, result, None
 
 
 async def _list_chapters_cached(
@@ -499,7 +508,7 @@ async def update_chapters(
     results = await asyncio.gather(*(
         _bounded(src.name, _list_chapters_cached(
             src, links[src.name].external_id, chapter_cache, series,
-        ))
+        ), series.title)
         for src in enabled_sources if src.name in links
     ))
     for name, chapters, exc in results:
@@ -711,7 +720,7 @@ async def collect_volume_maps(
     # Fork: asked at the same time, each with a time limit (SOURCE_CALL_SECONDS);
     # gather keeps priority order
     results = await asyncio.gather(*(
-        _bounded(src.name, src.get_volume_map(link.external_id)) for src, link in asked
+        _bounded(src.name, src.get_volume_map(link.external_id), series.title) for src, link in asked
     ))
     for name, volume_map, exc in results:
         if exc is not None:

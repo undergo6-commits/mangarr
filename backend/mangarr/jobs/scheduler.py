@@ -83,6 +83,12 @@ async def start() -> None:
         id="suwayomi_updates", max_instances=1, coalesce=True,
         next_run_time=datetime.now() + timedelta(minutes=2),
     )
+    # Fork: save which sources timed out during refreshes (source_health)
+    from ..source_health import flush as flush_source_health
+    scheduler.add_job(
+        flush_source_health, "interval", minutes=5,
+        id="source_health", max_instances=1, coalesce=True,
+    )
     # Fork: queued Kavita scans (kavita_sync)
     from ..kavita_sync import process_queue as process_kavita_queue
     scheduler.add_job(
