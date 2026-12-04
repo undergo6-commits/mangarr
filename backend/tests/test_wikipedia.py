@@ -5,6 +5,7 @@ import respx
 from mangarr.sources.wikipedia import (
     API_URL,
     WikipediaSource,
+    _parse_pages,
     parse_chapter_metadata,
     parse_volume_map,
 )
@@ -238,3 +239,83 @@ async def test_search_series_strips_disambiguator_into_alt_titles(source):
 async def test_list_chapters_serves_nothing(source):
     # no routes mocked: any HTTP call would error
     assert await source.list_chapters("Dandadan") == []
+
+
+# ---- unnumbered "#" lists, confirmed by the neighbouring volumes ---------
+
+AOT_STYLE = """
+{{Graphic novel list
+| VolumeNumber = 1
+| ChapterList =
+# {{nihongo|"To You, 2,000 Years from Now"|二千年後の君へ|Ni Sen Nen Go no Kimi e}}
+# {{nihongo|"That Day"|その日|Sono Hi}}
+# {{nihongo|"Night of the Disbanding Ceremony"|解散式の夜|Kaisanshiki no Yoru}}
+# {{nihongo|"First Battle"|初陣|Uijin}}
+}}
+{{Graphic novel list
+| VolumeNumber = 2
+| ChapterList =
+{{Numbered list|start=5
+|{{nihongo|"The Roar"|心臓の鼓動が聞こえる}}
+|{{nihongo|"Small Blade"|小さな刃}}
+}}
+}}
+"""
+
+
+def test_unnumbered_volume_one_is_confirmed_by_volume_two():
+    assert parse_volume_map(AOT_STYLE) == {1.0: 1, 2.0: 1, 3.0: 1, 4.0: 1, 5.0: 2, 6.0: 2}
+    titles = {row.number: row.title for row in parse_chapter_metadata(AOT_STYLE)}
+    assert titles[2.0] == "That Day"
+
+
+def test_unnumbered_list_with_wrong_count_stays_unknown():
+    # volume 2 starts at 6, so a 4-item volume 1 doesn't add up
+    text = AOT_STYLE.replace("start=5", "start=6")
+    assert parse_volume_map(text) == {6.0: 2, 7.0: 2}
+
+
+def test_unnumbered_list_needs_a_following_volume():
+    only_first = AOT_STYLE.split("{{Graphic novel list", 2)
+    text = "{{Graphic novel list" + only_first[1]
+    assert parse_volume_map(text) == {}
+
+
+def test_unnumbered_middle_volume_uses_both_neighbours():
+    text = """
+{{Graphic novel list
+| VolumeNumber = 1
+| ChapterList =
+{{Numbered list|start=1|A|B|C}}
+}}
+{{Graphic novel list
+| VolumeNumber = 2
+| ChapterList =
+# D
+# E
+}}
+{{Graphic novel list
+| VolumeNumber = 3
+| ChapterList =
+{{Numbered list|start=6|F}}
+}}
+"""
+    assert parse_volume_map(text) == {1.0: 1, 2.0: 1, 3.0: 1, 4.0: 2, 5.0: 2, 6.0: 3}
+
+
+def test_unnumbered_bullets_are_still_never_numbered():
+    # "*" bullets are not an ordered list: the Berserk rule still holds
+    text = UNNUMBERED_PAGE + """
+{{Graphic novel list
+| VolumeNumber = 2
+| ChapterList =
+{{Numbered list|start=3|C}}
+}}
+"""
+    assert parse_volume_map(text) == {3.0: 2}
+
+
+def test_split_list_pages_confirm_across_pages():
+    first, second = AOT_STYLE.split("}}\n{{Graphic novel list", 1)
+    rows = _parse_pages([first + "}}\n", "{{Graphic novel list" + second])
+    assert {row.number for row in rows if row.volume == 1} == {1.0, 2.0, 3.0, 4.0}

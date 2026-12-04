@@ -14,6 +14,7 @@ numbers are never inferred from list position.
 
 import re
 import time
+from collections import defaultdict
 
 import httpx
 import mwparserfromhell
@@ -46,6 +47,10 @@ _PROSE_SINGLE = re.compile(r"chapters?\s+(\d+(?:\.\d+)?)(?!\s*[–—-])(?!\.?\d
                            re.IGNORECASE)
 # a trailing disambiguator: "Berserk (manga)" → "Berserk"
 _PARENTHETICAL = re.compile(r"\s*\([^)]*\)\s*$")
+# "# {{Nihongo|…}}" — an ordered-list item with no number of its own.
+# MediaWiki numbers these by position, which is only trusted when the
+# neighbouring volumes' explicit numbers confirm it (_confirm_unnumbered).
+_ORDERED_ITEM = re.compile(r"^\s*#(?![#*:;])\s*(\S.*)$")
 _EXTRA_LINE = re.compile(r"^\s*[*#:]+\s*(?:extra|bonus|omake)\s*[:.–—-]\s*(.+)$", re.I)
 
 
@@ -163,25 +168,88 @@ def _rows_to_volume_map(rows: list[ChapterMetadata]) -> dict[float, int]:
     return mapping
 
 
-def parse_chapter_metadata(wikitext: str) -> list[ChapterMetadata]:
+def _unnumbered_items(value: str) -> list[str]:
+    """The items of a plain ordered list ("# title" lines). Any explicitly
+    numbered or extra line means it isn't a pure positional list: []."""
+    items: list[str] = []
+    for line in value.splitlines():
+        if _LINE_NUMBER.match(line) or _EXTRA_LINE.match(line):
+            return []
+        match = _ORDERED_ITEM.match(line)
+        if match:
+            items.append(match.group(1))
+    return items
+
+
+def _confirm_unnumbered(
+    rows: list[ChapterMetadata], pending: dict[int, list[str]],
+) -> list[ChapterMetadata]:
+    """Number a volume's plain ordered list only when its neighbours prove
+    the numbers: the previous volume's last chapter + 1 (or 1 for volume 1)
+    through the next volume's first chapter − 1 must be exactly as many
+    chapters as the list has items. Anything else stays unknown."""
+    explicit: dict[int, list[float]] = defaultdict(list)
+    for row in rows:
+        if row.number is not None and row.kind == "chapter":
+            explicit[row.volume].append(float(row.number))
+    out: list[ChapterMetadata] = []
+    for volume, items in sorted(pending.items()):
+        following = explicit.get(volume + 1)
+        if volume in explicit or not following:
+            continue
+        end = min(following) - 1
+        if volume == 1 and 0 not in explicit:
+            start = 1.0
+        elif explicit.get(volume - 1):
+            start = max(explicit[volume - 1]) + 1
+        else:
+            continue
+        if not start.is_integer() or not end.is_integer() or end - start + 1 != len(items):
+            continue
+        for index, item in enumerate(items):
+            number = start + index
+            out.append(ChapterMetadata(
+                source_name="wikipedia", number=number, volume=volume,
+                title=_item_title(item, number),
+            ))
+    return out
+
+
+def _parse_pages(texts: list[str]) -> list[ChapterMetadata]:
     rows: list[ChapterMetadata] = []
     seen: set[tuple[float | None, int, str]] = set()
-    for tpl in mwparserfromhell.parse(wikitext).filter_templates():
-        if tpl.name.strip().lower() != "graphic novel list" or not tpl.has("VolumeNumber"):
-            continue
-        vol_text = tpl.get("VolumeNumber").value.strip_code().strip()
-        if not re.fullmatch(r"\d+", vol_text):
-            continue  # "Omnibus 1" and friends — not a plain volume
-        volume = int(vol_text)
-        for param in _CHAPTER_PARAMS:
-            if not tpl.has(param):
+    pending: dict[int, list[str]] = {}
+    for wikitext in texts:
+        for tpl in mwparserfromhell.parse(wikitext).filter_templates():
+            if tpl.name.strip().lower() != "graphic novel list" or not tpl.has("VolumeNumber"):
                 continue
-            for row in _chapter_rows(str(tpl.get(param).value), volume):
-                key = (row.number, volume, row.title)
-                if key not in seen:
-                    seen.add(key)
-                    rows.append(row)
+            vol_text = tpl.get("VolumeNumber").value.strip_code().strip()
+            if not re.fullmatch(r"\d+", vol_text):
+                continue  # "Omnibus 1" and friends — not a plain volume
+            volume = int(vol_text)
+            numbered = False
+            items: list[str] = []
+            for param in _CHAPTER_PARAMS:
+                if not tpl.has(param):
+                    continue
+                value = str(tpl.get(param).value)
+                for row in _chapter_rows(value, volume):
+                    numbered = numbered or row.number is not None
+                    key = (row.number, volume, row.title)
+                    if key not in seen:
+                        seen.add(key)
+                        rows.append(row)
+                items.extend(_unnumbered_items(value))
+            if not numbered and items:
+                pending.setdefault(volume, items)
+    # pages can be split (List of X chapters (1–20), (21–40)…), so neighbours
+    # are only known once every page has been read
+    rows.extend(_confirm_unnumbered(rows, pending))
     return rows
+
+
+def parse_chapter_metadata(wikitext: str) -> list[ChapterMetadata]:
+    return _parse_pages([wikitext])
 
 
 def _article_url(title: str) -> str:
@@ -246,9 +314,8 @@ class WikipediaSource(DirectSource):
         cached = self._metadata_cache.get(external_id)
         if cached and cached[0] > time.monotonic():
             return list(cached[1])
-        rows: list[ChapterMetadata] = []
-        for page in await self._find_list_pages(external_id):
-            rows.extend(parse_chapter_metadata(await self._fetch_wikitext(page)))
+        texts = [await self._fetch_wikitext(page) for page in await self._find_list_pages(external_id)]
+        rows = _parse_pages(texts)
         self._metadata_cache[external_id] = (
             time.monotonic() + VOLUME_MAP_CACHE_TTL, rows,
         )
