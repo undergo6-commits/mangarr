@@ -22,7 +22,9 @@ log = logging.getLogger(__name__)
 PAGE_CONCURRENCY = 3
 MAX_CHAPTER_PAGES = 1_200
 MAX_PAGE_BYTES = 32 * 1024 * 1024
-MAX_CHAPTER_BYTES = 128 * 1024 * 1024
+# fork: 512 MiB (was 128): high-resolution MangaDex scans (e.g. Gundam
+# chapters) went past 128 MiB and could never download
+MAX_CHAPTER_BYTES = 512 * 1024 * 1024
 
 ProgressCallback = Callable[[int, int], None | Awaitable[None]]
 CancelCallback = Callable[[], None | Awaitable[None]]

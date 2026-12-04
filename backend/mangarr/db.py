@@ -139,3 +139,7 @@ async def init_db() -> None:
                 await conn.exec_driver_sql(
                     f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {table} ({column})"
                 )
+        # Fork: the queue hides failures that a newer download replaced
+        await conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_downloads_chapter_id ON downloads (chapter_id, id)"
+        )

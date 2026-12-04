@@ -180,6 +180,16 @@ class SourceCooldownOut(BaseModel):
 class BlocklistOut(BaseModel):
     items: list[BlockOut]
     cooldowns: list[SourceCooldownOut]
+    total: int = 0
+    by_source: dict[str, int] = {}
+
+
+BLOCKLIST_SHOWN = 1000
+
+
+class ClearAllIn(BaseModel):
+    source_name: str | None = None
+    error_contains: str | None = None
 
 
 class ClearIn(BaseModel):
@@ -189,12 +199,18 @@ class ClearIn(BaseModel):
 @router.get("/system/blocklist", response_model=BlocklistOut)
 async def get_blocklist(session: AsyncSession = Depends(get_session)):
     now = datetime.now(timezone.utc)
+    by_source = dict((await session.execute(
+        select(Download.source_name, func.count(Download.id))
+        .where(tasks.failed_grab_blocks(now, include_series=True))
+        .group_by(Download.source_name)
+    )).all())
     rows = (await session.execute(
         select(Download, Series.title, Chapter.number)
         .outerjoin(Series, Series.id == Download.series_id)
         .outerjoin(Chapter, Chapter.id == Download.chapter_id)
         .where(tasks.failed_grab_blocks(now, include_series=True))
         .order_by(Download.updated_at.desc())
+        .limit(BLOCKLIST_SHOWN)
     )).all()
     items = []
     for dl, title, number in rows:
@@ -209,7 +225,25 @@ async def get_blocklist(session: AsyncSession = Depends(get_session)):
         SourceCooldownOut(source_name=name, minutes_left=max(1, round((at - time.monotonic()) / 60)))
         for name, at in sorted(tasks._source_retry_at.items()) if at > time.monotonic()
     ]
-    return BlocklistOut(items=items, cooldowns=cooldowns)
+    return BlocklistOut(items=items, cooldowns=cooldowns,
+                        total=sum(by_source.values()), by_source=by_source)
+
+
+@router.post("/system/blocklist/clear-all")
+async def clear_blocklist_all(body: ClearAllIn, session: AsyncSession = Depends(get_session)):
+    """Fork: unblock everything (optionally one source, or errors containing
+    some text) server-side, for blocklists too big to select in the browser."""
+    now = datetime.now(timezone.utc)
+    query = select(Download.id).where(tasks.failed_grab_blocks(now, include_series=True))
+    if body.source_name:
+        query = query.where(Download.source_name == body.source_name)
+    if body.error_contains:
+        query = query.where(Download.error.contains(body.error_contains))
+    ids = list((await session.scalars(query)).all())
+    cleared = 0
+    for start in range(0, len(ids), 500):
+        cleared += await _remove_downloads(session, ids[start:start + 500])
+    return {"cleared": cleared}
 
 
 @router.post("/system/blocklist/clear")

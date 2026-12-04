@@ -134,6 +134,7 @@ export const statusPill: Record<string, string> = {
   done: "green",
   failed: "red",
   grabbed: "blue",
+  fallback: "orange",
   imported: "green",
   upgraded: "green",
   merged: "green",

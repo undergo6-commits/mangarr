@@ -295,6 +295,23 @@ export function SystemBlocklist() {
       queryClient.invalidateQueries({ queryKey: ["queue"] });
     },
   });
+  const [confirmBlock, confirmBlockDialog] = useConfirm();
+  const clearAll = useMutation({
+    mutationFn: (source?: string) =>
+      api.post<{ cleared: number }>("/system/blocklist/clear-all", { source_name: source ?? null }),
+    onSuccess: () => {
+      replace([]);
+      queryClient.invalidateQueries({ queryKey: ["blocklist"] });
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+  });
+  const unblockAll = async (source?: string) => {
+    const count = source ? data?.by_source[source] ?? 0 : data?.total ?? 0;
+    const where = source ? ` from ${sourceLabel(source)}` : "";
+    if (await confirmBlock(`Unblock all ${count.toLocaleString()} blocked chapter(s)${where}?\n\nThe next new-chapter check may grab them again.`, "Unblock")) {
+      clearAll.mutate(source);
+    }
+  };
   const retrySource = useMutation({
     mutationFn: (name: string) => api.post(`/system/sources/${encodeURIComponent(name)}/retry`),
     onSuccess: () => {
@@ -308,7 +325,25 @@ export function SystemBlocklist() {
   const allSelected = ids.length > 0 && selectedVisible.length === ids.length;
   return (
     <Page>
-      <ErrorNotice error={error || clear.error || retrySource.error} />
+      <ErrorNotice error={error || clear.error || retrySource.error || clearAll.error} />
+      {confirmBlockDialog}
+      {data && data.total > 0 && (
+        <section className="settings-section">
+          <h3>{data.total.toLocaleString()} blocked{data.total > items.length ? ` (showing the newest ${items.length.toLocaleString()})` : ""}</h3>
+          <div className="status-chips" style={{ textTransform: "none" }}>
+            <button className="btn primary sm" disabled={clearAll.isPending} onClick={() => void unblockAll()}>
+              Unblock all
+            </button>
+            {Object.entries(data.by_source).sort((a, b) => b[1] - a[1]).map(([name, count]) => (
+              <button key={name} className="btn sm" disabled={clearAll.isPending} onClick={() => void unblockAll(name)}>
+                Unblock {sourceLabel(name)} ({count.toLocaleString()})
+              </button>
+            ))}
+            {clearAll.isPending && <span>Unblocking…</span>}
+            {clearAll.data && <span>Unblocked {clearAll.data.cleared.toLocaleString()}.</span>}
+          </div>
+        </section>
+      )}
       <p className="section-hint">
         A chapter that failed on a source isn't retried there until the block expires (2 hours for
         temporary errors, 7 days otherwise); other sources are still tried. Unblocking lets the next

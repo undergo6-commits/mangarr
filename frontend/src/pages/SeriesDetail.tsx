@@ -949,9 +949,10 @@ export default function SeriesDetail() {
   });
 
   const { data: queue } = useQuery({
-    queryKey: ["queue"],
-    queryFn: () => api.get<QueueItem[]>("/queue"),
+    queryKey: ["queue", "series", seriesId],
+    queryFn: () => api.get<QueueItem[]>(`/queue?series_id=${seriesId}`),
     refetchInterval: 2000,
+    enabled: Number.isFinite(seriesId),
   });
 
   const { data: seriesIssues = [] } = useQuery({

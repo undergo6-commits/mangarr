@@ -35,6 +35,13 @@ review the code and keep backups before relying on it.
 - **Parallel direct downloads**: up to N sources download at the same time
   (Settings → Media Management → Parallel downloads). Each source still downloads
   one chapter at a time, so no site sees more traffic than before.
+- **Try another source**: a failed chapter can be re-queued from the next linked
+  source that has it — per item (→ button) or for every selected failure. Optionally
+  automatic (Settings → Media Management → "When a source fails a chapter"). History
+  shows "failed on X → queued from Y".
+- **Superseded failures leave the queue**: once a newer download of the same chapter
+  exists (retry, another source) or the chapter is imported, the old failure is hidden.
+  It still blocks its source for that chapter, so the monitor won't go back to it.
 
 **Database reliability**
 - **"database is locked" fix**: library scans no longer hold SQLite's write lock

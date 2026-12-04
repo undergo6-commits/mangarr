@@ -1,8 +1,11 @@
 import logging
+from typing import Annotated
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import and_, or_, select, update
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import and_, case, func, not_, or_, select, update
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
@@ -17,6 +20,7 @@ from ..jobs.tasks import (
     enqueue_torrent,
     failed_grab_blocks,
     magnet_btih_hex,
+    queue_source_fallback,
     submit_torrent,
 )
 from ..models import (
@@ -44,14 +48,29 @@ ACTIVE = [DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.IMPO
 FAILED_VISIBLE_FOR = timedelta(hours=48)
 
 
-@router.get("/queue", response_model=list[QueueItemOut])
-async def get_queue(session: AsyncSession = Depends(get_session)):
-    now = datetime.now(timezone.utc)
+def _superseded():
+    """Fork: a failure stops being shown once a newer download of the same
+    chapter exists (a retry or another source) or the chapter got imported.
+    Its row, and so its block on that source, stays."""
+    newer = aliased(Download)
+    replaced = select(newer.id).where(
+        newer.chapter_id == Download.chapter_id,
+        newer.id > Download.id,
+        or_(newer.status != DownloadStatus.FAILED, newer.error != REMOVED_BY_USER),
+    ).exists()
+    imported = select(Chapter.id).where(
+        Chapter.id == Download.chapter_id, Chapter.downloaded.is_(True),
+    ).exists()
+    return and_(
+        Download.status == DownloadStatus.FAILED,
+        Download.chapter_id.is_not(None),
+        or_(replaced, imported),
+    )
+
+
+def _visible(now: datetime):
     failed_cutoff = now - FAILED_VISIBLE_FOR
-    result = await session.execute(
-        select(Download, Series.title)
-        .outerjoin(Series, Download.series_id == Series.id)
-        .where(or_(
+    return and_(or_(
             Download.status.in_(ACTIVE),
             # user-removed items also carry FAILED, but hiding them is the
             # entire point of removal — only real failures stay visible
@@ -63,15 +82,98 @@ async def get_queue(session: AsyncSession = Depends(get_session)):
             # ...and for as long as it keeps the monitor from retrying that
             # chapter on that source, however long that is
             failed_grab_blocks(now, include_series=True),
-        ))
-        .order_by(Download.id)
+        ), not_(_superseded()))
+
+
+@router.get("/queue", response_model=list[QueueItemOut])
+async def get_queue(
+    session: AsyncSession = Depends(get_session),
+    limit: Annotated[int | None, Query(ge=1, le=100_000)] = None,
+    series_id: int | None = None,
+):
+    """Fork: `limit` (running and queued first, then the newest failures)
+    and `series_id` keep large queues cheap to poll."""
+    now = datetime.now(timezone.utc)
+    query = (
+        select(Download, Series.title)
+        .outerjoin(Series, Download.series_id == Series.id)
+        .where(_visible(now))
     )
+    if series_id is not None:
+        query = query.where(Download.series_id == series_id)
+    if limit is not None:
+        rank = case(
+            (Download.status.in_([DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING]), 0),
+            (Download.status == DownloadStatus.QUEUED, 1),
+            else_=2,
+        )
+        query = query.order_by(rank, case((rank == 2, -Download.id), else_=Download.id)).limit(limit)
+    else:
+        query = query.order_by(Download.id)
+    result = await session.execute(query)
     items = []
     for dl, series_title in result.all():
         out = QueueItemOut.model_validate(dl)
         out.series_title = series_title or ""
         items.append(out)
     return items
+
+
+class QueueSummaryOut(BaseModel):
+    total: int
+    queued: int
+    downloading: int
+    failed: int
+    by_source: dict[str, dict[str, int]]
+
+
+@router.get("/queue/summary", response_model=QueueSummaryOut)
+async def queue_summary(session: AsyncSession = Depends(get_session)):
+    """Fork: counts for the sidebar badge and the Activity header."""
+    rows = (await session.execute(
+        select(Download.source_name, Download.status, func.count(Download.id))
+        .where(_visible(datetime.now(timezone.utc)))
+        .group_by(Download.source_name, Download.status)
+    )).all()
+    out = QueueSummaryOut(total=0, queued=0, downloading=0, failed=0, by_source={})
+    for source, status, count in rows:
+        key = ("downloading" if status in (DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING)
+               else "queued" if status == DownloadStatus.QUEUED else "failed")
+        setattr(out, key, getattr(out, key) + count)
+        out.total += count
+        bucket = out.by_source.setdefault(source or "", {"queued": 0, "downloading": 0, "failed": 0})
+        bucket[key] += count
+    return out
+
+
+class RemoveMatchingIn(BaseModel):
+    status: str  # "failed" | "queued"
+    source_name: str | None = None
+    error_contains: str | None = None
+
+
+@router.post("/queue/remove-matching", response_model=QueueRemoveOut)
+async def remove_matching(body: RemoveMatchingIn, session: AsyncSession = Depends(get_session)):
+    """Fork: remove every visible failed (or queued) direct download, optionally
+    from one source or with an error containing some text, without sending
+    tens of thousands of ids from the browser."""
+    if body.status not in {"failed", "queued"}:
+        raise HTTPException(422, "status must be failed or queued")
+    now = datetime.now(timezone.utc)
+    query = select(Download.id).where(_visible(now), Download.kind == DownloadKind.DIRECT)
+    if body.status == "failed":
+        query = query.where(Download.status == DownloadStatus.FAILED)
+    else:
+        query = query.where(Download.status == DownloadStatus.QUEUED)
+    if body.source_name:
+        query = query.where(Download.source_name == body.source_name)
+    if body.error_contains:
+        query = query.where(Download.error.contains(body.error_contains))
+    ids = list((await session.scalars(query)).all())
+    removed = 0
+    for start in range(0, len(ids), 500):
+        removed += await _remove_downloads(session, ids[start:start + 500])
+    return QueueRemoveOut(removed=removed)
 
 
 async def _remove_downloads(session: AsyncSession, ids: list[int]) -> int:
@@ -149,6 +251,71 @@ async def remove_many_from_queue(
     if not body.ids:
         raise HTTPException(422, "No download ids given")
     return QueueRemoveOut(removed=await _remove_downloads(session, body.ids))
+
+
+class AlternativeIn(BaseModel):
+    ids: list[int]
+
+
+class AlternativeResult(BaseModel):
+    id: int
+    failed_source: str
+    queued_from: str | None = None
+    queued_from_label: str = ""
+
+
+class AlternativeOut(BaseModel):
+    queued: int
+    results: list[AlternativeResult]
+
+
+async def _try_alternatives(session: AsyncSession, ids: list[int]) -> AlternativeOut:
+    """Fork: queue each failed direct download's chapter from the next linked
+    source that has it. The failed row stays (it keeps blocking its source)
+    but drops out of the queue once the new download exists."""
+    cache: dict = {}
+    out = AlternativeOut(queued=0, results=[])
+    for download_id in dict.fromkeys(ids):
+        dl = await session.get(Download, download_id)
+        if dl is None or dl.kind != DownloadKind.DIRECT or dl.status != DownloadStatus.FAILED \
+                or dl.error == REMOVED_BY_USER:
+            continue
+        failed_source = dl.source_name
+        source = await queue_source_fallback(session, download_id, cache)
+        out.results.append(AlternativeResult(
+            id=download_id, failed_source=failed_source, queued_from=source,
+            queued_from_label=registry.display_name(source) if source else "",
+        ))
+        if source:
+            out.queued += 1
+    return out
+
+
+@router.post("/queue/{download_id}/alternative", response_model=AlternativeResult)
+async def try_alternative_source(download_id: int, session: AsyncSession = Depends(get_session)):
+    """Fork: "Try another source" for one failed item."""
+    dl = await session.get(Download, download_id)
+    if dl is None:
+        raise HTTPException(404, "Download not found")
+    if dl.status != DownloadStatus.FAILED or dl.kind != DownloadKind.DIRECT:
+        raise HTTPException(409, "Only failed direct downloads can move to another source")
+    if dl.chapter_id is None:
+        raise HTTPException(409, "This download has no chapter")
+    out = await _try_alternatives(session, [download_id])
+    result = out.results[0] if out.results else None
+    if result is None or not result.queued_from:
+        raise HTTPException(409, "No other linked source has this chapter right now")
+    return result
+
+
+@router.post("/queue/alternative", response_model=AlternativeOut)
+async def try_alternative_sources(body: AlternativeIn, session: AsyncSession = Depends(get_session)):
+    """Fork: "Try another source" for every selected failed item."""
+    if not body.ids:
+        raise HTTPException(422, "No download ids given")
+    if len(body.ids) > 2000:
+        raise HTTPException(422, "Select at most 2000 items at a time")
+    return await _try_alternatives(session, body.ids)
 
 
 async def _verify_direct_availability(source_name: str, external_id: str, number: float) -> None:

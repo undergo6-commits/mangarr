@@ -541,12 +541,15 @@ async def test_duplicate_release_queues_and_imports_one_verified_fallback(
 
     await tasks._run_direct_download(db_session, dl)
 
+    # Fork: the failure leaves Activity once its fallback is queued
     items = await queue.get_queue(db_session)
     assert [(item.source_name, item.status) for item in items] == [
-        (primary.name, DownloadStatus.FAILED), (alternative.name, DownloadStatus.QUEUED),
+        (alternative.name, DownloadStatus.QUEUED),
     ]
-    assert "chapter 12 has the same ordered page images as chapter 11" in items[0].error
-    fallback = await db_session.get(Download, items[1].id)
+    await db_session.refresh(dl)
+    assert dl.status == DownloadStatus.FAILED
+    assert "chapter 12 has the same ordered page images as chapter 11" in dl.error
+    fallback = await db_session.get(Download, items[0].id)
     assert (fallback.chapter_id, fallback.payload, fallback.release_group) == (
         chapter.id, "preferred", "Preferred",
     )
@@ -554,15 +557,16 @@ async def test_duplicate_release_queues_and_imports_one_verified_fallback(
     assert primary.list_calls == blocked.list_calls == unlinked.list_calls == later.list_calls == 0
     events = await queue.get_history(session=db_session)
     assert [(ev.event, ev.source_name) for ev in events] == [
-        ("grabbed", alternative.name), ("duplicate_rejected", primary.name),
-        ("grabbed", primary.name),
+        ("fallback", alternative.name), ("grabbed", alternative.name),
+        ("duplicate_rejected", primary.name), ("grabbed", primary.name),
     ]
-    assert events[1].detail == items[0].error
+    assert events[0].detail == f"failed on {primary.name} → queued from {alternative.name}"
+    assert events[2].detail == dl.error
     assert not chapter.downloaded and not chapter.excluded and not chapter.monitored
 
     # Retrying the failed Activity entry while the fallback is queued should
     # record the duplicate again without adding another fallback.
-    await queue.retry_failed_download(items[0].id, db_session)
+    await queue.retry_failed_download(dl.id, db_session)
     await tasks._run_direct_download(db_session, dl)
     maker = async_sessionmaker(db_session.bind, expire_on_commit=False)
     monkeypatch.setattr(tasks, "session_scope", maker)
@@ -628,10 +632,12 @@ async def test_duplicate_fallback_does_not_cycle_between_sources(
     await tasks.process_direct_queue()
 
     await db_session.refresh(dl)
+    # Fork: only the newest failure for the chapter stays in Activity
     items = await queue.get_queue(db_session)
     assert [(item.source_name, item.status) for item in items] == [
-        (primary.name, DownloadStatus.FAILED), (alternative.name, DownloadStatus.FAILED),
+        (alternative.name, DownloadStatus.FAILED),
     ]
+    assert "duplicate pages rejected" in dl.error
     assert all("duplicate pages rejected" in item.error for item in items)
     assert primary.reader_calls == alternative.reader_calls == ["c12"]
     await db_session.refresh(chapter)
@@ -765,3 +771,90 @@ async def test_catalog_only_source_does_not_claim_availability_or_queue_unverifi
     assert set(checked) == {("c1", 1), ("c2", 2)}
     queued = (await db_session.execute(select(Download))).scalar_one()
     assert queued.payload == "c2"
+
+
+# --- Fork: falling back to another source after a source failure ---------
+
+
+def _break_source(monkeypatch, source, exc):
+    async def get_pages(chapter_external_id):
+        source.reader_calls.append(chapter_external_id)
+        raise exc
+
+    monkeypatch.setattr(source, "get_pages", get_pages)
+
+
+async def test_source_failure_falls_back_when_enabled(db_session, duplicate_release, monkeypatch):
+    _, chapter, dl, primary, alternative, _ = duplicate_release
+    monkeypatch.setitem(settings_service.DEFAULTS, "auto_source_fallback", "true")
+    _break_source(monkeypatch, primary, ValueError("chapter images are broken"))
+
+    await tasks._run_direct_download(db_session, dl)
+
+    await db_session.refresh(dl)
+    assert dl.status == DownloadStatus.FAILED and not dl.transient_error
+    items = await queue.get_queue(db_session)
+    assert [(item.source_name, item.status) for item in items] == [
+        (alternative.name, DownloadStatus.QUEUED),
+    ]
+    events = await queue.get_history(session=db_session)
+    assert events[0].event == "fallback"
+    assert events[0].detail == f"failed on {primary.name} → queued from {alternative.name}"
+
+
+async def test_source_failure_waits_when_fallback_is_off(db_session, duplicate_release, monkeypatch):
+    _, _, dl, primary, _, _ = duplicate_release
+    _break_source(monkeypatch, primary, ValueError("chapter images are broken"))
+
+    await tasks._run_direct_download(db_session, dl)
+
+    items = await queue.get_queue(db_session)
+    assert [(item.id, item.status) for item in items] == [(dl.id, DownloadStatus.FAILED)]
+
+
+async def test_transient_failure_never_falls_back(db_session, duplicate_release, monkeypatch):
+    import httpx
+
+    _, _, dl, primary, _, _ = duplicate_release
+    monkeypatch.setitem(settings_service.DEFAULTS, "auto_source_fallback", "true")
+    _break_source(monkeypatch, primary, httpx.ConnectError("connection refused"))
+
+    await tasks._run_direct_download(db_session, dl)
+
+    await db_session.refresh(dl)
+    assert dl.transient_error
+    items = await queue.get_queue(db_session)
+    assert [(item.id, item.status) for item in items] == [(dl.id, DownloadStatus.FAILED)]
+
+
+async def test_try_another_source_button(db_session, duplicate_release, monkeypatch):
+    _, chapter, dl, primary, alternative, _ = duplicate_release
+    _break_source(monkeypatch, primary, ValueError("chapter images are broken"))
+    await tasks._run_direct_download(db_session, dl)
+
+    result = await queue.try_alternative_source(dl.id, db_session)
+
+    assert (result.failed_source, result.queued_from) == (primary.name, alternative.name)
+    items = await queue.get_queue(db_session)
+    assert [(item.source_name, item.status) for item in items] == [
+        (alternative.name, DownloadStatus.QUEUED),
+    ]
+    # the block on the failed source stays: the monitor won't go back to it
+    await db_session.refresh(dl)
+    assert dl.status == DownloadStatus.FAILED and dl.error != REMOVED_BY_USER
+    # nothing else has the chapter now, so a second try says so
+    out = await queue.try_alternative_sources(queue.AlternativeIn(ids=[dl.id]), db_session)
+    assert out.queued == 0
+
+
+async def test_imported_chapter_hides_its_old_failure(db_session, duplicate_release, monkeypatch):
+    _, chapter, dl, primary, _, _ = duplicate_release
+    _break_source(monkeypatch, primary, ValueError("chapter images are broken"))
+    await tasks._run_direct_download(db_session, dl)
+    assert [item.id for item in await queue.get_queue(db_session)] == [dl.id]
+
+    chapter.downloaded = True
+    await db_session.commit()
+
+    assert await queue.get_queue(db_session) == []
+    assert (await queue.queue_summary(db_session)).failed == 0

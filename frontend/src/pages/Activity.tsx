@@ -6,15 +6,53 @@ import type { HistoryItem, QueueItem, QueueState } from "../api/types";
 import { EmptyState, ErrorNotice, Spinner, statusPill, Toolbar } from "../components/common";
 import { isInteractive, preventShiftTextSelect, useRangeSelection } from "../selection";
 import { sourceLabel } from "../sources";
+import { useConfirm } from "../components/Confirm";
+
+const QUEUE_SHOWN = 500;
+
+interface QueueSummary {
+  total: number;
+  queued: number;
+  downloading: number;
+  failed: number;
+  by_source: Record<string, { queued: number; downloading: number; failed: number }>;
+}
 
 function Queue() {
   const queryClient = useQueryClient();
   const { selected, click, replace } = useRangeSelection<number>();
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["queue"],
-    queryFn: () => api.get<QueueItem[]>("/queue"),
-    refetchInterval: 2000,
+    queryKey: ["queue", "list"],
+    queryFn: () => api.get<QueueItem[]>(`/queue?limit=${QUEUE_SHOWN}`),
+    refetchInterval: 3000,
   });
+  // fork: counts for the whole queue; only the first QUEUE_SHOWN rows are listed
+  const { data: summary } = useQuery({
+    queryKey: ["queue", "summary"],
+    queryFn: () => api.get<QueueSummary>("/queue/summary"),
+    refetchInterval: 5000,
+  });
+  const [confirm, confirmDialog] = useConfirm();
+  const [bulkSource, setBulkSource] = useState("");
+  const removeMatching = useMutation({
+    mutationFn: (body: { status: "failed" | "queued"; source_name?: string }) =>
+      api.post<{ removed: number }>("/queue/remove-matching", body),
+    onSuccess: () => {
+      replace([]);
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+  });
+  const bulkRemove = async (status: "failed" | "queued") => {
+    const counts = bulkSource ? summary?.by_source[bulkSource] : summary;
+    const count = counts ? counts[status] : 0;
+    const where = bulkSource ? ` from ${sourceLabel(bulkSource)}` : "";
+    const note = status === "failed"
+      ? "Removing a failure also lifts its block, so the next new-chapter check may grab those chapters again."
+      : "They are not blocked: the next new-chapter check queues them again unless you unmonitor them.";
+    if (await confirm(`Remove all ${count.toLocaleString()} ${status} item(s)${where}?\n\n${note}`, "Remove")) {
+      removeMatching.mutate({ status, source_name: bulkSource || undefined });
+    }
+  };
 
   const remove = useMutation({
     mutationFn: (id: number) => api.del(`/queue/${id}`),
@@ -24,6 +62,28 @@ function Queue() {
   const retry = useMutation({
     mutationFn: (id: number) => api.post(`/queue/${id}/retry`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["queue"] }),
+  });
+
+  // Fork: queue a failed chapter from the next linked source that has it
+  interface AlternativeResult { id: number; failed_source: string; queued_from: string | null; queued_from_label: string }
+  const [altNote, setAltNote] = useState("");
+  const alternative = useMutation({
+    mutationFn: (id: number) => api.post<AlternativeResult>(`/queue/${id}/alternative`),
+    onSuccess: (r) => {
+      setAltNote(`Failed on ${sourceLabel(r.failed_source)} → queued from ${r.queued_from_label || r.queued_from}.`);
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+  });
+  const alternativeSelected = useMutation({
+    mutationFn: (ids: number[]) =>
+      api.post<{ queued: number; results: AlternativeResult[] }>("/queue/alternative", { ids }),
+    onSuccess: (r) => {
+      replace([]);
+      const missed = r.results.length - r.queued;
+      setAltNote(`Queued ${r.queued.toLocaleString()} from another source` +
+        (missed ? `; ${missed.toLocaleString()} had no other source with the chapter.` : "."));
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
   });
 
   const removeSelected = useMutation({
@@ -42,6 +102,9 @@ function Queue() {
   // only ids still in the queue count (items can finish between refetches)
   const selectedVisible = data.filter((item) => selected.has(item.id)).map((item) => item.id);
   const allSelected = selectedVisible.length === data.length;
+  const selectedFailed = data
+    .filter((item) => selected.has(item.id) && item.status === "failed" && item.kind === "direct")
+    .map((item) => item.id);
 
   const ids = data.map((item) => item.id);
   const toggle = (id: number, shift: boolean) => click(ids, id, shift);
@@ -49,7 +112,34 @@ function Queue() {
   return (
     <>
       <ErrorNotice error={error} retry={() => void refetch()} />
-      <ErrorNotice error={remove.error || retry.error || removeSelected.error} />
+      <ErrorNotice error={remove.error || retry.error || removeSelected.error || removeMatching.error
+        || alternative.error || alternativeSelected.error} />
+      {confirmDialog}
+      {summary && (
+        <div className="queue-summary">
+          <span>
+            <strong>{summary.total.toLocaleString()}</strong> items · {summary.downloading.toLocaleString()} downloading ·{" "}
+            {summary.queued.toLocaleString()} queued · {summary.failed.toLocaleString()} failed
+            {summary.total > data.length && <> · showing the first {data.length.toLocaleString()}</>}
+          </span>
+          <select value={bulkSource} onChange={(e) => setBulkSource(e.target.value)}>
+            <option value="">All sources</option>
+            {Object.entries(summary.by_source)
+              .sort((a, b) => (b[1].failed + b[1].queued) - (a[1].failed + a[1].queued))
+              .map(([name, c]) => (
+                <option key={name} value={name}>{sourceLabel(name)} ({c.queued.toLocaleString()} queued, {c.failed.toLocaleString()} failed)</option>
+              ))}
+          </select>
+          <button className="btn danger" disabled={removeMatching.isPending} onClick={() => void bulkRemove("failed")}>
+            Remove all failed
+          </button>
+          <button className="btn" disabled={removeMatching.isPending} onClick={() => void bulkRemove("queued")}>
+            Remove all queued
+          </button>
+          {removeMatching.isPending && <span>Removing…</span>}
+          {removeMatching.data && <span>Removed {removeMatching.data.removed.toLocaleString()}.</span>}
+        </div>
+      )}
       <div className="table-actions" style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 10 }}>
         <button
           className="btn"
@@ -66,6 +156,17 @@ function Queue() {
         >
           {removeSelected.isPending ? "Removing…" : "Remove selected"}
         </button>
+        <button
+          className="btn"
+          title="Queue each selected failed chapter from the next linked source that has it"
+          disabled={selectedFailed.length === 0 || alternativeSelected.isPending}
+          onClick={() => alternativeSelected.mutate(selectedFailed)}
+        >
+          {alternativeSelected.isPending
+            ? "Searching other sources…"
+            : `Try another source${selectedFailed.length ? ` (${selectedFailed.length})` : ""}`}
+        </button>
+        {altNote && <span>{altNote}</span>}
       </div>
       <table className="data-table card-table queue-table">
         <thead>
@@ -82,7 +183,7 @@ function Queue() {
             <th style={{ width: 90 }}>Type</th>
             <th style={{ width: 110 }}>Status</th>
             <th style={{ width: 180 }}>Progress</th>
-            <th style={{ width: 96 }}></th>
+            <th style={{ width: 132 }}></th>
           </tr>
         </thead>
         <tbody>
@@ -135,6 +236,17 @@ function Queue() {
                       onClick={() => retry.mutate(item.id)}
                     >
                       <Icon name="refresh" />
+                    </button>
+                  )}
+                  {item.status === "failed" && item.kind === "direct" && (
+                    <button
+                      className="btn icon-btn"
+                      title="Try another source"
+                      aria-label={`Try another source for ${item.title || item.series_title}`}
+                      disabled={alternative.isPending}
+                      onClick={() => alternative.mutate(item.id)}
+                    >
+                      <Icon name="arrow-right" />
                     </button>
                   )}
                   <button

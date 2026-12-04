@@ -2864,3 +2864,6 @@ select:not([multiple])[size="1"] {
 .root-folder-edit { padding: 8px 0 8px 12px; border-left: 3px solid var(--border); margin: 4px 0 10px; }
 .type-checks { display: flex; gap: 14px; flex-wrap: wrap; text-transform: capitalize; }
 .type-checks label { width: auto; display: flex; align-items: center; gap: 5px; }
+.queue-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; }
+.queue-summary > span:first-child { flex: 1; min-width: 260px; }
+.queue-summary select { max-width: 360px; }

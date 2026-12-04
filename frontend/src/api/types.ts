@@ -168,6 +168,8 @@ export interface BlockItem {
 export interface Blocklist {
   items: BlockItem[];
   cooldowns: { source_name: string; minutes_left: number }[];
+  total: number;
+  by_source: Record<string, number>;
 }
 
 export interface SystemStats {

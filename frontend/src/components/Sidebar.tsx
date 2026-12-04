@@ -2,7 +2,7 @@ import { Icon, type IconName } from "./Icon";
 import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, appVersion } from "../api/client";
-import type { HealthCheck, LibraryIssue, QueueItem } from "../api/types";
+import type { HealthCheck, LibraryIssue } from "../api/types";
 import { paletteShortcut } from "./CommandPalette";
 
 const items: { to: string; label: string; icon: IconName }[] = [
@@ -17,10 +17,11 @@ const items: { to: string; label: string; icon: IconName }[] = [
 ];
 
 export default function Sidebar({ onSearch }: { onSearch: () => void }) {
-  const { data: queue } = useQuery({
-    queryKey: ["queue"],
-    queryFn: () => api.get<QueueItem[]>("/queue"),
-    refetchInterval: 3000,
+  // fork: counts only; the full list can be tens of thousands of rows
+  const { data: queueSummary } = useQuery({
+    queryKey: ["queue", "summary"],
+    queryFn: () => api.get<{ total: number }>("/queue/summary"),
+    refetchInterval: 5000,
   });
   const { data: issues } = useQuery({
     queryKey: ["issues", false],
@@ -57,8 +58,8 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
           >
             <span className="icon"><Icon name={item.icon} /></span>
             {item.label}
-            {item.to === "/activity" && queue && queue.length > 0 && (
-              <span className="nav-badge">{queue.length}</span>
+            {item.to === "/activity" && queueSummary && queueSummary.total > 0 && (
+              <span className="nav-badge">{queueSummary.total.toLocaleString()}</span>
             )}
             {item.to === "/issues" && issues && issues.length > 0 && (
               <span className="nav-badge warning">{issues.length}</span>
