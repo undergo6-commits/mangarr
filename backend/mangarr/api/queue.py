@@ -1,4 +1,5 @@
 import logging
+from typing import Annotated
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -87,7 +88,7 @@ def _visible(now: datetime):
 @router.get("/queue", response_model=list[QueueItemOut])
 async def get_queue(
     session: AsyncSession = Depends(get_session),
-    limit: int | None = Query(None, ge=1, le=100_000),
+    limit: Annotated[int | None, Query(ge=1, le=100_000)] = None,
     series_id: int | None = None,
 ):
     """Fork: `limit` (running and queued first, then the newest failures)
