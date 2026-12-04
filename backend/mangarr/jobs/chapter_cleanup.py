@@ -293,6 +293,12 @@ async def delete_files(series_id: int) -> int:
         await session.flush()
         await _remove_rows(session, series_id, deleted)
         await session.commit()
+    if deleted:
+        # Fork (KR-11): Kavita drops the deleted files only after a rescan
+        from .. import kavita_sync
+        async with session_scope() as session:
+            values = await registry.apply_settings(session)
+        kavita_sync.notify(values, series_id, "chapter cleanup")
     # Review M-18: failed deletes stay listed for a retry
     finding.with_files = retry
     _drop_finding(finding)

@@ -1,25 +1,20 @@
 """Kavita library-scan notifications.
 
 Kavita only notices new CBZ files when it scans, and its own folder-watching
-is optional and coarse. After mangarr imports chapters it therefore asks
-Kavita to scan the library those files landed in, so downloads show up in the
-reader without waiting for Kavita's nightly pass.
+is optional and coarse. After mangarr changes a series' files it therefore
+asks Kavita to rescan that series, so downloads show up in the reader without
+waiting for Kavita's nightly pass.
 
-A *series* scan (``POST /api/Series/scan``) is preferred: it walks one series
-folder instead of the whole library. It needs Kavita's own series id, which
-only exists once Kavita has seen the series at least once — so a series added
-by mangarr for the first time falls back to a library scan, which is what
-makes Kavita discover the new folder in the first place.
-
-Scans are debounced per series: importing thirty chapters in a row must queue
-one scan, not thirty, and a series whose chapters keep trickling in is
-rescanned at most every few minutes. Delivery is fire-and-forget — an
-unreachable Kavita must never block or fail a download.
+This module is the Kavita API client and the library/path matching. The
+requests themselves are queued, debounced, persisted and retried by
+``kavita_sync`` (fork). A *series* scan (``POST /api/Series/scan``) is used
+whenever Kavita already knows the series — found by its folder, else by
+title — and its id is remembered. A series Kavita has never seen needs a
+library scan, which is rate-limited per library.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -118,8 +113,12 @@ class KavitaClient:
                     method, f"{self.base_url}{path}", headers=headers, **kwargs
                 )
             resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise KavitaError(
+                f"Kavita request {method} {path} failed (HTTP {exc.response.status_code})"
+            ) from None
         except httpx.HTTPError as exc:
-            raise KavitaError(f"Kavita request {method} {path} failed") from None
+            raise KavitaError(f"Kavita request {method} {path} failed ({type(exc).__name__})") from None
         return resp
 
     async def libraries(self) -> list[KavitaLibrary]:
@@ -151,6 +150,40 @@ class KavitaClient:
             "POST", "/api/Series/scan",
             json={"libraryId": library_id, "seriesId": series_id, "forceUpdate": force},
         )
+
+    async def find_series_by_folder(self, library_id: int, folder: str) -> int | None:
+        """Fork (review KAV-02): Kavita's series id for the series stored in
+        `folder` (Kavita's own path to it), via the v2 series filter on the
+        folder path. None when Kavita has no such series, more than one, or
+        doesn't understand the filter — the caller then falls back."""
+        variants = [folder]
+        if ":" in folder[:3] or folder.startswith("\\\\"):
+            variants.append(folder.replace("/", "\\"))  # Windows-style paths
+        for value in variants:
+            try:
+                resp = await self._request(
+                    "POST", "/api/Series/v2",
+                    params={"PageNumber": 1, "PageSize": 5},
+                    json={
+                        # field 24 = folder path, comparison 0 = equal
+                        "statements": [{"field": 24, "comparison": 0, "value": value}],
+                        "combination": 1, "limitTo": 0,
+                    },
+                )
+                rows = resp.json() or []
+            except (KavitaError, ValueError) as exc:
+                log.info("Kavita folder lookup unavailable (%s); using title search", exc)
+                return None
+            ids = {
+                int(row["id"]) for row in rows
+                if isinstance(row, dict) and row.get("id") is not None
+                and int(row.get("libraryId", library_id)) == library_id
+            }
+            if len(ids) == 1:
+                return ids.pop()
+            if len(ids) > 1:
+                return None
+        return None
 
     async def find_series_id(self, library_id: int, titles: list[str]) -> int | None:
         """Kavita's series id for the first title that matches unambiguously.
@@ -237,22 +270,87 @@ def match_library(
     root = _path_parts(root_path)
     if not root:
         return None
-    best: tuple[int, KavitaLibrary] | None = None
+    best = 0
+    winners: dict[int, KavitaLibrary] = {}
     for library in libraries:
         for folder in library.folders:
-            parts = _path_parts(folder)
-            if not parts:
+            shared = _shared_tail(root, _path_parts(folder))
+            if shared == 0 or shared < best:
                 continue
-            shared = 0
-            for mine, theirs in zip(reversed(root), reversed(parts)):
-                if mine != theirs:
-                    break
-                shared += 1
-            if shared == 0:
-                continue
-            if best is None or shared > best[0]:
-                best = (shared, library)
-    return best[1] if best else None
+            if shared > best:
+                best, winners = shared, {}
+            winners[library.id] = library
+    if len(winners) > 1:
+        # Fork (review KAV-07): two libraries match equally well — guessing
+        # could scan the wrong one; an explicit mapping decides instead
+        log.warning(
+            "root folder %s matches Kavita libraries %s equally well; map it in "
+            "Settings → Kavita", root_path, ", ".join(sorted(lib.name for lib in winners.values())),
+        )
+        return None
+    return next(iter(winners.values()), None)
+
+
+def _shared_tail(mine: list[str], theirs: list[str]) -> int:
+    shared = 0
+    for a, b in zip(reversed(mine), reversed(theirs)):
+        if a != b:
+            break
+        shared += 1
+    return shared
+
+
+def library_folder(library: KavitaLibrary, root_path: str) -> str | None:
+    """The library folder (Kavita's path) that corresponds to a mangarr root
+    folder: the one sharing the longest path tail, or the only folder of a
+    library the root was explicitly mapped to."""
+    root = _path_parts(root_path)
+    best, found = 0, None
+    for folder in library.folders:
+        shared = _shared_tail(root, _path_parts(folder))
+        if shared > best:
+            best, found = shared, folder
+    if found is None and len(library.folders) == 1:
+        found = library.folders[0]
+    return found
+
+
+def parse_path_map(raw: str) -> dict[int, str]:
+    """Fork (review KR-05): root folder id → Kavita's path to that folder."""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        log.warning("kavita_path_map is not valid JSON; ignoring it")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[int, str] = {}
+    for key, value in data.items():
+        try:
+            if str(value).strip():
+                out[int(key)] = str(value).strip()
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def kavita_series_folder(
+    values: dict[str, str], root_folder_id: int | None, root_path: str,
+    relative: str, library: KavitaLibrary | None,
+) -> str | None:
+    """Kavita's path to a series folder: the mapped (or matched) Kavita path
+    of its root folder plus the series folder's path below the root. Kavita
+    stores paths with forward slashes."""
+    mapping = parse_path_map(values.get("kavita_path_map", ""))
+    base = mapping.get(root_folder_id) if root_folder_id is not None else None
+    if base is None and library is not None:
+        base = library_folder(library, root_path)
+    if not base:
+        return None
+    rel = relative.replace("\\", "/").strip("/")
+    return base.replace("\\", "/").rstrip("/") + "/" + rel
 
 
 def parse_library_map(raw: str) -> dict[int, int]:
@@ -308,125 +406,12 @@ async def resolve_library_id(
     return match.id
 
 
-# ------------------------------------------------------------------ scanning
-
-@dataclass(frozen=True)
-class ScanRequest:
-    root_folder_id: int | None
-    root_path: str
-    titles: tuple[str, ...]  # series title and folder name
-
-
-# request -> event-loop time its scan is due
-_pending: dict[ScanRequest, float] = {}
-_flush_task: asyncio.Task | None = None
-_flush_values: dict[str, str] = {}
-# request -> event-loop time of its last scan, for the rescan floor
-_last_scanned: dict[ScanRequest, float] = {}
-
-
 def is_configured(values: dict[str, str]) -> bool:
     return (
         values.get("kavita_enabled") == "true"
         and bool(values.get("kavita_url", "").strip())
         and bool(values.get("kavita_api_key", "").strip())
     )
-
-
-async def run_scans(values: dict[str, str], requests: set[ScanRequest]) -> None:
-    """Scan once per distinct target for a batch of imports."""
-    client = KavitaClient(values["kavita_url"].strip(), values["kavita_api_key"].strip())
-    prefer_series = values.get("kavita_scan_mode", "series") == "series"
-    try:
-        libraries = await client.libraries()
-        # a library scan covers every series in it, so collect those first and
-        # skip the per-series scans they already subsume
-        library_scans: set[int] = set()
-        series_scans: set[tuple[int, int]] = set()
-        for request in requests:
-            library_id = await resolve_library_id(
-                client, values, request.root_folder_id, request.root_path, libraries
-            )
-            if library_id is None:
-                continue
-            series_id = None
-            if prefer_series:
-                series_id = await client.find_series_id(library_id, list(request.titles))
-            if series_id is None:
-                # unknown to Kavita (a series mangarr just created) or an
-                # ambiguous title — only a library scan is guaranteed to find it
-                library_scans.add(library_id)
-            else:
-                series_scans.add((library_id, series_id))
-        for library_id in library_scans:
-            await client.scan_library(library_id)
-            log.info("requested Kavita scan of library %d", library_id)
-        for library_id, series_id in series_scans:
-            if library_id in library_scans:
-                continue
-            await client.scan_series(library_id, series_id)
-            log.info(
-                "requested Kavita scan of series %d in library %d", series_id, library_id
-            )
-    finally:
-        await client.close()
-
-
-async def _flush() -> None:
-    global _flush_task
-    loop = asyncio.get_running_loop()
-    try:
-        # imports that land while a scan is in flight stay pending and are
-        # picked up by a later pass rather than waiting for some later import
-        while _pending:
-            now = loop.time()
-            requests = {request for request, due in _pending.items() if due <= now}
-            if not requests:
-                # a series notified meanwhile is due one window from then, so
-                # never sleep longer than a window or it would be scanned late
-                wait = min(_pending.values()) - now
-                await asyncio.sleep(min(wait, DEBOUNCE_SECONDS))
-                continue
-            for request in requests:
-                del _pending[request]
-                _last_scanned[request] = now
-            for request, scanned in list(_last_scanned.items()):
-                if now - scanned >= RESCAN_SECONDS:
-                    del _last_scanned[request]
-            try:
-                await run_scans(dict(_flush_values), requests)
-            except KavitaError as exc:
-                log.warning("Kavita scan request failed: %s", exc)
-            except Exception:  # a broken notify must not kill the import path
-                log.exception("Kavita scan request failed unexpectedly")
-    finally:
-        _flush_task = None
-
-
-def notify_import(
-    values: dict[str, str], root_folder_id: int | None, root_path: str,
-    titles: list[str],
-) -> None:
-    """Schedule a debounced Kavita scan for freshly imported files."""
-    global _flush_task, _flush_values
-    if not is_configured(values):
-        return
-    if not root_path.strip():
-        return
-    request = ScanRequest(
-        root_folder_id=root_folder_id,
-        root_path=root_path,
-        titles=tuple(t for t in titles if t and t.strip()),
-    )
-    # each import pushes its series' scan back until the burst goes quiet,
-    # but never to sooner than RESCAN_SECONDS after that series' last scan
-    due = asyncio.get_running_loop().time() + DEBOUNCE_SECONDS
-    if request in _last_scanned:
-        due = max(due, _last_scanned[request] + RESCAN_SECONDS)
-    _pending[request] = due
-    _flush_values = dict(values)
-    if _flush_task is None or _flush_task.done():
-        _flush_task = asyncio.get_running_loop().create_task(_flush())
 
 
 def validate_settings(values: dict[str, str]) -> None:
@@ -446,6 +431,14 @@ def validate_settings(values: dict[str, str]) -> None:
     mode = values.get("kavita_scan_mode")
     if mode is not None and mode not in ("series", "library"):
         raise ValueError("kavita_scan_mode must be 'series' or 'library'")
+    raw_paths = values.get("kavita_path_map", "")
+    if raw_paths and raw_paths.strip():
+        try:
+            paths = json.loads(raw_paths)
+        except json.JSONDecodeError as exc:
+            raise ValueError("kavita_path_map must be valid JSON") from exc
+        if not isinstance(paths, dict):
+            raise ValueError("kavita_path_map must be a JSON object")
     raw = values.get("kavita_library_map", "")
     if raw and raw.strip():
         try:

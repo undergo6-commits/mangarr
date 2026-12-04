@@ -133,7 +133,7 @@ async def _notify_reader(session: AsyncSession, series: Series) -> None:
     from ..jobs.tasks import _notify_kavita
 
     values = await settings_service.get_all(session)
-    _notify_kavita(values, series)
+    _notify_kavita(values, series, "metadata fix")
 
 
 @router.get(

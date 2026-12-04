@@ -79,6 +79,12 @@ async def start() -> None:
         id="suwayomi_updates", max_instances=1, coalesce=True,
         next_run_time=datetime.now() + timedelta(minutes=2),
     )
+    # Fork: queued Kavita scans (kavita_sync)
+    from ..kavita_sync import process_queue as process_kavita_queue
+    scheduler.add_job(
+        process_kavita_queue, "interval", seconds=15,
+        id="kavita_scans", max_instances=1, coalesce=True,
+    )
     # Fork: System → Tasks
     from . import tracking
     from .tasks import scan_all_series, scan_all_metadata_issues

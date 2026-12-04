@@ -21,7 +21,7 @@ from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import kavita, notifications, settings_service
+from .. import kavita_sync, notifications, settings_service
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -1038,28 +1038,16 @@ async def _scan_metadata_issues(series_ids: list[int]) -> None:
                 log.warning("metadata scan failed for series %d: %s", series_id, exc)
 
 
-def _notify_kavita(values: dict[str, str], series: Series) -> None:
-    """Ask Kavita to scan the library this series' files live in.
+def _notify_kavita(values: dict[str, str], series: Series, reason: str = "import") -> None:
+    """Ask Kavita to rescan this series once the current change is saved.
 
-    Kavita names a series from the ComicInfo <Series> mangarr writes (the
-    series title), older files' provider title, or else from the folder name,
-    so only those are offered. Alternate titles are deliberately NOT
-    offered: a series Kavita has not seen yet matches nothing under its own
-    name, and an alternate such as "Berserk" (for "Berserk of Gluttony") would
-    then pick an unrelated series and scan it instead of the library that
-    holds the new folder.
-    """
-    if series.root_folder is None:
+    Fork: queued, persisted and retried by kavita_sync (Kavita review
+    KAV-01..08); it finds the series in Kavita by its folder, else by its
+    title, folder name or provider title — never by alternate titles, which
+    could match an unrelated series."""
+    if series.root_folder_id is None:
         return
-    candidates = [series.title, series.folder_name, getattr(series, "provider_title", "")]
-    titles: list[str] = []
-    seen: set[str] = set()
-    for t in candidates:
-        t = (t or "").strip()
-        if t and t not in seen:
-            seen.add(t)
-            titles.append(t)
-    kavita.notify_import(values, series.root_folder_id, series.root_folder.path, titles)
+    kavita_sync.notify(values, series.id, reason)
 
 
 async def _load_series(session: AsyncSession, series_id: int) -> Series | None:
@@ -2247,7 +2235,7 @@ async def _import_torrent(
         ))
         await session.commit()
     notifications.notify_import(values, series.id, f"{len(imported)} file(s) from torrent")
-    _notify_kavita(values, series)
+    _notify_kavita(values, series, "torrent import")
 
 
 # ------------------------------------------------------------ monitor loop
@@ -2709,7 +2697,7 @@ async def merge_complete_volumes(
             await detect_series_issues(session, series)
             await session.commit()
     if merged:
-        _notify_kavita(values, series)
+        _notify_kavita(values, series, "volume merge")
     return merged
 
 

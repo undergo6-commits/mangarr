@@ -113,6 +113,7 @@ export function SystemStatus() {
           </div>
         )}
       </section>
+      <KavitaQueue />
       <section className="settings-section">
         <h3>Disk space</h3>
         {disks.isLoading ? <Spinner /> : (
@@ -151,6 +152,73 @@ export function SystemStatus() {
         </p>
       </section>
     </Page>
+  );
+}
+
+// ---- Kavita scan queue (fork, Kavita review KR-12) --------------------------
+
+interface KavitaScan {
+  series_id: number;
+  title: string;
+  pending: boolean;
+  reason: string;
+  attempts: number;
+  due_at: string | null;
+  last_error: string;
+  last_scan_at: string | null;
+  last_scan_kind: string;
+}
+
+function KavitaQueue() {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["kavita-queue"],
+    queryFn: () => api.get<{ configured: boolean; items: KavitaScan[] }>("/system/kavita"),
+    refetchInterval: 15000,
+  });
+  const retry = useMutation({
+    mutationFn: (id: number) => api.post(`/system/kavita/${id}/retry`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["kavita-queue"] }),
+  });
+  if (!data || (!data.configured && data.items.length === 0)) return null;
+  const failed = data.items.filter((i) => i.last_error);
+  const waiting = data.items.filter((i) => i.pending && !i.last_error);
+  return (
+    <section className="settings-section">
+      <h3>Kavita scans</h3>
+      <ErrorNotice error={retry.error} />
+      {data.items.length === 0 ? (
+        <p className="health-ok"><Icon name="check" /> Kavita is up to date.</p>
+      ) : (
+        <>
+          <p className="section-hint">
+            {waiting.length} waiting · {failed.length} failing (retried automatically, at most hourly)
+          </p>
+          <table className="data-table">
+            <thead>
+              <tr><th>Series</th><th style={{ width: 160 }}>Why</th><th style={{ width: 150 }}>Next try</th><th>Last problem</th><th style={{ width: 90 }}></th></tr>
+            </thead>
+            <tbody>
+              {data.items.map((item) => (
+                <tr key={item.series_id}>
+                  <td><Link to={`/series/${item.series_id}`}>{item.title}</Link></td>
+                  <td className="health-help">{item.reason || "—"}</td>
+                  <td className="health-help">{item.pending ? when(item.due_at) : "—"}</td>
+                  <td className="health-help">
+                    {item.last_error ? `${item.last_error}${item.attempts ? ` (try ${item.attempts})` : ""}` : "—"}
+                  </td>
+                  <td>
+                    <button className="btn sm" disabled={retry.isPending} onClick={() => retry.mutate(item.series_id)}>
+                      Retry now
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </section>
   );
 }
 

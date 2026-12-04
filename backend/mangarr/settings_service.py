@@ -135,6 +135,9 @@ DEFAULTS: dict[str, str] = {
     "kavita_scan_mode": "series",
     # JSON {"<root_folder_id>": <kavita library id>}; empty = match by path
     "kavita_library_map": "",
+    # Fork: JSON {"<root_folder_id>": "<Kavita's path to that folder>"}; empty
+    # = take it from the matched Kavita library's folder
+    "kavita_path_map": "",
 }
 
 SECRET_KEYS = {
