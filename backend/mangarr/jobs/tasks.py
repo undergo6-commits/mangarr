@@ -231,6 +231,33 @@ async def _raise_if_download_removed(session: AsyncSession, download_id: int) ->
         raise DownloadCancelled(REMOVED_BY_USER)
 
 
+# Fork: the most one linked source may take to answer during a refresh. The
+# sources are asked at the same time, so one slow site (a Suwayomi source
+# waiting on Cloudflare, say) costs at most this long instead of stalling the
+# whole refresh; it is simply asked again next time. Not a cooldown.
+SOURCE_CALL_SECONDS = 90.0
+
+
+async def _bounded(name: str, call, series_title: str = "") -> tuple[str, object, Exception | None]:
+    from .. import source_health
+
+    try:
+        result = await asyncio.wait_for(call, SOURCE_CALL_SECONDS)
+    except asyncio.TimeoutError:
+        # Fork: counted, so a source that keeps doing this is pointed out
+        source_health.record(name, True, series_title)
+        return name, None, TimeoutError(
+            f"no answer within {SOURCE_CALL_SECONDS:.0f}s; skipped this time"
+        )
+    except SourceCoolingDown as exc:
+        return name, None, exc  # not asked at all
+    except Exception as exc:  # noqa: BLE001 — reported per source by the caller
+        source_health.record(name, False, series_title)  # it answered, if badly
+        return name, None, exc
+    source_health.record(name, False, series_title)
+    return name, result, None
+
+
 async def _list_chapters_cached(
     src: DirectSource, external_id: str, cache: ChapterListCache | None,
     series: Series,
@@ -478,20 +505,19 @@ async def update_chapters(
     # Fork: fetch every list first, then decide which sources may add
     # chapters (chapter_authority) before applying them
     fetched: dict[str, list[SourceChapter]] = {}
-    for src in enabled_sources:
-        link = links.get(src.name)
-        if link is None:
-            continue
-        try:
-            fetched[src.name] = await _list_chapters_cached(
-                src, link.external_id, chapter_cache, series
-            )
-        except SourceCoolingDown as exc:
-            log.debug("chapter list skipped on %s for %r: %s", src.name, series.title, exc)
-            continue
-        except Exception as exc:
-            log.warning("chapter list failed on %s for %r: %s", src.name, series.title, exc)
-            continue
+    results = await asyncio.gather(*(
+        _bounded(src.name, _list_chapters_cached(
+            src, links[src.name].external_id, chapter_cache, series,
+        ), series.title)
+        for src in enabled_sources if src.name in links
+    ))
+    for name, chapters, exc in results:
+        if exc is None:
+            fetched[name] = chapters
+        elif isinstance(exc, SourceCoolingDown):
+            log.debug("chapter list skipped on %s for %r: %s", name, series.title, exc)
+        else:
+            log.warning("chapter list failed on %s for %r: %s", name, series.title, exc)
     release_data = None
     if series.mangaupdates_id is not None:
         try:
@@ -681,6 +707,7 @@ async def collect_volume_maps(
     failed transiently instead of asking it again."""
     links = {sl.source_name: sl for sl in series.source_links}
     maps: list[tuple[str, dict[float, int]]] = []
+    asked = []
     for src in registry.enabled_direct_sources(values):
         link = links.get(src.name)
         if link is None:
@@ -689,14 +716,20 @@ async def collect_volume_maps(
             log.debug("volume map skipped on %s for %r: source cooling down",
                       src.name, series.title)
             continue
-        try:
-            volume_map = await src.get_volume_map(link.external_id)
-        except Exception as exc:
-            log.warning("volume map failed on %s for %r: %s", src.name, series.title, exc)
-            _note_source_failure(src.name, exc)
+        asked.append((src, link))
+    # Fork: asked at the same time, each with a time limit (SOURCE_CALL_SECONDS);
+    # gather keeps priority order
+    results = await asyncio.gather(*(
+        _bounded(src.name, src.get_volume_map(link.external_id), series.title) for src, link in asked
+    ))
+    for name, volume_map, exc in results:
+        if exc is not None:
+            log.warning("volume map failed on %s for %r: %s", name, series.title, exc)
+            if not isinstance(exc, TimeoutError):
+                _note_source_failure(name, exc)
             continue
         if volume_map:
-            maps.append((src.name, volume_map))
+            maps.append((name, volume_map))
     if series.mangaupdates_id is not None:
         try:
             release_data = await mangaupdates.get_release_data(series.mangaupdates_id)

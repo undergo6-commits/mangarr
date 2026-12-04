@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import asyncio
 import os
 import shutil
@@ -296,6 +298,28 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
     if stuck:
         checks.append(Check("warning", "Queue",
                             f"{stuck} download(s) have shown no progress for over 30 minutes"))
+
+    # Fork: sources that keep timing out during refreshes
+    from . import source_health
+
+    try:
+        values = await registry.apply_settings(session)
+        enabled = {src.name for src in registry.enabled_direct_sources(values)}
+        for tip in source_health.suggestions(await source_health.load(session), enabled):
+            label = registry.display_name(tip.source_name)
+            if tip.consecutive >= source_health.STREAK:
+                what = f"has not answered its last {tip.consecutive} requests in time"
+            else:
+                what = f"did not answer {tip.timeouts} of its {tip.calls} requests in time this week"
+            where = f" (most recently for {tip.last_series})" if tip.last_series else ""
+            checks.append(Check(
+                "warning", "Sources", f"{label} {what}{where}.",
+                "Refreshes skip it after 90 seconds each time. If it keeps happening, disable it "
+                "in Settings → Sources or move it below a faster source, or replace it with "
+                "another site that has the same series. Search the log for \"no answer within\".",
+            ))
+    except Exception:
+        logging.getLogger(__name__).exception("source timeout check failed")
 
     order = {"error": 0, "warning": 1, "info": 2}
     return sorted(checks, key=lambda c: order[c.level])

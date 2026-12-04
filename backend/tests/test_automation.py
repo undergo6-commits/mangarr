@@ -860,3 +860,46 @@ async def test_unmonitor_mode_unmonitors_finished_complete_series(db_session, mo
     assert series.last_monitored_at is not None
     events = (await db_session.execute(select(HistoryEvent.event))).scalars().all()
     assert events == ["unmonitored"]
+
+
+class HangingSource(ListingSource):
+    """A site that never answers (a Suwayomi source stuck on Cloudflare)."""
+
+    async def list_chapters(self, external_id):
+        import asyncio
+
+        await asyncio.sleep(30)
+        return []
+
+    async def get_volume_map(self, external_id):
+        import asyncio
+
+        await asyncio.sleep(30)
+        return {}
+
+
+async def test_one_slow_source_does_not_stall_a_refresh(db_session, monkeypatch, caplog):
+    """Fork: linked sources are asked at the same time, each with a time
+    limit; a source that doesn't answer is skipped, not put on cooldown."""
+    import time
+
+    monkeypatch.setattr(tasks, "SOURCE_CALL_SECONDS", 0.2)
+    monkeypatch.setattr(registry, "DIRECT_SOURCES", {
+        "slow": HangingSource("slow", {}),
+        "alpha": ListingSource("alpha", {1: [""], 2: [""]}),
+    })
+    series = await _series(db_session, links=["slow", "alpha"])
+    started = time.monotonic()
+    await tasks.update_chapters(db_session, series, _values("slow", "alpha"))
+    assert time.monotonic() - started < 5
+    assert sorted(c.number for c in series.chapters) == [1.0, 2.0]
+    assert "no answer within" in caplog.text
+    assert not tasks._source_cooling_down("slow")
+    from mangarr import source_health
+    assert [e.timed_out for e in source_health._pending.get("slow", [])][-1] is True
+    assert [e.timed_out for e in source_health._pending.get("alpha", [])][-1] is False
+
+    started = time.monotonic()
+    maps = await tasks.collect_volume_maps(series, _values("slow", "alpha"))
+    assert time.monotonic() - started < 5
+    assert [name for name, _ in maps] == []

@@ -419,3 +419,20 @@ class KavitaSync(Base):
     last_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # "series" or "library"
     last_scan_kind: Mapped[str] = mapped_column(String, default="")
+
+
+class SourceHealth(Base):
+    """Fork: how often each source answered a refresh in time, over a rolling
+    window, so one that keeps timing out can be pointed out (System → Status).
+    Written in batches by source_health.flush()."""
+
+    __tablename__ = "source_health"
+
+    source_name: Mapped[str] = mapped_column(String, primary_key=True)
+    window_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    timeouts: Mapped[int] = mapped_column(Integer, default=0)
+    consecutive_timeouts: Mapped[int] = mapped_column(Integer, default=0)
+    last_timeout_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_timeout_series: Mapped[str] = mapped_column(String, default="")
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
