@@ -345,3 +345,48 @@ def _group_names(chapter: dict) -> str:
 
 
 source = MangaDexSource()
+
+
+class MangaDexLoginError(Exception):
+    pass
+
+
+async def test_login(client_id: str, client_secret: str, username: str, password: str) -> str:
+    """Fork: Settings → MangaDex Account → Test. Logs in with these
+    credentials exactly as the source does and returns the account's
+    username, or raises MangaDexLoginError with a readable reason."""
+    if not all(v.strip() for v in (client_id, client_secret, username, password)):
+        raise MangaDexLoginError("Fill in all four fields: client ID, client secret, username and password")
+    async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=30, trust_env=False) as client:
+        await _api_limiter.acquire()
+        try:
+            resp = await client.post(AUTH_URL, data={
+                "grant_type": "password", "username": username, "password": password,
+                "client_id": client_id, "client_secret": client_secret,
+            })
+        except httpx.HTTPError as exc:
+            raise MangaDexLoginError(f"Could not reach MangaDex's login server ({type(exc).__name__})") from None
+        if resp.status_code != 200:
+            try:
+                detail = resp.json().get("error_description") or resp.json().get("error") or ""
+            except ValueError:
+                detail = ""
+            hint = ""
+            if "client" in detail.lower():
+                hint = " Check the client ID and secret (mangadex.org → Settings → API Clients; the client must be approved)."
+            elif "user" in detail.lower() or "password" in detail.lower():
+                hint = " Check the username and password."
+            raise MangaDexLoginError(
+                f"MangaDex refused the login (HTTP {resp.status_code}{': ' + detail if detail else ''}).{hint}"
+            )
+        try:
+            token = resp.json()["access_token"]
+        except (ValueError, KeyError):
+            raise MangaDexLoginError("MangaDex's login server sent an unexpected answer") from None
+        await _api_limiter.acquire()
+        try:
+            me = await client.get(f"{API_URL}/user/me", headers={"Authorization": f"Bearer {token}"})
+            me.raise_for_status()
+            return str(me.json()["data"]["attributes"]["username"])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return username  # logged in; the account lookup itself is not essential
