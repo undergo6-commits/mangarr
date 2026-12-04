@@ -140,3 +140,54 @@ def test_suwayomi_sources_have_readable_names():
     })
     assert registry.display_name("suwa-7") == "Flame Comics (EN) · Suwayomi"
     assert registry.display_name("asura") == "asura"
+
+
+async def test_suwayomi_errors_are_classified(monkeypatch):
+    import httpx
+
+    from mangarr.sources.suwayomi import SuwayomiServerError, SuwayomiSourceError, is_server_failure
+    from mangarr.util import is_transient_error
+
+    def respond(payload, status=200):
+        async def fake_request(client, method, url, **kwargs):
+            return httpx.Response(status, json=payload, request=httpx.Request(method, url))
+        monkeypatch.setattr(suwayomi, "rl_request", fake_request)
+
+    client = SuwayomiClient("http://suwa:4567")
+    respond({"errors": [{"message": "Exception while fetching data (/fetchChapterPages) : "
+                                    "org.h2.jdbc.JdbcSQLNonTransientConnectionException: "
+                                    "The database has been closed [90098-240]"}]})
+    with pytest.raises(SuwayomiServerError) as server:
+        await client.gql("{ x }")
+    assert is_transient_error(server.value) and is_server_failure(server.value)
+
+    respond({"errors": [{"message": "Exception while fetching data: java.net.SocketTimeoutException: timeout"}]})
+    with pytest.raises(SuwayomiSourceError) as site:
+        await client.gql("{ x }")
+    assert is_transient_error(site.value) and not is_server_failure(site.value)
+
+    respond({"errors": [{"message": "Exception while fetching data: chapter not found"}]})
+    with pytest.raises(suwayomi.SuwayomiError) as permanent:
+        await client.gql("{ x }")
+    assert not is_transient_error(permanent.value)
+
+    respond({}, status=503)
+    with pytest.raises(SuwayomiServerError):
+        await client.gql("{ x }")
+
+
+def test_a_burst_of_suwayomi_server_failures_pauses_every_suwayomi_source():
+    from mangarr.jobs import tasks
+    from mangarr.sources.suwayomi import SuwayomiServerError
+
+    suwayomi.sync(registry.DIRECT_SOURCES, {
+        "suwayomi_enabled": "true", "suwayomi_url": "http://suwa:4567",
+        "suwayomi_sources": json.dumps([{"id": "1", "name": "A"}, {"id": "2", "name": "B"}]),
+    })
+    error = SuwayomiServerError("database has been closed")
+    tasks._note_download_failure("suwa-1", error)
+    tasks._note_download_failure("suwa-2", error)
+    assert not tasks._source_cooling_down("suwa-1")      # two failures: not yet
+    tasks._note_download_failure("suwa-1", error)
+    assert tasks._source_cooling_down("suwa-1") and tasks._source_cooling_down("suwa-2")
+    assert not tasks._source_cooling_down("mangadex")

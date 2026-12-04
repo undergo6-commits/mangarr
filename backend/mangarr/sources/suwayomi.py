@@ -38,6 +38,39 @@ class SuwayomiError(RuntimeError):
     pass
 
 
+class SuwayomiServerError(ConnectionError):
+    """Suwayomi itself is failing (HTTP 5xx, its database closed, refused
+    connection): transient, and it affects every Suwayomi source at once.
+    ConnectionError makes util.is_transient_error treat it as temporary."""
+
+
+class SuwayomiSourceError(ConnectionError):
+    """One site failed temporarily through Suwayomi (its page returned 5xx,
+    a timeout, Cloudflare): transient for that source only."""
+
+
+SITE_TRANSIENT_MARKERS = (
+    "timeout", "timed out", "429", "too many requests", "cloudflare",
+    "connection reset", "connect", "http error 5", "502", "503", "504",
+)
+
+# GraphQL errors that mean the server is broken, not that one site failed
+SERVER_FAILURE_MARKERS = (
+    "database has been closed", "jdbcsql", "outofmemory", "connection pool",
+    "h2.", "exposedsqlexception",
+)
+
+
+def is_server_failure(exc: BaseException | None) -> bool:
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, SuwayomiServerError):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 def gql_str(value: str) -> str:
     """A GraphQL string literal (JSON string syntax is valid GraphQL)."""
     return json.dumps(value)
@@ -60,16 +93,26 @@ class SuwayomiClient:
             raise SuwayomiError("Suwayomi URL is not set")
 
         async def send(c: httpx.AsyncClient) -> dict:
-            resp = await rl_request(
-                c, "POST", f"{self.base_url}/api/graphql",
-                limiter=_api_limiter, json={"query": query},
-            )
+            try:
+                resp = await rl_request(
+                    c, "POST", f"{self.base_url}/api/graphql",
+                    limiter=_api_limiter, json={"query": query},
+                )
+            except httpx.TransportError as exc:
+                raise SuwayomiServerError(f"Suwayomi is unreachable: {exc}") from exc
+            if resp.status_code >= 500:
+                raise SuwayomiServerError(f"Suwayomi returned HTTP {resp.status_code}")
             if resp.status_code >= 400:
                 raise SuwayomiError(f"Suwayomi returned HTTP {resp.status_code}")
             body = resp.json()
             if body.get("errors"):
                 message = "; ".join(str(e.get("message", e)) for e in body["errors"])
-                raise SuwayomiError(f"Suwayomi: {message}")
+                lowered = message.lower()
+                if any(marker in lowered for marker in SERVER_FAILURE_MARKERS):
+                    raise SuwayomiServerError(f"Suwayomi: {message[:300]}")
+                if any(marker in lowered for marker in SITE_TRANSIENT_MARKERS):
+                    raise SuwayomiSourceError(f"Suwayomi: {message[:300]}")
+                raise SuwayomiError(f"Suwayomi: {message[:500]}")
             return body.get("data") or {}
 
         if client is not None:
@@ -134,7 +177,7 @@ class SuwayomiSource(DirectSource):
     # each page request makes Suwayomi fetch the image from the site (about
     # a second each), and the extension applies the site's own rate limit,
     # so more pages in flight is what makes these chapters fast
-    page_concurrency = 8
+    page_concurrency = 6
 
     def __init__(self, info: SourceInfo, client: SuwayomiClient) -> None:
         self.info = info
@@ -178,7 +221,14 @@ class SuwayomiSource(DirectSource):
         return [self.client.absolute(p) for p in pages]
 
     async def download_page(self, client: httpx.AsyncClient, url: str) -> bytes:
-        resp = await rl_request(client, "GET", url, limiter=self.image_limiter)
+        try:
+            resp = await rl_request(client, "GET", url, limiter=self.image_limiter)
+        except httpx.TransportError as exc:
+            raise SuwayomiServerError(f"Suwayomi is unreachable: {exc}") from exc
+        if resp.status_code >= 500:
+            # Suwayomi answers 500 when the site fails behind it: that source
+            # is having trouble, not necessarily Suwayomi itself
+            raise SuwayomiSourceError(f"Suwayomi page request returned HTTP {resp.status_code}")
         if resp.status_code >= 400:
             raise SuwayomiError(f"Suwayomi page request returned HTTP {resp.status_code}")
         return resp.content

@@ -166,6 +166,39 @@ def _source_cooling_down(name: str) -> bool:
     return time.monotonic() < _source_retry_at.get(name, 0.0)
 
 
+# Fork: recent transient download failures per source (monotonic times)
+_download_failures: dict[str, list[float]] = {}
+DOWNLOAD_FAILURE_BURST = 3
+DOWNLOAD_FAILURE_WINDOW = 120.0
+
+
+def _note_download_failure(name: str, exc: BaseException) -> None:
+    """Fork: cool a source down after a burst of transient download failures
+    (DOWNLOAD_FAILURE_BURST within DOWNLOAD_FAILURE_WINDOW seconds; upstream
+    only cooled sources down for chapter-list and search failures), so a
+    broken source stops the queue instead of failing item after item."""
+    from ..sources.suwayomi import PREFIX as SUWA_PREFIX, is_server_failure
+
+    now = time.monotonic()
+    key = "suwayomi-server" if name.startswith(SUWA_PREFIX) and is_server_failure(exc) else name
+    recent = [t for t in _download_failures.get(key, []) if now - t < DOWNLOAD_FAILURE_WINDOW]
+    recent.append(now)
+    _download_failures[key] = recent
+    if len(recent) < DOWNLOAD_FAILURE_BURST:
+        return
+    _download_failures[key] = []
+    if key == "suwayomi-server":
+        names = [n for n in registry.DIRECT_SOURCES if n.startswith(SUWA_PREFIX)]
+        if not any(_source_cooling_down(n) for n in names):
+            log.warning("Suwayomi is failing (%s); pausing all Suwayomi sources for %d min",
+                        exc, SOURCE_COOLDOWN_SECONDS // 60)
+        until = time.monotonic() + SOURCE_COOLDOWN_SECONDS
+        for n in names:
+            _source_retry_at[n] = until
+        return
+    _note_source_failure(name, exc)
+
+
 def _note_source_failure(name: str, exc: BaseException) -> None:
     if is_transient_error(exc):
         if not _source_cooling_down(name):
@@ -1283,6 +1316,9 @@ async def auto_grab_best_torrent(
 # total. source name -> the task downloading from it.
 ACTIVE_DIRECT: dict[str, asyncio.Task] = {}
 MAX_PARALLEL_DIRECT = 10
+# Suwayomi sources all go through one Suwayomi server; more chapters at once
+# than this overloaded it (its database closed under the load)
+SUWAYOMI_PARALLEL = 2
 
 
 async def queue_paused(session: AsyncSession) -> bool:
@@ -1321,6 +1357,8 @@ async def process_direct_queue() -> None:
                     log.error("direct download worker for %s crashed", name,
                               exc_info=task.exception())
         busy = set(ACTIVE_DIRECT)
+        # sources sitting out after transient failures start nothing new
+        skip = busy | {name for name in list(_source_retry_at) if _source_cooling_down(name)}
         async with session_scope() as session:
             paused = await queue_paused(session)
             limit = await _direct_parallel_limit(session)
@@ -1333,8 +1371,11 @@ async def process_direct_queue() -> None:
                     .order_by(Download.id)
                     .limit(1)
                 )
-                if busy:
-                    query = query.where(Download.source_name.not_in(busy))
+                if skip:
+                    query = query.where(Download.source_name.not_in(skip))
+                # every Suwayomi source is the same server: cap them together
+                if sum(1 for name in busy if name.startswith("suwa-")) >= SUWAYOMI_PARALLEL:
+                    query = query.where(Download.source_name.not_like("suwa-%"))
                 dl = (await session.execute(query)).first()
         if dl is not None:
             download_id, source_name = dl
@@ -1638,6 +1679,11 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         if dl is None:
             return
         transient = is_transient_error(exc)
+        if transient and not unavailable:
+            # Fork: a source failing right now sits out SOURCE_COOLDOWN_SECONDS
+            # so the queue stops failing item after item against it; when
+            # Suwayomi itself is broken every Suwayomi source sits out.
+            _note_download_failure(source_name, exc)
         if transient:
             # the TRANSIENT_GRAB_ATTEMPTS-th such failure of this chapter on
             # this source within FAILED_GRAB_RETRY_AFTER gets the long block

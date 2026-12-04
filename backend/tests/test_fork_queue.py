@@ -99,3 +99,36 @@ async def test_pause_state_is_not_a_settings_page_key(maker):
         values = await settings_service.get_all(session)
         assert "queue_paused" not in values
         assert await tasks.queue_paused(session)
+
+
+async def test_cooling_sources_and_suwayomi_cap_are_respected(maker, monkeypatch):
+    await _queue(maker, ["a", "suwa-1", "suwa-2", "suwa-3", "b"], parallel="5")
+    tasks._source_retry_at["b"] = __import__("time").monotonic() + 600  # b is sitting out
+    log, running, peak = [], [], [0]
+    seen_suwa = []
+    runner = _fake_runner(log, running, peak, delay=0.05)
+
+    async def tracked(session, dl):
+        seen_suwa.append(sum(1 for n in running if n.startswith("suwa-")))
+        await runner(session, dl)
+
+    monkeypatch.setattr(tasks, "_run_direct_download", tracked)
+    await tasks.process_direct_queue()
+    assert sorted(log) == ["a", "suwa-1", "suwa-2", "suwa-3"]   # b skipped while cooling
+    assert max(seen_suwa) < tasks.SUWAYOMI_PARALLEL
+
+
+async def test_queue_summary_and_remove_matching(maker):
+    await _queue(maker, ["a", "a", "b"])
+    async with maker() as session:
+        rows = (await session.scalars(select(Download))).all()
+        rows[0].status = DownloadStatus.FAILED
+        rows[0].error = "boom"
+        await session.commit()
+        summary = await queue_api.queue_summary(session)
+        assert (summary.total, summary.queued, summary.failed) == (3, 2, 1)
+        assert summary.by_source["a"] == {"queued": 1, "downloading": 0, "failed": 1}
+        removed = await queue_api.remove_matching(queue_api.RemoveMatchingIn(status="queued", source_name="a"), session)
+        assert removed.removed == 1
+        listed = await queue_api.get_queue(session, limit=10, series_id=None)
+        assert [item.source_name for item in listed] == ["b", "a"]   # queued first, then failures
