@@ -62,9 +62,15 @@ review the code and keep backups before relying on it.
 **Issues**
 - **Bulk ignore / restore** of metadata warnings with checkboxes and shift-click.
 - **Apply recommended fixes** to many issues at once (one archive write per
-  chapter, one re-check per series), and much faster single fixes: ComicInfo
-  reads are cached until a file changes instead of reopening every archive in
-  the series twice per fix.
+  chapter, one re-check per series).
+- **Fixes no longer hang on large libraries.** Before trusting an archive,
+  Mangarr checks whether another chapter points at the same file. It used to
+  look up every chapter file in the whole library to do that, three times per
+  fix; on a network share with tens of thousands of chapters that took many
+  minutes. It now checks only files that can be shared with that series (same
+  name, same folder, symlink target), and ComicInfo reads are cached until a
+  file changes. The same faster check is used before a download replaces an
+  existing file.
 
 **Sources: Suwayomi bridge**
 - Connect a headless [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server)
@@ -75,6 +81,9 @@ review the code and keep backups before relying on it.
 - **Settings → Suwayomi**: connection test, install / update / uninstall
   extensions, and pick which Suwayomi sources Mangarr uses.
 - A banner on every page when **extension updates** are available, with **Update all**.
+- Suwayomi sources are shown **by name** ("Flame Comics (EN) · Suwayomi") in
+  search, series source links, Activity, Blocklist, Statistics and log lines,
+  not as `suwa-<id>`.
 
 **Chapter numbering across sources**
 - **"New chapters come from"** (Settings → Media Management, per-series
@@ -104,6 +113,14 @@ this fork and switch back to the original image later.
   fetching pages, waiting for the library lock and installing (System → Logs).
 - Suwayomi sources fetch 8 pages of a chapter at once (each page is fetched
   live from the site by Suwayomi, which applies the site's own rate limit).
+- **Separate worker pools**: library file work (archive reads/writes, scans)
+  gets a larger pool of its own, health and disk-space checks their own, and
+  long optional jobs (folder-size measuring) another, so a stalled network
+  mount can't hold up fixes, scans or downloads. Health results are shared
+  for 30 seconds across browser tabs.
+- Quieter logs: the scheduler's "running job / executed successfully" lines
+  every few seconds are hidden; each metadata fix logs how long it waited and
+  took.
 
 ### Running the fork
 
