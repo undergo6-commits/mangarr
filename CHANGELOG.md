@@ -1,0 +1,69 @@
+# Changelog
+
+Changes in this fork, newest first. Pull request numbers refer to this
+repository.
+
+## December 2026
+
+### Kavita
+- Scan requests are stored in the database and retried with growing waits,
+  so they survive restarts and Kavita outages (#3).
+- Series scans find the series by its folder, remember Kavita's id and fall
+  back to one library scan (at most every 10 minutes per library) for series
+  Kavita hasn't seen yet (#3).
+- Root folders map to Kavita libraries by folder name; ties are not guessed.
+  Optional **Kavita's path** per mapping (#3).
+- **System → Status** lists waiting and failing scans with **Retry now**; each
+  series has **Rescan in Kavita** (#3).
+- Renames, Chapter Cleanup and series **Clean up** request scans; pending scans
+  requested just before shutdown are saved (#3, #11).
+
+### Volumes
+- Wikipedia: confirmed numbering of plain chapter lists (#2).
+- Issues offers to add a missing `ComicInfo.xml` Volume when the volume comes
+  from VIZ, Wikipedia or a manual confirmation (#4).
+- **These volumes are correct** marks a checked volume mapping as verified and
+  locks it, with a two-click confirm (#5, #9).
+
+### Sources
+- Refresh asks linked sources at the same time, each with a 90-second limit
+  (#7).
+- **System → Status** warns about a source that keeps timing out and suggests
+  what to do (#7, #11).
+- **Test login** for the MangaDex account (#8).
+
+### Settings
+- qBittorrent sync pauses when qBittorrent is off; torrent sources and proxy
+  options stay hidden until they are set up (#6).
+
+### Reliability (code review V1.0 and follow-ups)
+- Database restore is atomic and restarts with the queue paused (#1, #11).
+- Chapter Cleanup skips an archive that another chapter still uses, and
+  rechecks each series right before deleting (#1, #11).
+- Bulk metadata fixes save per chapter; health checks don't pile up on a hung
+  mount; backups and compacting can't overlap; the queue list is size-limited
+  (#1).
+- CI tests against the versions the Docker image pins (#2).
+
+### Documentation
+- README shortened; details moved to `docs/`. Bug report form added.
+
+## Earlier fork changes
+
+- **Queue**: shift-click range selection, click-anywhere row selection,
+  **Pause / Resume**, parallel downloads across sources, **Try another source**
+  (manual or automatic), superseded failures hidden.
+- **Database**: "database is locked" fixes for network shares; **System →
+  Database** with backups, restore, compact, integrity check and cleanup.
+- **System pages**: Status (health and disk space), Tasks, Logs, Blocklist,
+  Statistics.
+- **Issues**: bulk ignore and restore, **Apply recommended fixes**, much faster
+  fixes on large libraries.
+- **Suwayomi bridge**: use Tachiyomi/Mihon extensions as Mangarr sources,
+  manage extensions from Mangarr, update banner.
+- **Chapter numbering**: **New chapters come from** (per series), and **System →
+  Cleanup** for chapters added by a site's own numbering.
+- **Naming**: per-root-folder naming templates, including volumes.
+
+For the original project's history, see
+[Upstream project](README.md#upstream-project).

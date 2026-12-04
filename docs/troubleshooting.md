@@ -1,0 +1,68 @@
+# Troubleshooting
+
+Start with **System → Status** (health checks, disk space, Kavita scans) and
+**System → Logs**. Most problems below show up there first.
+
+## A refresh or search takes a long time
+
+Each source call is limited to about 90 seconds, and sources are asked in
+parallel, so one slow source no longer holds up the others. A source that keeps
+timing out is listed as a warning under **System → Status** with a suggestion
+to lower it or turn it off. See
+[Sources](sources.md#timeouts-and-slow-sources).
+
+## Downloads fail
+
+- Check **Activity** for the error. Failed items have a **Try another
+  source** button.
+- HTTP 403 often comes from the site's own policy or Cloudflare. FlareSolverr
+  (through Suwayomi) or a proxy can help with some sites but not all. See
+  [Advanced](advanced.md#source-proxies).
+- See [Sources](sources.md#when-a-download-fails).
+
+## Files are owned by the wrong user or can't be written
+
+Set `PUID`, `PGID` and `UMASK` to match the owner of your library folders. See
+[Installation](installation.md#running-as-a-non-root-user-puid--pgid--umask).
+
+## New chapters don't appear in Kavita
+
+- Check the **Kavita scans** list under **System → Status** for waiting or
+  failing scans, and use **Retry now**.
+- A series Kavita has never seen waits for a library scan, which is sent at
+  most once every 10 minutes per library.
+- Check the **Library mapping** rows under **Settings → Connect — Kavita**. If
+  Mangarr can't find the series by folder, fill in **Kavita's path**.
+- Use **Rescan in Kavita** on the series page.
+
+See [Integrations](integrations.md#kavita).
+
+## Kavita doesn't show volumes
+
+Kavita needs a volume in the filename or in `ComicInfo.xml`. Use a naming
+template with `{volume}` and **Rename**, or write missing volume tags from
+**Issues**. See [Library Management](library-management.md#volumes).
+
+## MangaDex login fails
+
+Use **Test login** under the MangaDex settings. It shows MangaDex's reason for
+refusing the login and, where it can tell, whether to check the client ID and
+secret (the API client must be approved) or the username and password. See
+[Sources](sources.md#mangadex-account).
+
+## "database is locked" or a slow database
+
+Library scans don't hold SQLite's write lock while they read the disk. If the
+database has grown large, use the tools under
+[Library Management](library-management.md#database). Back up before you
+restore or compact.
+
+## Can't log in after an update
+
+See [Configuration](configuration.md#browser-access-and-upgrading).
+
+## Reporting a bug
+
+If none of the above helps, [open a bug report](https://github.com/undergo6-commits/mangarr/issues/new?template=bug_report.yml). Include the Mangarr version (shown at the bottom of the sidebar), what
+happened, the steps that led to it and the relevant lines from
+**System → Logs**. Remove API keys, passwords and personal paths first.
