@@ -1,0 +1,141 @@
+# Library management
+
+## Using an existing library
+
+Mangarr can sit on top of a library you already have and adopt it in place —
+it won't re-download what's on disk.
+
+1. **Mount your library** into the mangarr container and add it as a root
+   folder. In `docker-compose.yml`, add a volume (e.g.
+   `- /mnt/nas/manga:/library`), then Settings → Root Folders → add `/library`.
+2. **Import the folders**: Add New → **Library import** lists every folder in
+   the root that no series uses yet, matches each to a MangaUpdates entry by
+   name, and adds the ones you confirm in one go (each keeps its folder). You
+   can also add series one at a time: on add (and on every refresh) mangarr
+   finds the matching folder in the root. Either way it scans the folder and
+   marks chapters/volumes you already have as owned, so the Wanted list shows
+   only what's genuinely missing.
+3. **Per-series tools** (on the series page):
+   - **Scan Disk** — re-scan the folder and adopt any new files.
+   - **Files** — see everything found, with unmatched files you can map to a
+     chapter by hand.
+   - **Rename** — preview and apply mangarr's naming convention
+     (see [File naming](#file-naming)). Renaming **preserves the original
+     format** (a `.cbr` stays `.cbr`), never overwrites an existing file, and
+     never deletes anything.
+   - **Change folder** — browse the filesystem to point a series at its folder,
+     including a subfolder for collections (e.g. `Attack On Titan/Attack On
+     Titan`).
+
+Matching is filename-based and handles the usual variety: `Series - Ch. 12.cbz`,
+`Series ch. 12`, `Volume 03.cbr`, `Series v03 (2019).cbz`, whole-volume archives
+(which mark every chapter in that volume), and folders of loose images.
+Library Import and Scan Disk also recognize existing PDFs. Use chapter or
+volume names such as `Series - Ch. 12.pdf`, `Series Ch. 12-15.pdf`, or
+`Series Vol. 03.pdf`. Mangarr keeps the original PDFs in place and marks
+matched chapters as owned. Use **Files** to map any unmatched PDFs by hand.
+
+## Root folders
+
+Add root folders under **Settings → Root Folders**. Each root folder can:
+
+- be marked as the default for **manga**, **manhwa** and/or **manhua**. Add Series
+  then preselects the matching folder from the series' MangaUpdates/AniList
+  type, which keeps, for example, black-and-white manga and color manhwa in
+  separate folders;
+- have its own **naming templates** (blank fields use the global templates).
+
+**System → Status** shows the disk space of each root folder and warns when a
+root folder or network share is unavailable.
+
+## File naming
+
+Naming templates are set under **Settings → Media Management** and can be
+overridden per root folder. There are two templates:
+
+- **Chapter naming (with volume)**: used when the chapter has a known volume.
+- **Chapter naming (no volume)**: used otherwise.
+
+Both default to chapter-only names, `{series} - Ch. {chapter:04.1f}`, with
+the volume stored in each file's `ComicInfo.xml`. To put the volume in the
+filename as well, set *Chapter naming (with volume)* to:
+
+```text
+{series} - Vol. {volume:02d} Ch. {chapter:04.1f}
+```
+
+and use **Rename** on each series. Things to know:
+
+- The template uses whatever volume each chapter currently has, whichever source
+  supplied it, so check the series' volume mapping first (see [Volumes](#volumes)).
+- New downloads follow the template too.
+- In an ongoing series, the newest chapters often have no volume yet and keep
+  the chapter-only name, so one folder can contain both styles. Some readers
+  group such folders less cleanly; renaming completed series avoids this.
+
+Renaming keeps each file's format (a `.cbr` stays `.cbr`), refuses to
+overwrite existing files and doesn't delete anything. Kavita is asked to rescan
+the series afterwards.
+
+## Volumes
+
+After **Refresh** on a series page, a **Volume mappings** dialog shows the
+chapter-to-volume mapping each linked source offers, side by side with the
+chapter-by-chapter changes:
+
+- **Recommended merge** combines sources by strength (VIZ, then Wikipedia, then
+  others; see [Sources](sources.md#volume-data-viz-and-wikipedia)) and may fill
+  gaps from weaker sources or from volume archives on disk.
+- Picking a single source (for example **VIZ** or **Wikipedia**) applies only
+  that source's mapping; chapters it doesn't place stay unassigned.
+- **These volumes are correct** (shown when the displayed mapping matches the
+  current assignments) marks every assigned chapter as your own verified volume,
+  as if you had edited each one by hand. Use it after checking a mapping against
+  the printed volumes, for series no official source covers. It asks for a
+  second click to confirm.
+
+Volumes marked with **These volumes are correct** are locked against later refreshes. When you edit a single chapter, you choose whether to lock its volume.
+
+## Issues
+
+**Issues** lists metadata problems in your archives, such as a `ComicInfo.xml`
+chapter number, series name, page count or volume that disagrees with Mangarr.
+Each issue has a recommended fix. You can ignore or restore issues, and apply
+recommended fixes to many at once (one archive write per chapter, one re-check
+per series).
+
+When a chapter's volume comes from VIZ, Wikipedia or your own assignment and its
+file has no Volume tag, Issues offers **ComicInfo has no volume**, with the fix
+of writing it. Volumes from other sources are not offered.
+
+Large bulk fixes take time on a network share; filtering Issues to one series
+at a time keeps each batch short.
+
+## Chapter cleanup
+
+**System → Cleanup** finds chapters that a source's own numbering added (for
+example split parts), based on the *New chapters come from* setting (see
+[Sources](sources.md#which-sources-may-add-chapters)).
+
+- Chapters without files can be removed in bulk.
+- For chapters with files, **Delete files** works per series. Just before
+  deleting, Mangarr judges the series again; a file is deleted only when every
+  chapter that uses it is part of the deletion, so shared volume archives are
+  kept. Items that were kept or failed stay listed with the reason.
+
+The series page's **Clean up** finds duplicate or orphaned files for that
+series and deletes the ones you select.
+
+## Database
+
+**System → Database** offers:
+
+- scheduled and on-demand **backups** (download, upload and delete);
+- **restore**: the backup is checked and unpacked next to the current database
+  first; if that fails, the current database is kept. A copy of the current
+  database is saved before it is replaced, and Mangarr restarts with the queue
+  paused so you can review before downloads resume. Restore waits up to two
+  minutes for running downloads and does nothing if they don't finish;
+- **compact** (VACUUM), **integrity check**, and **cleanup** of old history.
+  With history retention on (at least 30 days), cleanup also removes old
+  finished, failed and user-removed downloads.

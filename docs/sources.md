@@ -1,0 +1,154 @@
+# Sources
+
+Mangarr links each series to every enabled source that has it, then asks
+sources in the priority order set under **Settings → Sources** (use the arrows
+to move a source up or down). A series can override that order, or block sources, under its
+**Automation** button.
+
+A series usually has several linked download sources, so a chapter missing from
+one site can come from the next, plus VIZ and/or Wikipedia for volume data.
+Linked sources are listed (and can be fixed) under **Edit sources** on the
+series page.
+
+## Native sources
+
+- **MangaPlus** (Shueisha, official) — the true same-day source for Shonen
+  Jump titles (One Piece, Kagurabachi, Dandadan, Jujutsu Kaisen…). Only the
+  first and latest few chapters of each title are free, which is exactly the
+  new-chapter use case. **Off by default**: the API bans datacenter IPs, so
+  it only works from a residential IP (e.g. a home server). Enable it in
+  Settings once you've confirmed it reaches the API from your host.
+- **WEBTOON** (official) — English WEBTOON Originals. Only episodes that
+  are currently free are listed (coin-locked Daily Pass / Fast Pass
+  episodes are skipped), so it's most useful for ongoing series.
+- **TCB Scans** (scraper) — fastest scanlations of the big Jump titles,
+  usually within hours. Small catalog of major series only.
+- **MangaDex** (API) — huge, well-tagged archive; supplies volume data. Works
+  anonymously but limits guests to 10 chapters/day — add a free account +
+  personal API client in Settings for normal use.
+- **MangaFire** (API) — broad English archive and an additional direct source
+  for decimal-numbered bonus and special chapters.
+- **FanFox** (scraper, opt-in) — public mobile reader, including numbered extras.
+  Mangarr checks the public reader and its first image before offering a release.
+- **WeebCentral** (scraper) — broad catalog, no account needed.
+- **Atsumaru** (API) — broad archive of manga, manhwa, and manhua. Where
+  several groups translated a chapter, the best-rated one is used. Recent
+  uploads are AVIF images, which Kavita and Komga read natively.
+- **Asura Scans** (API) — Korean/Chinese webtoons and manhwa (not Japanese
+  manga). Skips locked early-access (premium) chapters automatically.
+- **Toonily** (scraper, opt-in) — English manhwa, including mature content.
+  Enable it in Settings → Sources. Title searches include up to three pages.
+  Mangarr checks the public reader and its first image before offering a
+  release. Explicit chapter numbers (including decimals) are preserved when
+  they identify one release. Separate side-story numbering and episodes that
+  share a chapter number need distinct identities and are omitted. Image
+  requests support the per-source content proxy and preserve the reader
+  Referer. JPEG URLs explicitly request the CDN's JPEG variant. Returned
+  bytes are preserved without recompression.
+  WebP responses are still packaged as WebP even at a `.jpg` URL.
+
+## Suwayomi
+
+Connect a headless [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server)
+(see [Installation](installation.md#suwayomi-and-flaresolverr)) to use
+Tachiyomi/Mihon extensions as Mangarr sources.
+
+- **Settings → Suwayomi**: test the connection, install, update or uninstall
+  extensions, and choose which Suwayomi sources Mangarr uses.
+- Each selected Suwayomi source joins the normal priority list. Mangarr
+  searches, lists chapters and downloads pages through Suwayomi (including its
+  FlareSolverr support) and builds the CBZ files itself, fetching up to 8 pages
+  of a chapter at a time.
+- When extension updates are available, a banner offers **Update all**.
+  Extensions are not updated automatically.
+- Suwayomi sources are shown by name, for example "Flame Comics (EN) ·
+  Suwayomi", throughout the app.
+
+Avoid enabling the same site twice (for example FanFox natively and MangaFox
+through Suwayomi): it would be counted as two sources.
+
+## MangaDex account
+
+MangaDex works anonymously but limits guests to 10 chapters a day. Create a
+free account at mangadex.org and a personal API client (*Settings → API
+Clients* there), then enter the client ID, client secret, username and password
+under **Settings → MangaDex Account**.
+
+**Test login** signs in with the values as typed (saved secrets are used for
+masked fields) and shows the account name, or says whether MangaDex rejected the
+API client or the username and password. If a login fails during normal use,
+Mangarr continues anonymously and tries again after 15 minutes.
+
+## Volume data: VIZ and Wikipedia
+
+VIZ and Wikipedia never download chapters; they supply chapter-to-volume
+mappings (and Wikipedia chapter titles).
+
+- **VIZ** covers series with chapter pages on viz.com (Shonen Jump and VIZ
+  Manga).
+- **Wikipedia** reads "List of … chapters" pages. Wikipedia often lists Japanese
+  volumes before their English release. A volume written as a plain numbered
+  list (without chapter numbers) is used only when the neighbouring volumes'
+  chapter numbers confirm its count; otherwise those chapters stay unassigned.
+
+When several sources supply volume numbers, the stronger source wins:
+VIZ, then Wikipedia, then MangaPlus, then other sources (MangaDex, …), with
+MangaUpdates last. Normal refreshes fill in missing volumes; changing existing
+assignments goes through the volume preview you confirm. See
+[Library Management](library-management.md#volumes).
+
+## Which sources may add chapters
+
+Different sites often number the same release differently (split parts such as
+154.1/154.2, episode numbering). **Settings → Media Management → New chapters
+come from** (also per series) decides which sources may create new chapter
+entries. With *MangaUpdates + each series' top source*, only MangaUpdates and
+the series' numbering source (the linked source with the most whole chapters)
+add chapters; other sources supply chapters that are already listed.
+
+**System → Cleanup** finds chapters created earlier by inconsistent numbering;
+see [Library Management](library-management.md#chapter-cleanup).
+
+## Timeouts and slow sources
+
+During a refresh, all of a series' linked sources are asked at the same time,
+and each has 90 seconds to answer. A source that doesn't answer in time is
+skipped for that refresh (logged as "no answer within 90s") and asked again
+next time; it is not put on a cooldown.
+
+Mangarr keeps a 7-day count of how often each source answers in time. If an
+enabled source timed out in at least 80% of 5 or more requests, or in 5
+requests in a row within the past week, **System → Status** names it and the
+last series it stalled on, and suggests disabling it, moving it lower or
+replacing it with another site that has the same series.
+
+Sources that fail with errors (rather than timing out) sit out for a short
+cooldown; **System → Blocklist** lists them and the chapters blocked on a source
+after failed downloads, with **Unblock** and retry options.
+
+## When a download fails
+
+A failed chapter can be re-queued from the next linked source that has it, per
+item or for every selected failure in **Activity**, or automatically (**Settings
+→ Media Management → When a source fails a chapter**). Once a newer download of
+the same chapter exists or the chapter is imported, the old failure is hidden
+from the queue but still keeps the monitor away from that source for that
+chapter.
+
+## How grabbing works
+
+1. When you add a series, mangarr links it to each enabled source by title
+   (including MangaUpdates associated titles). Links are per-source, so a
+   site changing its layout normally affects only that source.
+2. The monitor job (default: every 60 minutes) diffs source chapter lists against
+   the library. New monitored, missing chapters are grabbed from the highest
+   priority source that has them (`Settings → Sources → priority`).
+3. Direct grabs download pages with per-source rate limits and pack them into
+   a CBZ. Add-time torrent searches inspect the small `.torrent` metadata
+   first and rank releases by exact file coverage, special-chapter coverage,
+   seeders, and size. The selected release goes to qBittorrent under the
+   `mangarr` category and is imported when complete.
+
+Please be a good citizen: respect source access controls, don't lower the rate
+limits, and use a MangaDex account so their team can see the traffic is
+legitimate.
