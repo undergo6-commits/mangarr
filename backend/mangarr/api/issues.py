@@ -133,7 +133,7 @@ async def _notify_reader(session: AsyncSession, series: Series) -> None:
     from ..jobs.tasks import _notify_kavita
 
     values = await settings_service.get_all(session)
-    _notify_kavita(values, series)
+    _notify_kavita(values, series, "metadata fix")
 
 
 @router.get(
@@ -404,6 +404,11 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
                     continue
                 for issue, _ in pairs:
                     await session.delete(issue)
+                # Review M-03: save now. Left pending, these deletes would be
+                # flushed by the next chapter's first query and hold SQLite's
+                # write lock while that chapter's archive is read and written
+                # over the network share.
+                await session.commit()
                 applied += len(pairs)
                 touched = True
             await session.commit()

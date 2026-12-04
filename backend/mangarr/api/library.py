@@ -4,6 +4,7 @@ file listing with manual mapping, and a filesystem folder browser."""
 import asyncio
 from pathlib import Path
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -229,6 +230,10 @@ async def rename_apply(
         if await relocate_archive_issues(session, series_id, renamed):
             await detect_series_issues(session, series)
         await session.commit()
+    if renamed:
+        # Fork (KR-11): Kavita sees renamed files only after a rescan
+        from .. import kavita_sync
+        kavita_sync.notify(await settings_service.get_all(session), series_id, "renamed")
     return [
         RenameOutcomeOut(
             current_name=o.item.current_name, new_name=o.item.new_name,
@@ -332,6 +337,10 @@ async def cleanup_apply(
         )
         await _reconcile_issues(session, series)
         await session.commit()
+        if result.deleted:
+            # Fork (review KAV-R05): Kavita drops deleted files only on a rescan
+            from .. import kavita_sync
+            kavita_sync.notify(await settings_service.get_all(session), series_id, "cleanup")
         return CleanupResultOut(
             deleted=result.deleted, repointed=result.repointed,
             skipped=result.skipped, freed_bytes=result.freed_bytes,
@@ -867,6 +876,42 @@ async def resync_volumes(
             has_data=True, assigned=assigned, changed=changed,
             repointed=repointed, cleared=cleared,
         )
+    finally:
+        lock.release()
+
+
+class VolumeConfirmOut(BaseModel):
+    confirmed: int
+
+
+@router.post("/series/{series_id}/volumes/confirm", response_model=VolumeConfirmOut)
+async def confirm_volumes(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Fork (roadmap V-06): the user has checked this series' current volume
+    assignments against the printed volumes. Mark every assigned chapter as
+    their own (manual, locked) — exactly what editing each chapter by hand
+    does — so the volumes count as verified and Issues offers to write them
+    into the archives. Unassigned chapters are left alone."""
+    from ..jobs.tasks import acquire_series_lock
+
+    lock = await acquire_series_lock(series_id)
+    try:
+        series = await _load(session, series_id)
+        confirmed = 0
+        for ch in _active_chapters(series):
+            if ch.volume is None:
+                continue
+            if ch.volume_source != "manual" or not ch.volume_locked:
+                ch.volume_source = "manual"
+                ch.volume_locked = True
+                confirmed += 1
+        # save first: issue detection reads every archive over the share and
+        # must not hold the write lock meanwhile (review M-03)
+        await session.commit()
+        if confirmed:
+            async with manual_archive_lock:
+                await detect_series_issues(session, series)
+                await session.commit()
+        return VolumeConfirmOut(confirmed=confirmed)
     finally:
         lock.release()
 

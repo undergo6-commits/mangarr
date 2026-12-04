@@ -52,7 +52,8 @@ async def test_number_repair_preserves_rounded_filename_fallback(repair_db):
     chapter.number = 370.371
     old_path.unlink()
     path = old_path.with_name("Tracked Ch. 370.4.cbz")
-    archive(path, "<ComicInfo><Number>370.37</Number></ComicInfo>")
+    # Volume tag present so only the Number repair is pending
+    archive(path, "<ComicInfo><Number>370.37</Number><Volume>1</Volume></ComicInfo>")
     await session.commit()
     await library_api.map_file(series.id, FileMapIn(chapter_id=chapter.id, file_path=str(path)), session)
     await issues_api.scan_issues(session)

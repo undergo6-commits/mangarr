@@ -14,6 +14,7 @@ answered: a missing list could be the one that actually numbers the series.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -38,6 +39,9 @@ class Finding:
     numbering_source: str
     removable: list[dict] = field(default_factory=list)   # {id, number}
     with_files: list[dict] = field(default_factory=list)  # {id, number, path}
+    # Review M-18: chapters that were not removed and will not be on a retry
+    # as things stand, with the reason: {number, reason}
+    kept: list[dict] = field(default_factory=list)
 
 
 state: dict = {
@@ -144,65 +148,178 @@ async def _remove_rows(session, series_id: int, chapter_ids: list[int]) -> int:
     return len(ids)
 
 
+async def _revalidate(session, finding: Finding) -> tuple[Series | None, Finding | str | None]:
+    """Review M-15: judge the series again, now, under the caller's series
+    lock. The scan may be old: the numbering mode, source priority, linked
+    sources or the chapters themselves may have changed since."""
+    series = await tasks._load_series(session, finding.series_id)
+    if series is None or series.deletion_pending:
+        return None, "the series no longer exists"
+    values = await registry.apply_settings(session)
+    if effective_mode(series, values) != "main" or not series.source_links:
+        return series, "the series no longer uses main chapter-list mode"
+    return series, await _judge(series, values)
+
+
+def _keep_finding(finding: Finding) -> bool:
+    return bool(finding.removable or finding.with_files or finding.kept)
+
+
+def _drop_finding(finding: Finding) -> None:
+    if not _keep_finding(finding):
+        state["findings"] = [f for f in _findings() if f is not finding]
+
+
 async def remove(series_ids: list[int] | None) -> int:
     """Remove the file-less extra chapters of the given (or all) findings."""
     removed = 0
-    keep = []
-    for finding in _findings():
+    for finding in list(_findings()):
         if series_ids is not None and finding.series_id not in series_ids:
-            keep.append(finding)
+            continue
+        if not finding.removable:
             continue
         async with tasks.series_lock(finding.series_id), session_scope() as session:
-            removed += await _remove_rows(session, finding.series_id, [c["id"] for c in finding.removable])
+            _, current = await _revalidate(session, finding)
+            if not isinstance(current, Finding):
+                reason = current or "the series no longer has extra chapters"
+                finding.kept.extend({"number": c["number"], "reason": reason} for c in finding.removable)
+                finding.removable = []
+                _drop_finding(finding)
+                continue
+            still_extra = {c["id"] for c in current.removable}
+            wanted = [c for c in finding.removable if c["id"] in still_extra]
+            for c in finding.removable:
+                if c["id"] not in still_extra:
+                    finding.kept.append({"number": c["number"], "reason": "no longer an extra chapter"})
+            done = await _remove_rows(session, finding.series_id, [c["id"] for c in wanted])
             await session.commit()
-        finding.removable = []
-        if finding.with_files:
-            keep.append(finding)
-    state["findings"] = keep
+            # Review M-18: what was skipped (downloading right now, or it got
+            # a file meanwhile) stays listed so it can be retried
+            gone = set((await session.scalars(
+                select(Chapter.id).where(Chapter.id.in_([c["id"] for c in wanted]))
+            )).all())
+        removed += done
+        finding.removable = [c for c in wanted if c["id"] in gone]
+        _drop_finding(finding)
     log.info("chapter cleanup removed %d chapter(s)", removed)
     return removed
 
 
+def _delete_file(path: Path, root: Path) -> str:
+    """Runs in a worker thread (review M-16): '' when deleted, else why not."""
+    try:
+        path.resolve().relative_to(root)
+    except ValueError:
+        return "file is outside the series' root folder"
+    except OSError as exc:
+        return f"file is not reachable: {exc}"
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("could not delete %s: %s", path, exc)
+        return f"could not delete: {exc}"
+    return ""
+
+
 async def delete_files(series_id: int) -> int:
     """Delete the files of one series' extra chapters, then the chapters."""
-    from ..metadata_issues import manual_archive_lock
+    from ..metadata_issues import ArchiveOwnership, chapter_paths, filter_paths_for, manual_archive_lock
 
     finding = next((f for f in _findings() if f.series_id == series_id), None)
     if finding is None or not finding.with_files:
         return 0
-    deleted = 0
+    deleted: list[int] = []
+    retry: list[dict] = []
     async with tasks.series_lock(series_id), manual_archive_lock, session_scope() as session:
-        series = await tasks._load_series(session, series_id)
-        root = Path(series.root_folder.path).resolve() if series and series.root_folder else None
-        targets = {c["id"]: c["path"] for c in finding.with_files}
+        series, current = await _revalidate(session, finding)
+        if not isinstance(current, Finding):
+            reason = current or "the series no longer has extra chapters"
+            finding.kept.extend({"number": c["number"], "reason": reason} for c in finding.with_files)
+            finding.with_files = []
+            _drop_finding(finding)
+            return 0
+        still_extra = {c["id"]: c["path"] for c in current.with_files}
+        root = None
+        if series.root_folder is not None:
+            try:
+                root = await asyncio.to_thread(lambda: Path(series.root_folder.path).resolve())
+            except OSError:
+                root = None
+        # Review M-17: who else uses each file. A file is only deleted when
+        # every chapter that points at it is one of these extras.
+        paths = await chapter_paths(session)
+        ownership = await asyncio.to_thread(lambda: ArchiveOwnership(filter_paths_for(series, paths)))
+        targets = {c["id"]: c for c in finding.with_files}
         chapters = (await session.scalars(
             select(Chapter).where(Chapter.id.in_(list(targets)), Chapter.series_id == series_id)
         )).all()
+        eligible: list[Chapter] = []
         for ch in chapters:
-            path = Path(ch.file_path)
-            # only the file the scan reported, and only inside the series' root
-            if not ch.file_path or ch.file_path != targets[ch.id] or root is None:
+            item = targets[ch.id]
+            # only the file both scans reported
+            if ch.id not in still_extra or not ch.file_path or ch.file_path != item["path"] \
+                    or still_extra[ch.id] != item["path"]:
+                finding.kept.append({"number": item["number"], "reason": "no longer an extra chapter, or its file changed"})
                 continue
-            try:
-                path.resolve().relative_to(root)
-            except ValueError:
+            if root is None:
+                retry.append(item)
                 continue
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                log.warning("could not delete %s: %s", path, exc)
+            if ch.file_path in ownership.unavailable:
+                retry.append(item)
                 continue
-            ch.downloaded = False
-            ch.file_path = ""
-            deleted += 1
+            eligible.append(ch)
+
+        def owners_of(ch: Chapter) -> set[int]:
+            version = ownership.versions.get(ch.file_path)
+            return ownership.owners.get(version[:2], set()) if version else set()
+
+        # Review M-17: a file is deleted only when every chapter using it is
+        # in the *final* plan. Dropping one chapter can make a file it shares
+        # undeletable for the others, so repeat until nothing changes.
+        plan = list(eligible)
+        while True:
+            planned = {ch.id for ch in plan}
+            keep = [ch for ch in plan if not owners_of(ch) - planned]
+            if len(keep) == len(plan):
+                break
+            plan = keep
+        planned = {ch.id for ch in plan}
+        for ch in eligible:
+            if ch.id not in planned:
+                finding.kept.append({
+                    "number": targets[ch.id]["number"],
+                    "reason": "file is shared with other chapters (volume archive)",
+                })
+        for ch in plan:
+            item = targets[ch.id]
+            problem = await asyncio.to_thread(_delete_file, Path(ch.file_path), root)
+            if problem.startswith("file is outside"):
+                finding.kept.append({"number": item["number"], "reason": problem})
+                continue
+            if problem:
+                retry.append(item)
+                continue
+            deleted.append(ch.id)
+        # Review M-16: no database write is pending while files are deleted;
+        # the rows change only after every filesystem call is done
+        for ch in plan:
+            if ch.id in deleted:
+                ch.downloaded = False
+                ch.file_path = ""
         await session.flush()
-        await _remove_rows(session, series_id, list(targets))
+        await _remove_rows(session, series_id, deleted)
         await session.commit()
-    finding.with_files = []
-    if not finding.removable:
-        state["findings"] = [f for f in _findings() if f.series_id != series_id]
-    log.info("chapter cleanup deleted %d file(s) of series %d", deleted, series_id)
-    return deleted
+    if deleted:
+        # Fork (KR-11): Kavita drops the deleted files only after a rescan
+        from .. import kavita_sync
+        async with session_scope() as session:
+            values = await registry.apply_settings(session)
+        kavita_sync.notify(values, series_id, "chapter cleanup")
+    # Review M-18: failed deletes stay listed for a retry
+    finding.with_files = retry
+    _drop_finding(finding)
+    log.info("chapter cleanup deleted %d file(s) of series %d", len(deleted), series_id)
+    return len(deleted)
 
 
 def snapshot() -> dict:

@@ -261,6 +261,9 @@ def preserves_chapter_number_mapping(chapter: Chapter, path: Path, number: str |
     return _numeric(number) == chapter.number or _archive_filename_numbers(chapter, path) == {chapter.number}
 
 
+VERIFIED_VOLUME_SOURCES = {"viz", "wikipedia", "manual"}
+
+
 def metadata_identifies_volume(
     chapter: Chapter, path: Path, number: str | None, volume: str | int | None,
 ) -> bool:
@@ -322,6 +325,9 @@ def find_candidates(
 
     candidates: list[Candidate] = []
     uncertain_volume_sources = {"", "legacy", "disk-inferred", "comicinfo"}
+    # Fork: only volumes from an official source or set by hand are written
+    # into archives that have no Volume tag yet
+    verified_volume_sources = VERIFIED_VOLUME_SOURCES
     valid_titles = _archive_title_keys(series)
 
     for chapter, path, info, offset, mapping_conflict in files:
@@ -408,6 +414,28 @@ def find_candidates(
                     f"ComicInfo volume disagrees with {chapter.volume_source}",
                     f"The archive says Volume {info.volume}, while {chapter.volume_source} "
                     f"places chapter {chapter.number:g} in {expected}.",
+                    info.revision,
+                ))
+
+        elif (
+            not mapping_conflict
+            and chapter.volume is not None and offset is not None
+            and chapter.volume_source in verified_volume_sources
+            # without its own chapter number, a Volume tag would make Kavita
+            # read the file as a whole volume
+            and not metadata_identifies_volume(chapter, path, info.number, chapter.volume + offset)
+        ):
+            expected_volume = parse_comicinfo_int(str(chapter.volume + offset))
+            if expected_volume is not None:
+                expected = f"Volume {chapter.volume}"
+                if offset:
+                    expected = f"local {expected} (physical Volume {expected_volume} with the folder offset)"
+                candidates.append(Candidate(
+                    chapter.id, "comicinfo_volume_missing", str(path), "volume",
+                    None, str(expected_volume),
+                    f"ComicInfo has no volume; {chapter.volume_source} places it in {expected}",
+                    "Kavita groups chapters into volumes (and offers whole-volume downloads) "
+                    "from this tag. The recommended change adds it.",
                     info.revision,
                 ))
 

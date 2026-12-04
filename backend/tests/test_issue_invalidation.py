@@ -58,8 +58,9 @@ async def test_volume_merge_drops_warnings_for_removed_chapter_archives(repair_d
     session, _, series, path = repair_db
     second = path.with_name("Tracked Ch. 2.cbz")
     later = path.with_name("Tracked Ch. 3.cbz")
-    archive(second, "<ComicInfo><Number>2</Number></ComicInfo>")
-    archive(later, "<ComicInfo><Number>3</Number></ComicInfo>")
+    # correctly tagged, so the only warning is the first archive's
+    archive(second, "<ComicInfo><Number>2</Number><Volume>1</Volume></ComicInfo>")
+    archive(later, "<ComicInfo><Number>3</Number><Volume>2</Volume></ComicInfo>")
     for number, volume, file_path in ((2, 1, second), (3, 2, later)):
         series.chapters.append(Chapter(
             number=number, volume=volume, volume_source="viz", downloaded=True, file_path=str(file_path),

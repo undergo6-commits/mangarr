@@ -355,6 +355,8 @@ const CONTENT_SOURCES = new Set([
   "toonily",
 ]);
 
+const TORRENT_SOURCES = new Set(["nyaa"]);
+
 function orderedSourceNames(form: SettingsType): string[] {
   const known = Object.keys(form)
     .filter(
@@ -385,19 +387,32 @@ export function SourcePriority({
   setForm: (f: SettingsType) => void;
 }) {
   const order = orderedSourceNames(form);
+  // Fork (roadmap A-05/A-08): torrent indexers only matter with qBittorrent
+  // on, and per-source proxy switches only once a proxy address is set. A
+  // row or switch that is still switched on always stays visible.
+  const torrentsOn = form.qbittorrent_enabled === "true";
+  const proxyConfigured = Boolean((form.download_proxy_url ?? "").trim());
+  const visible = order.filter(
+    (name) => !TORRENT_SOURCES.has(name) || torrentsOn || form[`source_${name}_enabled`] === "true",
+  );
 
   const move = (index: number, delta: number) => {
-    const next = [...order];
+    // swap with the neighbouring *visible* row; hidden rows keep their place
     const target = index + delta;
-    if (target < 0 || target >= next.length) return;
-    [next[index], next[target]] = [next[target], next[index]];
+    if (target < 0 || target >= visible.length) return;
+    const next = [...order];
+    const a = next.indexOf(visible[index]);
+    const b = next.indexOf(visible[target]);
+    [next[a], next[b]] = [next[b], next[a]];
     setForm({ ...form, source_priority: next.join(",") });
   };
 
   return (
     <div className="priority-list">
-      {order.map((name, i) => {
+      {visible.map((name, i) => {
         const enabled = form[`source_${name}_enabled`] === "true";
+        const proxyOn =
+          form[`source_${name}_proxy_mode`] === "all" || form[`source_${name}_proxy_enabled`] === "true";
         return (
           <div className={`priority-row${enabled ? "" : " disabled"}`} key={name}>
             <span className="priority-rank">{i + 1}</span>
@@ -407,7 +422,7 @@ export function SourcePriority({
               </button>
               <button
                 className="btn icon-btn"
-                disabled={i === order.length - 1}
+                disabled={i === visible.length - 1}
                 onClick={() => move(i, 1)}
                 title="Lower priority"
               >
@@ -416,7 +431,7 @@ export function SourcePriority({
             </span>
             <span className="priority-name">{SOURCE_LABELS[name] ?? name}</span>
             <span className="priority-hint">{SOURCE_HINTS[name] ?? ""}</span>
-            {CONTENT_SOURCES.has(name) && (
+            {CONTENT_SOURCES.has(name) && (proxyConfigured || proxyOn) && (
               <span className="priority-toggle priority-proxy-toggle" title="Proxy chapter page/image downloads">
                 <span>Proxy</span>
                 <Toggle
@@ -590,6 +605,45 @@ function parseLibraryMap(raw: string | undefined): Record<string, number> {
   }
 }
 
+/** Fork: log in to MangaDex with the credentials as typed (saved secrets
+ * stand in for masked fields) and show the account it reached. */
+function MangaDexTest({ form }: { form: SettingsType }) {
+  const [result, setResult] = useState("");
+  const test = useMutation({
+    mutationFn: () =>
+      api.post<{ ok: boolean; username: string }>("/settings/mangadex/test", {
+        client_id: form.mangadex_client_id ?? "",
+        client_secret: form.mangadex_client_secret ?? "",
+        username: form.mangadex_username ?? "",
+        password: form.mangadex_password ?? "",
+      }),
+    onMutate: () => setResult(""),
+    onSuccess: (d) => setResult(`✔ Logged in to MangaDex as ${d.username}`),
+    onError: (e) => setResult(`✖ ${(e as Error).message}`),
+  });
+  return (
+    <div className="form-row">
+      <label></label>
+      <div>
+        <button className="btn" type="button" disabled={test.isPending} onClick={() => test.mutate()}>
+          {test.isPending ? "Testing…" : "Test login"}
+        </button>
+        {result && <div className="section-hint" style={{ marginTop: 6 }}>{result}</div>}
+      </div>
+    </div>
+  );
+}
+
+function parsePathMap(raw: string | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Kavita connection: credentials, scan granularity, and which Kavita library
  * each mangarr root folder feeds. Libraries come from the live server so the
  * mapping is a pick-list rather than hand-typed ids. */
@@ -640,6 +694,17 @@ function KavitaSettings({
   const libraries = tested?.libraries ?? loaded?.libraries ?? [];
   const map = parseLibraryMap(form.kavita_library_map);
 
+  const pathMap = parsePathMap(form.kavita_path_map);
+  const setKavitaPath = (rootId: number, path: string) => {
+    const next = { ...pathMap };
+    if (path.trim()) next[String(rootId)] = path;
+    else delete next[String(rootId)];
+    setForm({
+      ...form,
+      kavita_path_map: Object.keys(next).length ? JSON.stringify(next) : "",
+    });
+  };
+
   const setMapping = (rootId: number, libraryId: string) => {
     const next = { ...map };
     if (libraryId) next[String(rootId)] = Number(libraryId);
@@ -686,9 +751,10 @@ function KavitaSettings({
         </select>
       </div>
       <p className="section-hint">
-        A series scan only walks the affected series folder. Kavita cannot scan a series it has
-        never seen, so the first import for a newly added series scans its whole library — as does
-        a title Kavita holds more than once, since guessing between them could scan the wrong one.
+        A series scan only walks the affected series folder. Mangarr finds the series in Kavita by
+        its folder (else by title) and remembers it. A series Kavita has never seen needs one scan
+        of its library, at most every 10 minutes per library. Waiting and failed scans are listed
+        under System → Status and retried automatically.
       </p>
       <div className="form-row">
         <label></label>
@@ -734,8 +800,21 @@ function KavitaSettings({
               </option>
             ))}
           </select>
+          <input
+            type="text"
+            style={{ maxWidth: 220 }}
+            placeholder="Kavita's path (optional)"
+            title="How Kavita sees this folder, e.g. Z:\Manga. Leave empty to use the matched Kavita library's folder."
+            value={pathMap[String(rf.id)] ?? ""}
+            onChange={(e) => setKavitaPath(rf.id, e.target.value)}
+          />
         </div>
       ))}
+      <p className="section-hint">
+        Kavita's path is only needed if Kavita can't be found by folder: Mangarr uses it to look up
+        each series in Kavita and scan just that series. Leave it empty to use the folder of the
+        matched Kavita library.
+      </p>
     </div>
   );
 }
@@ -1079,8 +1158,24 @@ export default function Settings() {
           savedUrl={saved.suwayomi_url ?? ""}
         />
 
-        <ProxySettings form={form} setForm={setForm} set={set} />
-        <SourceRequestProxySettings form={form} set={set} />
+        {/* Fork (roadmap A-08): folded away until a proxy is in use */}
+        <details
+          className="settings-collapsible"
+          open={
+            Boolean((form.download_proxy_url ?? "").trim()) ||
+            Object.keys(form).some(
+              (key) =>
+                (key.endsWith("_proxy_enabled") && form[key] === "true") ||
+                (key.endsWith("_proxy_mode") && form[key] === "all"),
+            )
+          }
+        >
+          <summary className="section-hint" style={{ cursor: "pointer", margin: "12px 0" }}>
+            Proxy settings (not in use — expand to set one up)
+          </summary>
+          <ProxySettings form={form} setForm={setForm} set={set} />
+          <SourceRequestProxySettings form={form} set={set} />
+        </details>
 
         <div className="settings-section">
           <h3>MangaDex Account</h3>
@@ -1109,9 +1204,16 @@ export default function Settings() {
             <label>Language</label>
             {text("mangadex_language")}
           </div>
+          <MangaDexTest form={form} />
         </div>
 
-        <TorznabSettings form={form} setForm={setForm} />
+        {(form.qbittorrent_enabled === "true" || (form.torznab_indexers ?? "[]") !== "[]") ? (
+          <TorznabSettings form={form} setForm={setForm} />
+        ) : (
+          <p className="section-hint">
+            Torrent options (Nyaa, Torznab indexers) appear once qBittorrent is enabled below.
+          </p>
+        )}
 
         <div className="settings-section">
           <h3>Download Client — qBittorrent</h3>

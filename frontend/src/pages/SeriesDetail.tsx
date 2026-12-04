@@ -312,6 +312,9 @@ function VolumeResyncModal({
   applying,
   error,
   onClose,
+  onConfirm,
+  confirming,
+  confirmed,
 }: {
   preview: VolumeResyncPreview;
   source: string;
@@ -320,9 +323,14 @@ function VolumeResyncModal({
   applying: boolean;
   error: unknown;
   onClose: () => void;
+  // fork (roadmap V-06): mark the current assignments as checked by the user
+  onConfirm: () => void;
+  confirming: boolean;
+  confirmed: number | null;
 }) {
   const selected =
     preview.candidates.find((c) => c.source === source) ?? preview.candidates[0];
+  const [armed, setArmed] = useState(false);
   const sourceLabel = (value: string) => value === "auto" ? "Recommended merge" : (SOURCE_LABELS[value] ?? value);
   const vol = (v: number | null) => (v == null ? "—" : `Vol. ${v}`);
   const bestHasChanges = preview.candidates[0]?.has_changes;
@@ -479,7 +487,37 @@ function VolumeResyncModal({
       )}
 
       <ErrorNotice error={error} />
+      {confirmed != null && (
+        <p className="section-hint">
+          {confirmed === 0
+            ? "These volumes were already marked as verified."
+            : `Marked ${confirmed} chapter${confirmed === 1 ? "" : "s"} as verified. Issues now offers to write the volumes into the files.`}
+        </p>
+      )}
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+        {selected && !selected.has_changes && (
+          <button
+            className="btn"
+            style={{ marginRight: "auto" }}
+            disabled={confirming}
+            title="Use after checking these volumes against the printed books or the publisher. Marks every assigned chapter as your own verified volume (like editing each chapter by hand), so Issues offers to write the volume tags. Unassigned chapters are left alone."
+            onClick={() => {
+              // asked inside the dialog: browsers can silently block confirm() popups
+              if (!armed) {
+                setArmed(true);
+                return;
+              }
+              setArmed(false);
+              onConfirm();
+            }}
+          >
+            {confirming
+              ? "Saving… (waits if this series is busy)"
+              : armed
+                ? "Click again to mark them verified"
+                : "These volumes are correct"}
+          </button>
+        )}
         <button className="btn" onClick={onClose}>
           Keep current volumes
         </button>
@@ -1007,6 +1045,16 @@ export default function SeriesDetail() {
   });
 
 
+  // Fork (Kavita review KR-13)
+  const kavitaRescan = useMutation({
+    mutationFn: () => api.post<{ detail: string }>(`/series/${seriesId}/kavita-rescan`),
+  });
+
+  const confirmVolumes = useMutation({
+    mutationFn: () => api.post<{ confirmed: number }>(`/series/${seriesId}/volumes/confirm`),
+    onSuccess: () => invalidate(),
+  });
+
   const applyResync = useMutation({
     mutationFn: (source: string) =>
       api.post<VolumeResyncResult>(`/series/${seriesId}/volumes/resync`, { source }),
@@ -1317,6 +1365,21 @@ export default function SeriesDetail() {
           disabled={scan.isPending}
         >
           {scan.isPending ? "Scanning…" : <><Icon name="scan" /> Scan Disk</>}
+        </button>
+        <button
+          className="btn"
+          title={
+            kavitaRescan.isError
+              ? (kavitaRescan.error as Error).message
+              : kavitaRescan.isSuccess
+                ? "Queued; Kavita is asked within about 15 seconds (System → Status shows progress)"
+                : "Ask Kavita to rescan this series now"
+          }
+          onClick={() => kavitaRescan.mutate()}
+          disabled={kavitaRescan.isPending}
+        >
+          <Icon name="refresh" />{" "}
+          {kavitaRescan.isPending ? "Queuing…" : kavitaRescan.isSuccess ? "Kavita scan queued" : kavitaRescan.isError ? "Kavita scan failed" : "Rescan in Kavita"}
         </button>
         <button
           className="btn"
@@ -1713,11 +1776,15 @@ export default function SeriesDetail() {
           onPick={setResyncSource}
           onApply={() => applyResync.mutate(resyncSource)}
           applying={applyResync.isPending}
-          error={applyResync.error}
+          error={applyResync.error || confirmVolumes.error}
           onClose={() => {
             applyResync.reset();
+            confirmVolumes.reset();
             setResyncPreview(null);
           }}
+          onConfirm={() => confirmVolumes.mutate()}
+          confirming={confirmVolumes.isPending}
+          confirmed={confirmVolumes.data?.confirmed ?? null}
         />
       )}
       {showRename && (

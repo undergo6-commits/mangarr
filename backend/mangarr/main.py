@@ -14,6 +14,7 @@ from .api import (
     database,
     import_lists,
     issues,
+    kavita_status,
     library,
     library_import,
     queue,
@@ -62,6 +63,9 @@ async def lifespan(app: FastAPI):
     await scheduler.start()
     log.info("Mangarr %s ready on %s:%d", __version__, config.host, config.port)
     yield
+    # Fork (review KAV-R02): save Kavita scan requests still in flight
+    from . import kavita_sync
+    await kavita_sync.drain()
     scheduler.shutdown()
 
 
@@ -83,6 +87,7 @@ api.include_router(system.router)
 api.include_router(database.router)
 api.include_router(sysinfo.router)
 api.include_router(suwayomi.router)
+api.include_router(kavita_status.router)
 app.mount("/api/v1", api)
 
 

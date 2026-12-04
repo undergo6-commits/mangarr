@@ -21,7 +21,7 @@ from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import kavita, notifications, settings_service
+from .. import kavita_sync, notifications, settings_service
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -229,6 +229,33 @@ async def _raise_if_download_removed(session: AsyncSession, download_id: int) ->
         raise DownloadCancelled("download record was deleted")
     if row[0] == DownloadStatus.FAILED and row[1] == REMOVED_BY_USER:
         raise DownloadCancelled(REMOVED_BY_USER)
+
+
+# Fork: the most one linked source may take to answer during a refresh. The
+# sources are asked at the same time, so one slow site (a Suwayomi source
+# waiting on Cloudflare, say) costs at most this long instead of stalling the
+# whole refresh; it is simply asked again next time. Not a cooldown.
+SOURCE_CALL_SECONDS = 90.0
+
+
+async def _bounded(name: str, call, series_title: str = "") -> tuple[str, object, Exception | None]:
+    from .. import source_health
+
+    try:
+        result = await asyncio.wait_for(call, SOURCE_CALL_SECONDS)
+    except asyncio.TimeoutError:
+        # Fork: counted, so a source that keeps doing this is pointed out
+        source_health.record(name, True, series_title)
+        return name, None, TimeoutError(
+            f"no answer within {SOURCE_CALL_SECONDS:.0f}s; skipped this time"
+        )
+    except SourceCoolingDown as exc:
+        return name, None, exc  # not asked at all
+    except Exception as exc:  # noqa: BLE001 — reported per source by the caller
+        source_health.record(name, False, series_title)  # it answered, if badly
+        return name, None, exc
+    source_health.record(name, False, series_title)
+    return name, result, None
 
 
 async def _list_chapters_cached(
@@ -478,20 +505,19 @@ async def update_chapters(
     # Fork: fetch every list first, then decide which sources may add
     # chapters (chapter_authority) before applying them
     fetched: dict[str, list[SourceChapter]] = {}
-    for src in enabled_sources:
-        link = links.get(src.name)
-        if link is None:
-            continue
-        try:
-            fetched[src.name] = await _list_chapters_cached(
-                src, link.external_id, chapter_cache, series
-            )
-        except SourceCoolingDown as exc:
-            log.debug("chapter list skipped on %s for %r: %s", src.name, series.title, exc)
-            continue
-        except Exception as exc:
-            log.warning("chapter list failed on %s for %r: %s", src.name, series.title, exc)
-            continue
+    results = await asyncio.gather(*(
+        _bounded(src.name, _list_chapters_cached(
+            src, links[src.name].external_id, chapter_cache, series,
+        ), series.title)
+        for src in enabled_sources if src.name in links
+    ))
+    for name, chapters, exc in results:
+        if exc is None:
+            fetched[name] = chapters
+        elif isinstance(exc, SourceCoolingDown):
+            log.debug("chapter list skipped on %s for %r: %s", name, series.title, exc)
+        else:
+            log.warning("chapter list failed on %s for %r: %s", name, series.title, exc)
     release_data = None
     if series.mangaupdates_id is not None:
         try:
@@ -681,6 +707,7 @@ async def collect_volume_maps(
     failed transiently instead of asking it again."""
     links = {sl.source_name: sl for sl in series.source_links}
     maps: list[tuple[str, dict[float, int]]] = []
+    asked = []
     for src in registry.enabled_direct_sources(values):
         link = links.get(src.name)
         if link is None:
@@ -689,14 +716,20 @@ async def collect_volume_maps(
             log.debug("volume map skipped on %s for %r: source cooling down",
                       src.name, series.title)
             continue
-        try:
-            volume_map = await src.get_volume_map(link.external_id)
-        except Exception as exc:
-            log.warning("volume map failed on %s for %r: %s", src.name, series.title, exc)
-            _note_source_failure(src.name, exc)
+        asked.append((src, link))
+    # Fork: asked at the same time, each with a time limit (SOURCE_CALL_SECONDS);
+    # gather keeps priority order
+    results = await asyncio.gather(*(
+        _bounded(src.name, src.get_volume_map(link.external_id), series.title) for src, link in asked
+    ))
+    for name, volume_map, exc in results:
+        if exc is not None:
+            log.warning("volume map failed on %s for %r: %s", name, series.title, exc)
+            if not isinstance(exc, TimeoutError):
+                _note_source_failure(name, exc)
             continue
         if volume_map:
-            maps.append((src.name, volume_map))
+            maps.append((name, volume_map))
     if series.mangaupdates_id is not None:
         try:
             release_data = await mangaupdates.get_release_data(series.mangaupdates_id)
@@ -1038,28 +1071,16 @@ async def _scan_metadata_issues(series_ids: list[int]) -> None:
                 log.warning("metadata scan failed for series %d: %s", series_id, exc)
 
 
-def _notify_kavita(values: dict[str, str], series: Series) -> None:
-    """Ask Kavita to scan the library this series' files live in.
+def _notify_kavita(values: dict[str, str], series: Series, reason: str = "import") -> None:
+    """Ask Kavita to rescan this series once the current change is saved.
 
-    Kavita names a series from the ComicInfo <Series> mangarr writes (the
-    series title), older files' provider title, or else from the folder name,
-    so only those are offered. Alternate titles are deliberately NOT
-    offered: a series Kavita has not seen yet matches nothing under its own
-    name, and an alternate such as "Berserk" (for "Berserk of Gluttony") would
-    then pick an unrelated series and scan it instead of the library that
-    holds the new folder.
-    """
-    if series.root_folder is None:
+    Fork: queued, persisted and retried by kavita_sync (Kavita review
+    KAV-01..08); it finds the series in Kavita by its folder, else by its
+    title, folder name or provider title — never by alternate titles, which
+    could match an unrelated series."""
+    if series.root_folder_id is None:
         return
-    candidates = [series.title, series.folder_name, getattr(series, "provider_title", "")]
-    titles: list[str] = []
-    seen: set[str] = set()
-    for t in candidates:
-        t = (t or "").strip()
-        if t and t not in seen:
-            seen.add(t)
-            titles.append(t)
-    kavita.notify_import(values, series.root_folder_id, series.root_folder.path, titles)
+    kavita_sync.notify(values, series.id, reason)
 
 
 async def _load_series(session: AsyncSession, series_id: int) -> Series | None:
@@ -2247,7 +2268,7 @@ async def _import_torrent(
         ))
         await session.commit()
     notifications.notify_import(values, series.id, f"{len(imported)} file(s) from torrent")
-    _notify_kavita(values, series)
+    _notify_kavita(values, series, "torrent import")
 
 
 # ------------------------------------------------------------ monitor loop
@@ -2709,7 +2730,7 @@ async def merge_complete_volumes(
             await detect_series_issues(session, series)
             await session.commit()
     if merged:
-        _notify_kavita(values, series)
+        _notify_kavita(values, series, "volume merge")
     return merged
 
 

@@ -391,3 +391,50 @@ class ImportListEntry(Base):
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     import_list: Mapped[ImportList] = relationship(back_populates="entries")
+
+
+class KavitaSync(Base):
+    """Fork: one row per series that Kavita has to be told about.
+
+    Pending scan requests survive restarts and are retried with backoff
+    (review KAV-03/KAV-04), and Kavita's own series id is remembered so later
+    scans target the series instead of searching for it by title (KAV-02).
+    No foreign key: deleting a series keeps its files, and leftover rows are
+    removed by the database cleanup."""
+
+    __tablename__ = "kavita_sync"
+
+    series_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    kavita_library_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kavita_series_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pending: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # bumped by every request, so a request that lands while a scan is in
+    # flight keeps the row pending afterwards
+    generation: Mapped[int] = mapped_column(Integer, default=0)
+    reason: Mapped[str] = mapped_column(String, default="")
+    first_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    last_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # "series" or "library"
+    last_scan_kind: Mapped[str] = mapped_column(String, default="")
+
+
+class SourceHealth(Base):
+    """Fork: how often each source answered a refresh in time, over a rolling
+    window, so one that keeps timing out can be pointed out (System → Status).
+    Written in batches by source_health.flush()."""
+
+    __tablename__ = "source_health"
+
+    source_name: Mapped[str] = mapped_column(String, primary_key=True)
+    window_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    timeouts: Mapped[int] = mapped_column(Integer, default=0)
+    consecutive_timeouts: Mapped[int] = mapped_column(Integer, default=0)
+    last_timeout_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_timeout_series: Mapped[str] = mapped_column(String, default="")
+    # review M-25: last time the source answered *in time* — with data or an
+    # error. This tracks timeouts only, not whether requests succeeded.
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

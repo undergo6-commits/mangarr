@@ -7,6 +7,7 @@ from ..download.qbittorrent import QbtError, test_connection
 from ..schemas import (
     KavitaLibraryOut,
     KavitaTestIn,
+    MangaDexTestIn,
     KavitaTestOut,
     QbtTestIn,
     WebhookTestIn,
@@ -72,6 +73,10 @@ async def update_settings(
         from ..jobs.scheduler import reschedule_monitor
 
         reschedule_monitor(int(to_save["monitor_interval_minutes"]))
+    if "qbittorrent_enabled" in to_save:
+        from ..jobs.scheduler import set_qbittorrent_sync
+
+        set_qbittorrent_sync(to_save["qbittorrent_enabled"] == "true")
     if "import_list_sync_hours" in to_save:
         from ..jobs.scheduler import reschedule_import_lists
 
@@ -110,6 +115,22 @@ async def kavita_test(body: KavitaTestIn, session: AsyncSession = Depends(get_se
             for lib in libraries
         ],
     )
+
+
+@router.post("/mangadex/test")
+async def mangadex_test(body: MangaDexTestIn, session: AsyncSession = Depends(get_session)):
+    """Fork: log in to MangaDex with the form's credentials (saved secrets
+    stand in for masked fields) and report the account name."""
+    from ..sources import mangadex
+
+    saved = await settings_service.get_all(session)
+    secret = body.client_secret if body.client_secret not in ("", MASK) else saved.get("mangadex_client_secret", "")
+    password = body.password if body.password not in ("", MASK) else saved.get("mangadex_password", "")
+    try:
+        account = await mangadex.test_login(body.client_id, secret, body.username, password)
+    except mangadex.MangaDexLoginError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "username": account}
 
 
 @router.post("/qbittorrent/test")

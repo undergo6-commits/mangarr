@@ -31,6 +31,11 @@ DB_NAME = "mangarr.db"
 PENDING_RESTORE = "restore_pending.zip"
 # small top-level files kept alongside the database (API key, browser login)
 EXTRA_FILE_LIMIT = 5 * 1024 * 1024
+# Review M-05: the only files a restore may write next to the database.
+# Anything else in an (older or hand-made) backup zip is skipped.
+RESTORABLE_EXTRAS = {"api_key", "browser_login.json", "environment_login.json"}
+# a backup zip is a database plus a few small files
+MAX_BACKUP_ENTRIES = 20
 BACKUP_RE = re.compile(r"^mangarr_backup_(\d{8}_\d{6})(?:_\d+)?_(scheduled|manual|pre-restore|uploaded)\.zip$")
 REQUIRED_TABLES = {"series", "chapters", "settings", "root_folders"}
 
@@ -96,7 +101,7 @@ def backup_path(name: str) -> Path:
 def _extra_files() -> list[Path]:
     files = []
     for path in config.data_dir.iterdir():
-        if not path.is_file() or path.name.startswith(DB_NAME) or path.name == PENDING_RESTORE:
+        if not path.is_file() or path.name.startswith(DB_NAME) or path.name.startswith(PENDING_RESTORE):
             continue
         if path.stat().st_size <= EXTRA_FILE_LIMIT:
             files.append(path)
@@ -168,18 +173,37 @@ def _check_database(path: Path) -> None:
         raise ValueError(f"not a Mangarr database (missing tables: {', '.join(sorted(missing))})")
 
 
+def _check_entries(archive: zipfile.ZipFile, dest_dir: Path) -> list[str]:
+    """Review M-05: refuse zips that are not shaped like our backups, and any
+    that would not fit on the disk they are unpacked to."""
+    infos = archive.infolist()
+    names = [info.filename for info in infos]
+    if len(names) > MAX_BACKUP_ENTRIES:
+        raise ValueError(f"backup has {len(names)} entries; at most {MAX_BACKUP_ENTRIES} expected")
+    if len(set(names)) != len(names):
+        raise ValueError("backup has duplicate entries")
+    if DB_NAME not in names:
+        raise ValueError(f"the zip has no {DB_NAME}")
+    for info in infos:
+        name = info.filename
+        if "/" in name or "\\" in name or name.startswith("."):
+            raise ValueError(f"unexpected entry in backup: {name}")
+        if name != DB_NAME and info.file_size > EXTRA_FILE_LIMIT:
+            raise ValueError(f"unexpected large file in backup: {name}")
+    needed = sum(info.file_size for info in infos)
+    # leave some room: the live database keeps growing while this runs
+    if needed + 64 * 1024 * 1024 > shutil.disk_usage(dest_dir).free:
+        raise ValueError("not enough free disk space to unpack this backup")
+    return names
+
+
 def validate_backup(path: Path) -> None:
     """Raise ValueError unless `path` is a zip holding a healthy mangarr.db."""
     if not zipfile.is_zipfile(path):
         raise ValueError("not a zip file")
     with zipfile.ZipFile(path) as archive:
-        names = archive.namelist()
-        if DB_NAME not in names:
-            raise ValueError(f"the zip has no {DB_NAME}")
-        for name in names:
-            if "/" in name or "\\" in name or name.startswith("."):
-                raise ValueError(f"unexpected entry in backup: {name}")
-        with tempfile.TemporaryDirectory() as tmp:
+        _check_entries(archive, config.data_dir)
+        with tempfile.TemporaryDirectory(dir=config.data_dir) as tmp:
             archive.extract(DB_NAME, tmp)
             _check_database(Path(tmp) / DB_NAME)
 
@@ -220,23 +244,56 @@ def apply_pending_restore() -> bool:
         pending.rename(pending.with_suffix(".rejected"))
         return False
     db_path = config.db_path
+    # Review M-02: unpack and check everything next to the database first
+    # (same filesystem, so the swap below is a rename), and only then touch
+    # the live files. A failure before the swap leaves the current database
+    # as it was; the staged zip stays until the swap is done, so a crash
+    # retries on the next start.
+    work = config.data_dir / ".restore-work"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    try:
+        with zipfile.ZipFile(pending) as archive:
+            names = _check_entries(archive, config.data_dir)
+            wanted = [n for n in names if n == DB_NAME or n in RESTORABLE_EXTRAS]
+            for name in names:
+                if name not in wanted:
+                    log.warning("restore: skipping unexpected file %s in the backup", name)
+            for name in wanted:
+                archive.extract(name, work)
+        _check_database(work / DB_NAME)
+        # come back paused so the restored state can be reviewed before any
+        # download starts — written into the staged copy before it is swapped
+        # in, so no crash can publish an unpaused restore (review M-02)
+        conn = sqlite3.connect(work / DB_NAME)
+        try:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('queue_paused', 'true')")
+            conn.commit()
+        finally:
+            conn.close()
+    except (ValueError, OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
+        shutil.rmtree(work, ignore_errors=True)
+        log.error("staged restore could not be unpacked, keeping the current database: %s", exc)
+        pending.rename(pending.with_suffix(".rejected"))
+        return False
     if db_path.exists():
         # a copy of what is being replaced, in case the restore was a mistake
         create_backup("pre-restore")
-    for suffix in ("", "-wal", "-shm", "-journal"):
+        # fold the WAL into the old file, so no leftover WAL of the old
+        # database can ever be replayed onto the restored one
+        conn = sqlite3.connect(db_path, timeout=60)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+    for suffix in ("-wal", "-shm", "-journal"):
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
-    with zipfile.ZipFile(pending) as archive:
-        for name in archive.namelist():
-            archive.extract(name, config.data_dir)
+    os.replace(work / DB_NAME, db_path)
+    for name in wanted:
+        if name != DB_NAME:
+            os.replace(work / name, config.data_dir / name)
+    shutil.rmtree(work, ignore_errors=True)
     pending.unlink()
-    # come back paused so the restored state can be reviewed before any
-    # download starts
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('queue_paused', 'true')")
-        conn.commit()
-    finally:
-        conn.close()
     log.warning("database restored from backup; the queue is paused until resumed")
     return True
 

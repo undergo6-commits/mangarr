@@ -184,3 +184,26 @@ async def test_file_work_gets_its_own_larger_pool():
     assert all(name.startswith("mangarr-file") for name in names)
     probe = await workers.run_in(workers.PROBES, lambda: threading.current_thread().name)
     assert probe.startswith("mangarr-probe")
+
+
+async def test_source_health_ignores_suwayomi_server_failures(session, tmp_path, monkeypatch):
+    from mangarr.config import config
+
+    monkeypatch.setattr(config, "data_dir", tmp_path)
+    monkeypatch.setattr(health, "_checks_cache", None)
+    for i in range(15):
+        session.add(Download(
+            kind=DownloadKind.DIRECT, status=DownloadStatus.FAILED, source_name="suwa-1",
+            error="Suwayomi: org.h2.jdbc.JdbcSQLNonTransientConnectionException: "
+                  "The database has been closed",
+        ))
+        session.add(Download(
+            kind=DownloadKind.DIRECT, status=DownloadStatus.FAILED, source_name="site",
+            error="chapter images are broken",
+        ))
+    await session.commit()
+
+    checks = [c.message for c in await health.run_checks(session) if c.source == "Source"]
+
+    assert any(m.startswith("site: 15 failed") for m in checks)
+    assert not any("suwa-1" in m for m in checks)

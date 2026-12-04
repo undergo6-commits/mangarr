@@ -99,11 +99,19 @@ def install(data_dir: Path, level: str) -> None:
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 
 
+def _snapshot() -> list[Entry]:
+    """Review M-19: worker threads log while the API reads; iterating the live
+    deque then raises "deque mutated during iteration". Copy it under the
+    writers' lock (a quick C-level copy), then filter the copy."""
+    with handler._lock_ids:
+        return list(handler.records)
+
+
 def query(min_level: str = "INFO", text: str = "", limit: int = 500, before_id: int | None = None) -> list[Entry]:
     floor = LEVELS.get(min_level.upper(), 20)
     needle = text.lower()
     out: list[Entry] = []
-    for entry in reversed(handler.records):
+    for entry in reversed(_snapshot()):
         if before_id is not None and entry.id >= before_id:
             continue
         if LEVELS.get(entry.level, 0) < floor:
@@ -120,6 +128,6 @@ def query(min_level: str = "INFO", text: str = "", limit: int = 500, before_id: 
 def count_since(since: datetime, needle: str) -> int:
     needle = needle.lower()
     return sum(
-        1 for entry in handler.records
+        1 for entry in _snapshot()
         if entry.time >= since and (needle in entry.message.lower() or needle in entry.exception.lower())
     )
