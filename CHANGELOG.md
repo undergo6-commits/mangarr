@@ -46,7 +46,7 @@ repository.
 - CI tests against the versions the Docker image pins (#2).
 
 ### Documentation
-- README shortened; details moved to `docs/`. Bug report form added.
+- README shortened to an overview; details in `docs/`, copied to the wiki automatically. Bug report form added.
 
 ## Earlier fork changes
 
@@ -66,4 +66,4 @@ repository.
 - **Naming**: per-root-folder naming templates, including volumes.
 
 For the original project's history, see
-[Upstream project](README.md#upstream-project).
+[KiranTheRam/mangarr](https://github.com/KiranTheRam/mangarr).

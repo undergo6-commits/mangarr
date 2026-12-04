@@ -1,0 +1,83 @@
+# Features
+
+A full list of what Mangarr does. For setup, see [Installation](installation.md).
+
+## Library management
+
+- Search and add series using MangaUpdates, with AniList available as an alternative metadata provider.
+- Browse your collection in a cover-based library, with per-series chapter tables and monitoring.
+- See missing chapters on the Wanted page.
+- Adopt an existing library in place, without downloading it again.
+- Name files with configurable templates, set globally or per root folder, with separate patterns for chapters with and without a known volume.
+- Mark root folders as the default for manga, manhwa or manhua; Add Series preselects the matching folder from the series type.
+- Recognize existing CBZ, CBR and PDF files and folders of loose images; preview renames and map unmatched files by hand.
+
+## Downloads and queue
+
+- Monitor series and download new chapters automatically from linked sources in your priority order.
+- Search for releases manually, per chapter or per series.
+- Package direct downloads as CBZ archives with embedded `ComicInfo.xml`; original image quality is kept unless you opt in to [image optimization](advanced.md#chapter-image-optimization).
+- Pause and resume the queue, run several sources' downloads in parallel, select queue items with shift-click, and re-queue a failed chapter from another linked source (manually or automatically).
+- Optional torrent downloads through an existing qBittorrent installation.
+
+## Chapter numbering and volumes
+
+- Choose which sources may add new chapters, for example MangaUpdates plus each series' main source, so one site's split parts or episode numbering don't create false "special" chapters.
+- Review chapter-to-volume assignments from each source side by side after a Refresh, apply the one you trust, or confirm the current mapping yourself.
+- Use publisher volume data from VIZ and printed-volume tables from Wikipedia where available.
+
+## Metadata and discovery
+
+- Retrieve descriptions, covers, publication status and chapter information.
+- Discover sequels, side stories and recommendations from AniList and MangaUpdates.
+- Follow AniList, MyAnimeList, MangaDex or MangaUpdates reading lists and add new entries automatically.
+- See recent and expected releases on the calendar.
+
+## Reader integration
+
+- Organize files for Kavita and Komga.
+- Ask Kavita to rescan the affected series after imports, renames, cleanups and metadata fixes, with scan requests queued and retried if Kavita is unavailable.
+- Send optional webhook notifications after imports.
+- Use the authenticated REST API (`/api/v1`) for scripts and other applications.
+
+## System management
+
+- **Status**: health checks for root folders and network shares, disk space, integrations, overdue backups, stuck downloads, Kavita scans waiting or failing, and sources that keep timing out.
+- **Tasks**, **Logs**, **Blocklist** and **Statistics** pages, in the style of Sonarr and Radarr.
+- **Database**: scheduled and on-demand backups, restore, compacting, integrity checks and cleanup of old history.
+- **Issues**: find ComicInfo metadata problems and apply recommended fixes in bulk.
+- **Cleanup**: find chapters created by inconsistent source numbering and remove them.
+
+## Supported sources
+
+Mangarr asks sources in the order you set under **Settings → Sources**. Availability, chapter coverage and access requirements vary by site and can change.
+
+### Suwayomi
+
+Connect a headless [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) to use Tachiyomi/Mihon extensions as Mangarr sources. Selected Suwayomi sources join the normal priority list and download workflow; Mangarr installs and updates extensions from **Settings → Suwayomi**. See [Sources](sources.md#suwayomi).
+
+### Native sources
+
+| Source | Content | Enabled by default |
+|---|---|---|
+| MangaPlus | Official Shueisha releases; only some chapters are free. Requires a residential IP | No |
+| WEBTOON | Official English WEBTOON Originals; currently free episodes only | Yes |
+| TCB Scans | Selected Shonen Jump series | Yes |
+| MangaDex | Large community catalog; an account is recommended | Yes |
+| MangaFire | Broad English-language archive | Yes |
+| WeebCentral | Broad manga catalog | Yes |
+| Atsumaru | Manga, manhwa and manhua | Yes |
+| Asura Scans | Manhwa and manhua | Yes |
+| FanFox | Public reader, including numbered extras | No |
+| Toonily | Manhwa, including mature content | No |
+
+### Volume data (no downloads)
+
+| Source | Provides |
+|---|---|
+| VIZ | Printed-volume mappings for VIZ-published series |
+| Wikipedia | Printed-volume tables and chapter titles for other publishers |
+
+### Optional torrent sources
+
+Nyaa and Torznab indexers (Prowlarr, Jackett) work through an existing qBittorrent installation. Torrents are optional and not needed for direct or Suwayomi downloads; their settings appear once qBittorrent is enabled. See [Torrent Integration](torrent-integration.md).
