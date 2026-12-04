@@ -418,3 +418,72 @@ def test_log_queries_survive_concurrent_logging():
         for thread in threads:
             thread.join()
         logger.removeHandler(logbuffer.handler)
+
+
+
+# ---- end-of-day corrections (review V1.3) ----------------------------------
+
+async def test_a_file_used_by_a_chapter_left_out_of_the_plan_is_kept(cleanup_env, monkeypatch):
+    """M-17: chapter 4 is listed for cleanup with an outdated path, so it is
+    left out; it still uses the volume file, which must therefore survive
+    even though chapter 4.1 (the other user) is in the plan."""
+    env = cleanup_env
+    finding = env["finding"]
+    finding.with_files.append({"id": env["ids"]["whole"], "number": 4, "path": "/elsewhere/stale.cbz"})
+
+    async def still_extra(series, values):
+        return chapter_cleanup.Finding(series.id, "S", "full", with_files=list(finding.with_files))
+
+    monkeypatch.setattr(chapter_cleanup, "_judge", still_extra)
+    await chapter_cleanup.delete_files(env["ids"]["series"])
+    assert env["volume"].exists()
+    assert not env["own"].exists()
+
+
+def test_restored_database_is_paused_before_it_is_swapped_in(data_dir, monkeypatch):
+    """M-02: the pause is written into the staged copy, so even a crash right
+    after the swap can't start an unpaused restore."""
+    backup = maintenance.create_backup("manual")
+    maintenance.stage_restore(backup.name)
+    seen = []
+    real_replace = maintenance.os.replace
+
+    def watching_replace(src, dst):
+        if str(dst) == str(data_dir / "mangarr.db"):
+            conn = sqlite3.connect(src)
+            try:
+                seen.append(conn.execute(
+                    "SELECT value FROM settings WHERE key = 'queue_paused'").fetchone())
+            finally:
+                conn.close()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(maintenance.os, "replace", watching_replace)
+    assert maintenance.apply_pending_restore()
+    assert seen == [("true",)]
+
+
+async def test_series_cleanup_tells_kavita_when_files_were_deleted(data_dir, maker, monkeypatch):
+    """KAV-R05: the series page's Clean up deletes files, so Kavita is told."""
+    from types import SimpleNamespace
+
+    from mangarr.api import library as library_api
+    from mangarr.library import cleanup as cleanup_module
+    from mangarr import kavita_sync
+    from mangarr.schemas import CleanupApplyIn
+
+    notified = []
+    monkeypatch.setattr(kavita_sync, "notify", lambda values, sid, reason="": notified.append((sid, reason)))
+    monkeypatch.setattr(cleanup_module, "apply_cleanup", lambda *a, **k: SimpleNamespace(
+        deleted=2, repointed=0, skipped=0, freed_bytes=10))
+
+    async def no_reconcile(session, series):
+        return None
+
+    monkeypatch.setattr(library_api, "_reconcile_issues", no_reconcile)
+    async with maker() as session:
+        series = Series(title="S", sort_title="s", folder_name="S", root_folder=RootFolder(path=str(data_dir)))
+        session.add(series)
+        await session.commit()
+        await library_api.cleanup_apply(series.id, CleanupApplyIn(delete=[]), session)
+    assert notified == [(series.id, "cleanup")]

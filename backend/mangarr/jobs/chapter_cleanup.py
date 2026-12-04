@@ -253,8 +253,7 @@ async def delete_files(series_id: int) -> int:
         chapters = (await session.scalars(
             select(Chapter).where(Chapter.id.in_(list(targets)), Chapter.series_id == series_id)
         )).all()
-        to_delete = set(still_extra) & set(targets)
-        plan: list[Chapter] = []
+        eligible: list[Chapter] = []
         for ch in chapters:
             item = targets[ch.id]
             # only the file both scans reported
@@ -268,12 +267,29 @@ async def delete_files(series_id: int) -> int:
             if ch.file_path in ownership.unavailable:
                 retry.append(item)
                 continue
+            eligible.append(ch)
+
+        def owners_of(ch: Chapter) -> set[int]:
             version = ownership.versions.get(ch.file_path)
-            owners = ownership.owners.get(version[:2], set()) if version else set()
-            if owners - to_delete:
-                finding.kept.append({"number": item["number"], "reason": "file is shared with other chapters (volume archive)"})
-                continue
-            plan.append(ch)
+            return ownership.owners.get(version[:2], set()) if version else set()
+
+        # Review M-17: a file is deleted only when every chapter using it is
+        # in the *final* plan. Dropping one chapter can make a file it shares
+        # undeletable for the others, so repeat until nothing changes.
+        plan = list(eligible)
+        while True:
+            planned = {ch.id for ch in plan}
+            keep = [ch for ch in plan if not owners_of(ch) - planned]
+            if len(keep) == len(plan):
+                break
+            plan = keep
+        planned = {ch.id for ch in plan}
+        for ch in eligible:
+            if ch.id not in planned:
+                finding.kept.append({
+                    "number": targets[ch.id]["number"],
+                    "reason": "file is shared with other chapters (volume archive)",
+                })
         for ch in plan:
             item = targets[ch.id]
             problem = await asyncio.to_thread(_delete_file, Path(ch.file_path), root)

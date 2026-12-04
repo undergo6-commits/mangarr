@@ -24,6 +24,7 @@ WINDOW = timedelta(days=7)
 MIN_CALLS = 5          # don't judge a source on fewer requests than this
 TIMEOUT_SHARE = 0.8    # ... and warn when at least this share timed out
 STREAK = 5             # or when this many requests in a row timed out
+MAX_PENDING = 10_000   # buffered results kept per source (newest win)
 
 
 @dataclass
@@ -47,10 +48,13 @@ def _aware(value: datetime | None) -> datetime | None:
 
 
 def record(source_name: str, timed_out: bool, series_title: str = "") -> None:
-    """Note one answered (or timed-out) request. Never touches the database."""
+    """Note one request that answered in time (with data or an error) or
+    timed out. Never touches the database."""
     events = _pending.setdefault(source_name, [])
-    if len(events) < 10_000:  # a stuck flush must not grow without bound
-        events.append(_Event(utcnow(), timed_out, series_title))
+    events.append(_Event(utcnow(), timed_out, series_title))
+    # review M-23: a stuck flush must not grow this without bound; the newest
+    # results are the ones worth keeping
+    del events[:-MAX_PENDING]
 
 
 def _apply(row: SourceHealth, event: _Event) -> None:
@@ -89,9 +93,12 @@ async def flush() -> None:
                     _apply(row, event)
             await session.commit()
     except Exception:
-        # keep the results for the next try rather than losing them
+        # keep the results for the next try rather than losing them, still
+        # within the limit, keeping the newest (review M-23)
         for name, events in batch.items():
-            _pending.setdefault(name, [])[:0] = events
+            kept = _pending.setdefault(name, [])
+            kept[:0] = events
+            del kept[:-MAX_PENDING]
         log.exception("could not save source timeout statistics")
 
 
@@ -116,7 +123,14 @@ def suggestions(rows: list[SourceHealth], enabled: set[str], now: datetime | Non
         calls = row.calls if recent else 0
         timeouts = row.timeouts if recent else 0
         mostly = calls >= MIN_CALLS and timeouts >= TIMEOUT_SHARE * calls
-        if mostly or (row.consecutive_timeouts or 0) >= STREAK:
+        # review M-24: an old streak (the source hasn't been asked since)
+        # is not a current problem
+        last_timeout = _aware(row.last_timeout_at)
+        streak = (
+            (row.consecutive_timeouts or 0) >= STREAK
+            and last_timeout is not None and now - last_timeout <= WINDOW
+        )
+        if mostly or streak:
             out.append(Suggestion(
                 row.source_name, timeouts, calls, row.consecutive_timeouts or 0,
                 row.last_timeout_series or "",

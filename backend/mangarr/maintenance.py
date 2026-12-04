@@ -262,7 +262,16 @@ def apply_pending_restore() -> bool:
             for name in wanted:
                 archive.extract(name, work)
         _check_database(work / DB_NAME)
-    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+        # come back paused so the restored state can be reviewed before any
+        # download starts — written into the staged copy before it is swapped
+        # in, so no crash can publish an unpaused restore (review M-02)
+        conn = sqlite3.connect(work / DB_NAME)
+        try:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('queue_paused', 'true')")
+            conn.commit()
+        finally:
+            conn.close()
+    except (ValueError, OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
         shutil.rmtree(work, ignore_errors=True)
         log.error("staged restore could not be unpacked, keeping the current database: %s", exc)
         pending.rename(pending.with_suffix(".rejected"))
@@ -285,14 +294,6 @@ def apply_pending_restore() -> bool:
             os.replace(work / name, config.data_dir / name)
     shutil.rmtree(work, ignore_errors=True)
     pending.unlink()
-    # come back paused so the restored state can be reviewed before any
-    # download starts
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('queue_paused', 'true')")
-        conn.commit()
-    finally:
-        conn.close()
     log.warning("database restored from backup; the queue is paused until resumed")
     return True
 
