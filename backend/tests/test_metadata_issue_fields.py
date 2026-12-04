@@ -72,7 +72,8 @@ async def test_setting_volume_cannot_lock_an_unnumbered_archive_out_of_the_edito
         ("2147483648", "2147483648", {"volume", "page_count"}),
         ("\u00a01", "\u0661", {"volume", "page_count"}),
         ("\t ", " \n", {"volume", "page_count"}),
-        ("", "", set()),
+        # an empty Volume is no tag at all: the verified (viz) volume is offered
+        ("", "", {"volume"}),
         ("\t +0001\n", " +001 ", set()),
     ],
 )
@@ -96,7 +97,8 @@ def test_volume_and_page_count_require_xml_schema_integers(tmp_path, volume, pag
         if candidate.field == "page_count":
             assert candidate.suggested_value == "1"
         else:
-            assert candidate.kind == "comicinfo_volume_invalid"
+            expected_kind = "comicinfo_volume_missing" if volume == "" else "comicinfo_volume_invalid"
+            assert candidate.kind == expected_kind
 
 
 @pytest.mark.parametrize("field", ["volume", "page_count"])
