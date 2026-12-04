@@ -605,6 +605,35 @@ function parseLibraryMap(raw: string | undefined): Record<string, number> {
   }
 }
 
+/** Fork: log in to MangaDex with the credentials as typed (saved secrets
+ * stand in for masked fields) and show the account it reached. */
+function MangaDexTest({ form }: { form: SettingsType }) {
+  const [result, setResult] = useState("");
+  const test = useMutation({
+    mutationFn: () =>
+      api.post<{ ok: boolean; username: string }>("/settings/mangadex/test", {
+        client_id: form.mangadex_client_id ?? "",
+        client_secret: form.mangadex_client_secret ?? "",
+        username: form.mangadex_username ?? "",
+        password: form.mangadex_password ?? "",
+      }),
+    onMutate: () => setResult(""),
+    onSuccess: (d) => setResult(`✔ Logged in to MangaDex as ${d.username}`),
+    onError: (e) => setResult(`✖ ${(e as Error).message}`),
+  });
+  return (
+    <div className="form-row">
+      <label></label>
+      <div>
+        <button className="btn" type="button" disabled={test.isPending} onClick={() => test.mutate()}>
+          {test.isPending ? "Testing…" : "Test login"}
+        </button>
+        {result && <div className="section-hint" style={{ marginTop: 6 }}>{result}</div>}
+      </div>
+    </div>
+  );
+}
+
 function parsePathMap(raw: string | undefined): Record<string, string> {
   if (!raw) return {};
   try {
@@ -1175,6 +1204,7 @@ export default function Settings() {
             <label>Language</label>
             {text("mangadex_language")}
           </div>
+          <MangaDexTest form={form} />
         </div>
 
         {(form.qbittorrent_enabled === "true" || (form.torznab_indexers ?? "[]") !== "[]") ? (

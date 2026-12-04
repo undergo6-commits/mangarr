@@ -482,6 +482,13 @@ class WebhookTestIn(BaseModel):
     secret: str = ""
 
 
+class MangaDexTestIn(BaseModel):
+    client_id: str = ""
+    client_secret: str = ""
+    username: str = ""
+    password: str = ""
+
+
 class KavitaTestIn(BaseModel):
     url: str
     api_key: str = ""
