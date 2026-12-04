@@ -27,6 +27,7 @@ async def start() -> None:
     async with session_scope() as session:
         raw = await settings_service.get(session, "monitor_interval_minutes")
         raw_lists = await settings_service.get(session, "import_list_sync_hours")
+        qbittorrent_on = await settings_service.get(session, "qbittorrent_enabled") == "true"
     try:
         list_hours = max(1, int(raw_lists))
     except (TypeError, ValueError):
@@ -56,6 +57,9 @@ async def start() -> None:
     scheduler.add_job(
         sync_qbittorrent, "interval", seconds=8,
         id="qbt_sync", max_instances=1, coalesce=True,
+        # Fork (roadmap A-04): paused while qBittorrent is off; turning it on
+        # in Settings resumes it (set_qbittorrent_sync)
+        **({} if qbittorrent_on else {"next_run_time": None}),
     )
     scheduler.add_job(
         monitor_all, "interval", minutes=interval,
@@ -108,6 +112,17 @@ def reschedule_import_lists(hours: int) -> None:
     if scheduler.running and scheduler.get_job("import_lists"):
         scheduler.reschedule_job("import_lists", trigger="interval", hours=max(1, hours))
         log.info("Import lists rescheduled to every %d h", hours)
+
+
+def set_qbittorrent_sync(enabled: bool) -> None:
+    """Fork (roadmap A-04): run the 8-second qBittorrent sync only while
+    qBittorrent is enabled."""
+    if scheduler.running and scheduler.get_job("qbt_sync"):
+        if enabled:
+            scheduler.resume_job("qbt_sync")
+        else:
+            scheduler.pause_job("qbt_sync")
+        log.info("qBittorrent sync %s", "resumed" if enabled else "paused")
 
 
 def shutdown() -> None:

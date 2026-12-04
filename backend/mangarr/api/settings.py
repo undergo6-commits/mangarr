@@ -72,6 +72,10 @@ async def update_settings(
         from ..jobs.scheduler import reschedule_monitor
 
         reschedule_monitor(int(to_save["monitor_interval_minutes"]))
+    if "qbittorrent_enabled" in to_save:
+        from ..jobs.scheduler import set_qbittorrent_sync
+
+        set_qbittorrent_sync(to_save["qbittorrent_enabled"] == "true")
     if "import_list_sync_hours" in to_save:
         from ..jobs.scheduler import reschedule_import_lists
 

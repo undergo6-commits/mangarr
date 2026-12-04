@@ -355,6 +355,8 @@ const CONTENT_SOURCES = new Set([
   "toonily",
 ]);
 
+const TORRENT_SOURCES = new Set(["nyaa"]);
+
 function orderedSourceNames(form: SettingsType): string[] {
   const known = Object.keys(form)
     .filter(
@@ -385,19 +387,32 @@ export function SourcePriority({
   setForm: (f: SettingsType) => void;
 }) {
   const order = orderedSourceNames(form);
+  // Fork (roadmap A-05/A-08): torrent indexers only matter with qBittorrent
+  // on, and per-source proxy switches only once a proxy address is set. A
+  // row or switch that is still switched on always stays visible.
+  const torrentsOn = form.qbittorrent_enabled === "true";
+  const proxyConfigured = Boolean((form.download_proxy_url ?? "").trim());
+  const visible = order.filter(
+    (name) => !TORRENT_SOURCES.has(name) || torrentsOn || form[`source_${name}_enabled`] === "true",
+  );
 
   const move = (index: number, delta: number) => {
-    const next = [...order];
+    // swap with the neighbouring *visible* row; hidden rows keep their place
     const target = index + delta;
-    if (target < 0 || target >= next.length) return;
-    [next[index], next[target]] = [next[target], next[index]];
+    if (target < 0 || target >= visible.length) return;
+    const next = [...order];
+    const a = next.indexOf(visible[index]);
+    const b = next.indexOf(visible[target]);
+    [next[a], next[b]] = [next[b], next[a]];
     setForm({ ...form, source_priority: next.join(",") });
   };
 
   return (
     <div className="priority-list">
-      {order.map((name, i) => {
+      {visible.map((name, i) => {
         const enabled = form[`source_${name}_enabled`] === "true";
+        const proxyOn =
+          form[`source_${name}_proxy_mode`] === "all" || form[`source_${name}_proxy_enabled`] === "true";
         return (
           <div className={`priority-row${enabled ? "" : " disabled"}`} key={name}>
             <span className="priority-rank">{i + 1}</span>
@@ -407,7 +422,7 @@ export function SourcePriority({
               </button>
               <button
                 className="btn icon-btn"
-                disabled={i === order.length - 1}
+                disabled={i === visible.length - 1}
                 onClick={() => move(i, 1)}
                 title="Lower priority"
               >
@@ -416,7 +431,7 @@ export function SourcePriority({
             </span>
             <span className="priority-name">{SOURCE_LABELS[name] ?? name}</span>
             <span className="priority-hint">{SOURCE_HINTS[name] ?? ""}</span>
-            {CONTENT_SOURCES.has(name) && (
+            {CONTENT_SOURCES.has(name) && (proxyConfigured || proxyOn) && (
               <span className="priority-toggle priority-proxy-toggle" title="Proxy chapter page/image downloads">
                 <span>Proxy</span>
                 <Toggle
@@ -1114,8 +1129,24 @@ export default function Settings() {
           savedUrl={saved.suwayomi_url ?? ""}
         />
 
-        <ProxySettings form={form} setForm={setForm} set={set} />
-        <SourceRequestProxySettings form={form} set={set} />
+        {/* Fork (roadmap A-08): folded away until a proxy is in use */}
+        <details
+          className="settings-collapsible"
+          open={
+            Boolean((form.download_proxy_url ?? "").trim()) ||
+            Object.keys(form).some(
+              (key) =>
+                (key.endsWith("_proxy_enabled") && form[key] === "true") ||
+                (key.endsWith("_proxy_mode") && form[key] === "all"),
+            )
+          }
+        >
+          <summary className="section-hint" style={{ cursor: "pointer", margin: "12px 0" }}>
+            Proxy settings (not in use — expand to set one up)
+          </summary>
+          <ProxySettings form={form} setForm={setForm} set={set} />
+          <SourceRequestProxySettings form={form} set={set} />
+        </details>
 
         <div className="settings-section">
           <h3>MangaDex Account</h3>
@@ -1146,7 +1177,13 @@ export default function Settings() {
           </div>
         </div>
 
-        <TorznabSettings form={form} setForm={setForm} />
+        {(form.qbittorrent_enabled === "true" || (form.torznab_indexers ?? "[]") !== "[]") ? (
+          <TorznabSettings form={form} setForm={setForm} />
+        ) : (
+          <p className="section-hint">
+            Torrent options (Nyaa, Torznab indexers) appear once qBittorrent is enabled below.
+          </p>
+        )}
 
         <div className="settings-section">
           <h3>Download Client — qBittorrent</h3>
