@@ -6,7 +6,7 @@ import respx
 from httpx import Response
 
 from mangarr import kavita
-from mangarr.kavita import KavitaError, KavitaLibrary, ScanRequest
+from mangarr.kavita import KavitaError, KavitaLibrary
 
 BASE = "http://kavita.test"
 
@@ -24,17 +24,6 @@ ENABLED = {
     "kavita_scan_mode": "series",
     "kavita_library_map": "",
 }
-
-
-@pytest.fixture(autouse=True)
-def _reset_pending():
-    kavita._pending.clear()
-    kavita._last_scanned.clear()
-    kavita._flush_task = None
-    yield
-    kavita._pending.clear()
-    kavita._last_scanned.clear()
-    kavita._flush_task = None
 
 
 def mock_auth():
@@ -195,117 +184,6 @@ async def test_explicit_mapping_wins_over_path_match():
         await client.close()
 
 
-# ------------------------------------------------------------------ scanning
-
-@respx.mock
-async def test_known_series_gets_a_partial_scan():
-    mock_auth()
-    mock_libraries()
-    respx.get(f"{BASE}/api/Search/search").mock(return_value=Response(200, json={
-        "series": [{"seriesId": 105, "name": "One-Punch Man", "libraryId": 3}]
-    }))
-    series_scan = respx.post(f"{BASE}/api/Series/scan").mock(return_value=Response(200))
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-    await kavita.run_scans(ENABLED, {ScanRequest(1, "/data/manga", ("One-Punch Man",))})
-    assert series_scan.called
-    assert not lib_scan.called
-
-
-@respx.mock
-async def test_series_kavita_has_never_seen_falls_back_to_a_library_scan():
-    mock_auth()
-    mock_libraries()
-    respx.get(f"{BASE}/api/Search/search").mock(
-        return_value=Response(200, json={"series": []})
-    )
-    series_scan = respx.post(f"{BASE}/api/Series/scan").mock(return_value=Response(200))
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-    await kavita.run_scans(ENABLED, {ScanRequest(1, "/data/manga", ("Brand New Series",))})
-    assert not series_scan.called
-    assert lib_scan.calls[0].request.url.params["libraryId"] == "3"
-
-
-@respx.mock
-async def test_library_mode_never_searches_or_scans_per_series():
-    mock_auth()
-    mock_libraries()
-    search = respx.get(f"{BASE}/api/Search/search").mock(return_value=Response(200, json={}))
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-    await kavita.run_scans(
-        {**ENABLED, "kavita_scan_mode": "library"},
-        {ScanRequest(1, "/data/manga", ("One-Punch Man",))},
-    )
-    assert not search.called
-    assert lib_scan.called
-
-
-@respx.mock
-async def test_a_library_scan_subsumes_series_scans_in_that_library():
-    mock_auth()
-    mock_libraries()
-    # "Known" resolves; "New" does not, forcing a scan of the whole library
-    def search(request):
-        query = request.url.params["queryString"]
-        return Response(200, json={
-            "series": [{"seriesId": 105, "name": "Known", "libraryId": 3}]
-            if query == "Known" else []
-        })
-
-    respx.get(f"{BASE}/api/Search/search").mock(side_effect=search)
-    series_scan = respx.post(f"{BASE}/api/Series/scan").mock(return_value=Response(200))
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-    await kavita.run_scans(ENABLED, {
-        ScanRequest(1, "/data/manga", ("Known",)),
-        ScanRequest(1, "/data/manga", ("New",)),
-    })
-    assert lib_scan.call_count == 1
-    assert not series_scan.called
-
-
-@respx.mock
-async def test_unmappable_root_folder_scans_nothing():
-    mock_auth()
-    mock_libraries()
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-    await kavita.run_scans(ENABLED, {ScanRequest(9, "/nowhere/at/all", ("X",))})
-    assert not lib_scan.called
-
-
-# ------------------------------------------------------------------ notify
-
-@respx.mock
-async def test_notify_import_debounces_a_burst_into_one_scan(monkeypatch):
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    mock_auth()
-    mock_libraries()
-    respx.get(f"{BASE}/api/Search/search").mock(
-        return_value=Response(200, json={"series": []})
-    )
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-    for _ in range(20):
-        kavita.notify_import(ENABLED, 1, "/data/manga", ["One-Punch Man"])
-    await asyncio.sleep(0.3)
-    assert lib_scan.call_count == 1
-
-
-async def test_notify_import_disabled_schedules_nothing():
-    # would raise on an unmocked request if it tried to reach the network
-    kavita.notify_import({**ENABLED, "kavita_enabled": "false"}, 1, "/data/manga", ["X"])
-    kavita.notify_import({**ENABLED, "kavita_url": ""}, 1, "/data/manga", ["X"])
-    kavita.notify_import({**ENABLED, "kavita_api_key": ""}, 1, "/data/manga", ["X"])
-    kavita.notify_import(ENABLED, 1, "", ["X"])
-    await asyncio.sleep(0.01)
-    assert not kavita._pending
-
-
-@respx.mock
-async def test_unreachable_kavita_never_raises_into_the_import_path(monkeypatch, caplog):
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    respx.post(f"{BASE}/api/Plugin/authenticate").mock(return_value=Response(500))
-    kavita.notify_import(ENABLED, 1, "/data/manga", ["One-Punch Man"])
-    await asyncio.sleep(0.3)
-    assert "Kavita scan request failed" in caplog.text
-
 
 # ---------------------------------------------------------------- validation
 
@@ -325,99 +203,6 @@ def test_validate_settings_requires_a_usable_connection_when_enabled():
     with pytest.raises(ValueError, match="JSON object"):
         kavita.validate_settings({**ENABLED, "kavita_library_map": "[1]"})
 
-
-# ------------------------------------------------- wiring into the import path
-
-@respx.mock
-async def test_import_path_notifies_kavita_with_the_series_own_names(monkeypatch):
-    """tasks._notify_kavita is what downloads actually call: it must hand over
-    the series' root folder and the names Kavita reads from mangarr's files."""
-    from mangarr.jobs import tasks
-    from mangarr.models import RootFolder, Series
-
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    mock_auth()
-    mock_libraries()
-    search = respx.get(f"{BASE}/api/Search/search").mock(
-        return_value=Response(200, json={"series": []})
-    )
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-
-    series = Series(
-        id=1, title="Spy x Family", folder_name="Spy x Family (2019)",
-        alt_titles="SPY×FAMILY\nスパイファミリー", root_folder_id=1,
-    )
-    series.root_folder = RootFolder(id=1, path="/library/manga")
-    tasks._notify_kavita(ENABLED, series)
-    await asyncio.sleep(0.3)
-
-    queried = {call.request.url.params["queryString"] for call in search.calls}
-    assert queried == {"Spy x Family", "Spy x Family (2019)"}
-    # /library/manga matched Kavita's /data/manga on the folder name
-    assert lib_scan.calls[0].request.url.params["libraryId"] == "3"
-
-
-@respx.mock
-async def test_import_path_notifies_kavita_with_provider_title(monkeypatch):
-    from mangarr.jobs import tasks
-    from mangarr.models import RootFolder, Series
-
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    mock_auth()
-    mock_libraries()
-    search = respx.get(f"{BASE}/api/Search/search").mock(
-        return_value=Response(200, json={"series": []})
-    )
-    respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
-
-    series = Series(
-        id=2, title="Frieren: Beyond Journey's End", provider_title="Sousou no Frieren",
-        folder_name="Frieren", alt_titles="葬送のフリーレン", root_folder_id=1,
-    )
-    series.root_folder = RootFolder(id=1, path="/library/manga")
-    tasks._notify_kavita(ENABLED, series)
-    await asyncio.sleep(0.3)
-
-    queried = {call.request.url.params["queryString"] for call in search.calls}
-    assert queried == {"Frieren: Beyond Journey's End", "Frieren", "Sousou no Frieren"}
-
-
-async def test_series_without_a_root_folder_notifies_nothing():
-    from mangarr.jobs import tasks
-    from mangarr.models import Series
-
-    # would hit the unmocked network if it scheduled anything
-    tasks._notify_kavita(ENABLED, Series(id=1, title="X", folder_name="X", alt_titles=""))
-    await asyncio.sleep(0.01)
-    assert not kavita._pending
-
-
-@respx.mock
-async def test_an_import_arriving_during_a_scan_is_not_dropped(monkeypatch):
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    mock_auth()
-    mock_libraries()
-    respx.get(f"{BASE}/api/Search/search").mock(
-        return_value=Response(200, json={"series": []})
-    )
-    scanning = asyncio.Event()
-    release = asyncio.Event()
-
-    async def slow_scan(request):
-        scanning.set()
-        await release.wait()
-        return Response(200)
-
-    lib_scan = respx.post(f"{BASE}/api/Library/scan").mock(side_effect=slow_scan)
-
-    kavita.notify_import(ENABLED, 1, "/data/manga", ["First"])
-    await asyncio.wait_for(scanning.wait(), 1)
-    # a second import lands mid-scan, so the timer that would have batched it
-    # has already fired and drained the pending set
-    kavita.notify_import(ENABLED, 2, "/data/comics/DC", ["Second"])
-    release.set()
-    await asyncio.sleep(0.4)
-    assert {call.request.url.params["libraryId"] for call in lib_scan.calls} == {"3", "5"}
 
 
 @respx.mock
@@ -466,91 +251,335 @@ def _berserk_kavita(scans: list):
     return respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
 
 
+
+def test_validate_settings_checks_the_path_map():
+    kavita.validate_settings({**ENABLED, "kavita_path_map": '{"1": "Z:\\\\Manga"}'})
+    with pytest.raises(ValueError, match="kavita_path_map must be valid JSON"):
+        kavita.validate_settings({**ENABLED, "kavita_path_map": "{oops"})
+
+
+# ------------------------------------------- library ties and Kavita paths
+
+def test_two_equally_good_library_matches_are_refused():
+    # review KAV-07: guessing between them could scan the wrong library
+    libs = [KavitaLibrary(1, "A", ["/a/manga"]), KavitaLibrary(2, "B", ["/b/manga"])]
+    assert kavita.match_library(libs, "/data/manga") is None
+    # a longer shared tail still decides
+    libs.append(KavitaLibrary(3, "C", ["/x/data/manga"]))
+    assert kavita.match_library(libs, "/data/manga").id == 3
+
+
+def test_kavita_series_folder_uses_map_then_library_folder():
+    lib = KavitaLibrary(3, "Manga", ["/data/manga"])
+    assert kavita.kavita_series_folder(ENABLED, 1, "/mnt/smb/manga", "One Piece", lib) == "/data/manga/One Piece"
+    mapped = {**ENABLED, "kavita_path_map": '{"1": "Z:\\\\ArrTest\\\\Manga"}'}
+    assert kavita.kavita_series_folder(mapped, 1, "/mnt/smb/manga", "One Piece", lib) == "Z:/ArrTest/Manga/One Piece"
+    # an explicitly mapped library with one unrelated folder still works
+    other = KavitaLibrary(4, "Other", ["/srv/stuff"])
+    assert kavita.kavita_series_folder(ENABLED, 1, "/mnt/smb/manga", "X", other) == "/srv/stuff/X"
+    assert kavita.kavita_series_folder(ENABLED, 1, "/mnt/smb/manga", "X", None) is None
+
+
 @respx.mock
-async def test_a_new_series_never_scans_the_series_its_alternate_title_names(monkeypatch):
-    """Kavita has not seen "Berserk of Gluttony" yet; its alternate title
-    "Berserk" names a different series that must not be scanned instead."""
-    from mangarr.jobs import tasks
-    from mangarr.models import RootFolder, Series
+async def test_find_series_by_folder_sends_the_folder_filter_and_falls_back_on_errors():
+    mock_auth()
+    route = respx.post(f"{BASE}/api/Series/v2").mock(side_effect=[
+        Response(200, json=[{"id": 42, "libraryId": 3, "name": "X"}]),
+        Response(400),
+    ])
+    client = kavita.KavitaClient(BASE, "key")
+    try:
+        assert await client.find_series_by_folder(3, "/data/manga/X") == 42
+        assert await client.find_series_by_folder(3, "/data/manga/Y") is None
+    finally:
+        await client.close()
+    body = json.loads(route.calls[0].request.content)
+    assert body["statements"] == [{"field": 24, "comparison": 0, "value": "/data/manga/X"}]
 
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
+
+# ------------------------------------------------ persistent scan queue
+
+from datetime import timedelta  # noqa: E402
+
+from sqlalchemy import select, update  # noqa: E402
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
+
+from mangarr import kavita_sync  # noqa: E402
+from mangarr.models import Base, KavitaSync, RootFolder, Series  # noqa: E402
+
+
+@pytest.fixture
+async def maker(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'kavita.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    made = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(kavita_sync, "session_scope", made)
+    settings = dict(ENABLED)
+
+    async def get_all(session):
+        return dict(settings)
+
+    monkeypatch.setattr(kavita_sync.settings_service, "get_all", get_all)
+    kavita_sync._library_scanned_at.clear()
+    async with made() as session:
+        session.add(RootFolder(id=1, path="/data/manga"))
+        await session.commit()
+    yield made
+    kavita_sync._library_scanned_at.clear()
+    await engine.dispose()
+
+
+async def add_series(maker, title: str, **extra) -> int:
+    async with maker() as session:
+        series = Series(title=title, sort_title=title.lower(), folder_name=title, root_folder_id=1, **extra)
+        session.add(series)
+        await session.commit()
+        return series.id
+
+
+async def make_due(maker):
+    async with maker() as session:
+        await session.execute(update(KavitaSync).values(due_at=kavita_sync.utcnow() - timedelta(minutes=1)))
+        await session.commit()
+
+
+async def row(maker, series_id: int) -> KavitaSync:
+    async with maker() as session:
+        return await session.get(KavitaSync, series_id)
+
+
+def kavita_with(series_by_folder: dict[str, int], search: list[dict] | None = None):
+    """Kavita library 3 at /data/manga; the folder lookup answers from
+    `series_by_folder`, title search from `search`."""
+    mock_auth()
+    mock_libraries()
     scans: list[int] = []
-    lib_scan = _berserk_kavita(scans)
-    series = Series(
-        id=1, title="Berserk of Gluttony", folder_name="Berserk of Gluttony",
-        alt_titles="Boushoku no Berserk\nBerserk", root_folder_id=1,
-    )
-    series.root_folder = RootFolder(id=1, path="/data/manga")
-    tasks._notify_kavita(ENABLED, series)
-    await asyncio.sleep(0.3)
-    assert scans == []
-    assert lib_scan.calls[0].request.url.params["libraryId"] == "3"
+
+    def by_folder(request):
+        value = json.loads(request.content)["statements"][0]["value"]
+        found = series_by_folder.get(value)
+        return Response(200, json=[{"id": found, "libraryId": 3}] if found else [])
+
+    def series_scan(request):
+        scans.append(json.loads(request.content)["seriesId"])
+        return Response(200)
+
+    respx.post(f"{BASE}/api/Series/v2").mock(side_effect=by_folder)
+    respx.get(f"{BASE}/api/Search/search").mock(return_value=Response(200, json={"series": search or []}))
+    respx.post(f"{BASE}/api/Series/scan").mock(side_effect=series_scan)
+    library = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
+    return scans, library
 
 
 @respx.mock
-async def test_similar_titles_in_search_results_pick_the_exact_series():
-    scans: list[int] = []
-    _berserk_kavita(scans)
-    await kavita.run_scans(ENABLED, {ScanRequest(1, "/data/manga", ("Berserk",))})
+async def test_one_import_scans_only_its_series(maker):
+    sid = await add_series(maker, "One-Punch Man")
+    scans, library = kavita_with({"/data/manga/One-Punch Man": 42})
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    assert scans == [42] and library.call_count == 0
+    state = await row(maker, sid)
+    assert not state.pending and state.kavita_series_id == 42 and state.last_scan_kind == "series"
+
+
+@respx.mock
+async def test_a_hundred_imports_make_one_scan(maker):
+    sid = await add_series(maker, "Dandadan")
+    scans, _ = kavita_with({"/data/manga/Dandadan": 7})
+    for _ in range(100):
+        await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    await kavita_sync.process_queue()
     assert scans == [7]
 
 
 @respx.mock
-async def test_chapters_arriving_slower_than_the_debounce_scan_once(monkeypatch):
-    """A direct queue finishes a chapter every ~40s — longer than the debounce
-    window — and must not request a scan per chapter (scaled down here)."""
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    monkeypatch.setattr(kavita, "RESCAN_SECONDS", 1.5)
-    scans: list[int] = []
-    _berserk_kavita(scans)
-    for _ in range(5):
-        kavita.notify_import(ENABLED, 1, "/data/manga", ["Kagurabachi"])
-        await asyncio.sleep(0.15)
-    await asyncio.sleep(0.3)
-    # the first chapter is scanned promptly, the rest wait for the rescan floor
-    assert scans == [9]
-    await asyncio.sleep(1.0)
+async def test_remembered_id_skips_the_lookup(maker):
+    sid = await add_series(maker, "Kagurabachi")
+    scans, _ = kavita_with({"/data/manga/Kagurabachi": 9})
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    await kavita_sync.request_scan(sid, immediate=True)
+    await kavita_sync.process_queue()
     assert scans == [9, 9]
+    folder_calls = [c for c in respx.calls if c.request.url.path == "/api/Series/v2"]
+    assert len(folder_calls) == 1
 
 
 @respx.mock
-async def test_each_import_restarts_the_debounce(monkeypatch):
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.2)
+async def test_failed_scan_survives_a_restart_and_resumes(maker):
+    sid = await add_series(maker, "Chainsaw Man")
+    mock_auth()
+    respx.get(f"{BASE}/api/Library/libraries").mock(side_effect=[Response(503), Response(200, json=LIBRARIES_BODY)])
+    respx.post(f"{BASE}/api/Series/v2").mock(return_value=Response(200, json=[{"id": 5, "libraryId": 3}]))
+    series_scan = respx.post(f"{BASE}/api/Series/scan").mock(return_value=Response(200))
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    state = await row(maker, sid)
+    assert state.pending and state.attempts == 1 and "503" in state.last_error
+    # "restart": nothing in memory, the row is all there is
+    kavita_sync._library_scanned_at.clear()
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    state = await row(maker, sid)
+    assert not state.pending and state.attempts == 0 and state.last_error == ""
+    assert series_scan.call_count == 1
+
+
+def test_backoff_grows_and_is_capped():
+    assert kavita_sync.backoff(1) == timedelta(minutes=1)
+    assert kavita_sync.backoff(2) == timedelta(minutes=2)
+    assert kavita_sync.backoff(50) == timedelta(hours=1)
+
+
+@respx.mock
+async def test_new_series_library_scans_are_rate_limited(maker):
+    first = await add_series(maker, "New One")
+    second = await add_series(maker, "New Two")
+    third = await add_series(maker, "New Three")
+    _, library = kavita_with({})
+    # two new series in one pass: one library scan covers both
+    await kavita_sync.request_scan(first)
+    await kavita_sync.request_scan(second)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    assert library.call_count == 1
+    assert not (await row(maker, first)).pending and not (await row(maker, second)).pending
+    # another new series minutes later waits for the 10-minute window
+    await kavita_sync.request_scan(third)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    assert library.call_count == 1
+    waiting = await row(maker, third)
+    assert waiting.pending and not waiting.last_error
+    assert kavita_sync._aware(waiting.due_at) > kavita_sync.utcnow() + timedelta(minutes=5)
+
+
+@respx.mock
+async def test_no_scan_while_the_series_files_are_being_written(maker):
+    from mangarr.jobs import tasks
+
+    sid = await add_series(maker, "Busy")
+    scans, library = kavita_with({"/data/manga/Busy": 3})
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    async with tasks.series_lock(sid):
+        await kavita_sync.process_queue()
+    assert scans == [] and library.call_count == 0
+    assert (await row(maker, sid)).pending
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    assert scans == [3]
+
+
+async def test_continuous_imports_cannot_postpone_the_scan_forever(maker):
+    sid = await add_series(maker, "Steady")
+    await kavita_sync.request_scan(sid)
+    async with maker() as session:
+        state = await session.get(KavitaSync, sid)
+        state.first_requested_at = kavita_sync.utcnow() - timedelta(seconds=kavita_sync.MAX_DEFER_SECONDS - 2)
+        await session.commit()
+    await kavita_sync.request_scan(sid)  # yet another import
+    due = kavita_sync._aware((await row(maker, sid)).due_at)
+    assert due - kavita_sync.utcnow() < timedelta(seconds=kavita_sync.DEBOUNCE_SECONDS)
+
+
+@respx.mock
+async def test_an_import_during_a_scan_keeps_the_row_pending(maker, monkeypatch):
+    sid = await add_series(maker, "Racing")
+    mock_auth()
+    mock_libraries()
+    respx.post(f"{BASE}/api/Series/v2").mock(return_value=Response(200, json=[{"id": 8, "libraryId": 3}]))
+    respx.post(f"{BASE}/api/Series/scan").mock(return_value=Response(200))
+    real_scan = kavita.KavitaClient.scan_series
+
+    async def import_lands(self, *args, **kwargs):
+        await kavita_sync.request_scan(sid)  # a chapter lands mid-scan
+        return await real_scan(self, *args, **kwargs)
+
+    monkeypatch.setattr(kavita.KavitaClient, "scan_series", import_lands)
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    assert (await row(maker, sid)).pending
+
+
+@respx.mock
+async def test_a_stale_remembered_id_is_looked_up_again(maker):
+    sid = await add_series(maker, "Renumbered")
+    mock_auth()
+    mock_libraries()
+    respx.post(f"{BASE}/api/Series/scan").mock(return_value=Response(404))
+    async with maker() as session:
+        session.add(KavitaSync(series_id=sid, kavita_library_id=3, kavita_series_id=99,
+                               pending=True, generation=1, attempts=0,
+                               due_at=kavita_sync.utcnow() - timedelta(minutes=1)))
+        await session.commit()
+    await kavita_sync.process_queue()
+    state = await row(maker, sid)
+    assert state.kavita_series_id is None and state.attempts == 1 and state.pending
+
+
+@respx.mock
+async def test_ambiguous_library_is_reported_not_guessed(maker):
+    sid = await add_series(maker, "Anything")
+    mock_auth()
+    respx.get(f"{BASE}/api/Library/libraries").mock(return_value=Response(200, json=[
+        {"id": 1, "name": "A", "folders": ["/a/manga"]},
+        {"id": 2, "name": "B", "folders": ["/b/manga"]},
+    ]))
+    library = respx.post(f"{BASE}/api/Library/scan").mock(return_value=Response(200))
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    await kavita_sync.process_queue()
+    state = await row(maker, sid)
+    assert library.call_count == 0 and "map it in Settings" in state.last_error
+
+
+@respx.mock
+async def test_a_new_series_never_scans_the_series_its_alternate_title_names(maker):
+    """Kavita has not seen "Berserk of Gluttony" yet; its alternate title
+    "Berserk" names a different series that must not be scanned instead."""
     scans: list[int] = []
-    _berserk_kavita(scans)
-    for _ in range(4):
-        kavita.notify_import(ENABLED, 1, "/data/manga", ["Kagurabachi"])
-        await asyncio.sleep(0.1)
-    # 0.4s since the first import, but only 0.1s since the last
+    lib_scan = _berserk_kavita(scans)
+    respx.post(f"{BASE}/api/Series/v2").mock(return_value=Response(200, json=[]))
+    sid = await add_series(maker, "Berserk of Gluttony", alt_titles="Boushoku no Berserk\nBerserk")
+    await kavita_sync.request_scan(sid)
+    await make_due(maker)
+    await kavita_sync.process_queue()
     assert scans == []
-    await asyncio.sleep(0.4)
-    assert scans == [9]
+    assert lib_scan.calls[0].request.url.params["libraryId"] == "3"
 
 
-@respx.mock
-async def test_distinct_series_are_each_scanned_once(monkeypatch):
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    scans: list[int] = []
-    _berserk_kavita(scans)
-    for _ in range(3):
-        kavita.notify_import(ENABLED, 1, "/data/manga", ["Kagurabachi"])
-        kavita.notify_import(ENABLED, 1, "/data/manga", ["Dandadan"])
-        await asyncio.sleep(0.01)
-    await asyncio.sleep(0.3)
-    assert sorted(scans) == [9, 10]
+async def test_notify_does_nothing_when_kavita_is_off(maker):
+    kavita_sync.notify({**ENABLED, "kavita_enabled": "false"}, 1)
+    await asyncio.sleep(0.05)
+    async with maker() as session:
+        assert (await session.scalars(select(KavitaSync))).all() == []
 
 
-@respx.mock
-async def test_the_rescan_floor_does_not_delay_other_series(monkeypatch):
-    monkeypatch.setattr(kavita, "DEBOUNCE_SECONDS", 0.05)
-    monkeypatch.setattr(kavita, "RESCAN_SECONDS", 60.0)
-    scans: list[int] = []
-    _berserk_kavita(scans)
-    kavita.notify_import(ENABLED, 1, "/data/manga", ["Kagurabachi"])
-    await asyncio.sleep(0.2)
-    # Kagurabachi is held back by the floor; Dandadan arrives while it waits
-    kavita.notify_import(ENABLED, 1, "/data/manga", ["Kagurabachi"])
+async def test_notify_never_raises_into_the_import_path(maker, monkeypatch, caplog):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(kavita_sync, "request_scan", broken)
+    kavita_sync.notify(ENABLED, 1)
+    await asyncio.sleep(0.05)
+    assert "could not queue a Kavita scan" in caplog.text
+
+
+async def test_import_path_queues_the_series(maker):
+    from mangarr.jobs import tasks
+
+    sid = await add_series(maker, "Queued")
+    async with maker() as session:
+        series = await tasks._load_series(session, sid)
+    tasks._notify_kavita(ENABLED, series)
     await asyncio.sleep(0.1)
-    kavita.notify_import(ENABLED, 1, "/data/manga", ["Dandadan"])
-    await asyncio.sleep(0.3)
-    assert scans == [9, 10]
+    state = await row(maker, sid)
+    assert state.pending and state.reason == "import"

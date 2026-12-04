@@ -16,6 +16,7 @@ from ..models import (
     Download,
     DownloadStatus,
     HistoryEvent,
+    KavitaSync,
     LibraryIssue,
     Series,
     SeriesFolder,
@@ -93,6 +94,11 @@ async def cleanup(retention_days: int) -> dict[str, int]:
         )).rowcount
         removed["orphaned_folders"] = (await session.execute(
             delete(SeriesFolder).where(SeriesFolder.series_id.not_in(series_ids))
+        )).rowcount
+        # Fork: Kavita scan rows of deleted series (their files were kept,
+        # so there is nothing left for Kavita to be told)
+        removed["orphaned_kavita_scans"] = (await session.execute(
+            delete(KavitaSync).where(KavitaSync.series_id.not_in(series_ids))
         )).rowcount
         await session.commit()
     total = sum(removed.values())

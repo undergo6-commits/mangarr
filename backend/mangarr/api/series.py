@@ -354,7 +354,7 @@ async def edit_series_bulk(body: SeriesEditorIn, session: AsyncSession = Depends
                 continue
             if moved:
                 out.moved += 1
-                _notify_kavita(values, series)
+                _notify_kavita(values, series, "moved")
         else:
             _apply_monitoring(series, body.monitored, body.monitor_mode, body.monitor_from)
         out.updated += 1

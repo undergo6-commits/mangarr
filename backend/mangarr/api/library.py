@@ -229,6 +229,10 @@ async def rename_apply(
         if await relocate_archive_issues(session, series_id, renamed):
             await detect_series_issues(session, series)
         await session.commit()
+    if renamed:
+        # Fork (KR-11): Kavita sees renamed files only after a rescan
+        from .. import kavita_sync
+        kavita_sync.notify(await settings_service.get_all(session), series_id, "renamed")
     return [
         RenameOutcomeOut(
             current_name=o.item.current_name, new_name=o.item.new_name,

@@ -1007,6 +1007,11 @@ export default function SeriesDetail() {
   });
 
 
+  // Fork (Kavita review KR-13)
+  const kavitaRescan = useMutation({
+    mutationFn: () => api.post<{ detail: string }>(`/series/${seriesId}/kavita-rescan`),
+  });
+
   const applyResync = useMutation({
     mutationFn: (source: string) =>
       api.post<VolumeResyncResult>(`/series/${seriesId}/volumes/resync`, { source }),
@@ -1317,6 +1322,21 @@ export default function SeriesDetail() {
           disabled={scan.isPending}
         >
           {scan.isPending ? "Scanning…" : <><Icon name="scan" /> Scan Disk</>}
+        </button>
+        <button
+          className="btn"
+          title={
+            kavitaRescan.isError
+              ? (kavitaRescan.error as Error).message
+              : kavitaRescan.isSuccess
+                ? "Queued; Kavita is asked within about 15 seconds (System → Status shows progress)"
+                : "Ask Kavita to rescan this series now"
+          }
+          onClick={() => kavitaRescan.mutate()}
+          disabled={kavitaRescan.isPending}
+        >
+          <Icon name="refresh" />{" "}
+          {kavitaRescan.isPending ? "Queuing…" : kavitaRescan.isSuccess ? "Kavita scan queued" : kavitaRescan.isError ? "Kavita scan failed" : "Rescan in Kavita"}
         </button>
         <button
           className="btn"

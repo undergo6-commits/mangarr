@@ -590,6 +590,16 @@ function parseLibraryMap(raw: string | undefined): Record<string, number> {
   }
 }
 
+function parsePathMap(raw: string | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Kavita connection: credentials, scan granularity, and which Kavita library
  * each mangarr root folder feeds. Libraries come from the live server so the
  * mapping is a pick-list rather than hand-typed ids. */
@@ -640,6 +650,17 @@ function KavitaSettings({
   const libraries = tested?.libraries ?? loaded?.libraries ?? [];
   const map = parseLibraryMap(form.kavita_library_map);
 
+  const pathMap = parsePathMap(form.kavita_path_map);
+  const setKavitaPath = (rootId: number, path: string) => {
+    const next = { ...pathMap };
+    if (path.trim()) next[String(rootId)] = path;
+    else delete next[String(rootId)];
+    setForm({
+      ...form,
+      kavita_path_map: Object.keys(next).length ? JSON.stringify(next) : "",
+    });
+  };
+
   const setMapping = (rootId: number, libraryId: string) => {
     const next = { ...map };
     if (libraryId) next[String(rootId)] = Number(libraryId);
@@ -686,9 +707,10 @@ function KavitaSettings({
         </select>
       </div>
       <p className="section-hint">
-        A series scan only walks the affected series folder. Kavita cannot scan a series it has
-        never seen, so the first import for a newly added series scans its whole library — as does
-        a title Kavita holds more than once, since guessing between them could scan the wrong one.
+        A series scan only walks the affected series folder. Mangarr finds the series in Kavita by
+        its folder (else by title) and remembers it. A series Kavita has never seen needs one scan
+        of its library, at most every 10 minutes per library. Waiting and failed scans are listed
+        under System → Status and retried automatically.
       </p>
       <div className="form-row">
         <label></label>
@@ -734,8 +756,21 @@ function KavitaSettings({
               </option>
             ))}
           </select>
+          <input
+            type="text"
+            style={{ maxWidth: 220 }}
+            placeholder="Kavita's path (optional)"
+            title="How Kavita sees this folder, e.g. Z:\Manga. Leave empty to use the matched Kavita library's folder."
+            value={pathMap[String(rf.id)] ?? ""}
+            onChange={(e) => setKavitaPath(rf.id, e.target.value)}
+          />
         </div>
       ))}
+      <p className="section-hint">
+        Kavita's path is only needed if Kavita can't be found by folder: Mangarr uses it to look up
+        each series in Kavita and scan just that series. Leave it empty to use the folder of the
+        matched Kavita library.
+      </p>
     </div>
   );
 }
