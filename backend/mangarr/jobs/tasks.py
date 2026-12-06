@@ -22,6 +22,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kavita_sync, notifications, settings_service
+from .. import placeholders as placeholder_store
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -43,7 +44,12 @@ from ..chapter_metadata import (
     reconcile_decimal_volumes,
 )
 from ..db import session_scope
-from ..download.direct import DuplicateChapterPagesError, download_chapter_to_cbz
+from ..download.direct import (
+    PLACEHOLDER_MAX_PAGES,
+    DuplicateChapterPagesError,
+    PlaceholderPagesError,
+    download_chapter_to_cbz,
+)
 from ..download.images import ImageOptimization
 from ..download.qbittorrent import QbtClient
 from ..download.torrent import magnet_btih_hex
@@ -1434,6 +1440,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         await session.commit()
         return
     series_id = series.id
+    series_title = series.title  # fork: still readable after a rollback
     chapter_id = chapter.id
 
     root = series.root_folder.path if series.root_folder else None
@@ -1603,6 +1610,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             cancel_cb=check_still_wanted,
             web_url="",
             optimization=ImageOptimization.from_settings(values),
+            placeholders=await placeholder_store.load(session),
         ))
         stall_seconds = DIRECT_STALL_TIMEOUT.total_seconds()
         while True:
@@ -1676,6 +1684,26 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         ))
         await session.commit()
         log.warning("direct download %d rejected: %s", download_id, duplicate)
+        # Fork: a very short chapter with another chapter's exact pages is a
+        # site's "not available" image. Remember it, and point at the file it
+        # matched, which is most likely the same placeholder imported earlier.
+        if (
+            not isinstance(duplicate, PlaceholderPagesError)
+            and duplicate.signature is not None
+            and len(duplicate.signature) <= PLACEHOLDER_MAX_PAGES
+        ):
+            try:
+                if await placeholder_store.learn(session, duplicate.signature):
+                    log.warning(
+                        "chapter %g and chapter %g of %r have the same %d page(s): treating "
+                        "them as a placeholder image from now on. %s is probably that "
+                        "placeholder too; delete it and rescan the series to download the "
+                        "real chapter.", duplicate.chapter_number, duplicate.existing_number,
+                        series_title, len(duplicate.signature), duplicate.existing_path,
+                    )
+            except Exception:
+                await session.rollback()
+                log.exception("could not save the placeholder signature")
         await _queue_duplicate_fallback(session, series_id, download_id, error)
         return
     except Exception as exc:
