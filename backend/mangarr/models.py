@@ -438,3 +438,16 @@ class SourceHealth(Base):
     # review M-25: last time the source answered *in time* — with data or an
     # error. This tracks timeouts only, not whether requests succeeded.
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IdentityReview(Base):
+    """Explicit review decisions, not active provider assignments."""
+    __tablename__ = "identity_reviews"
+    __table_args__ = (UniqueConstraint("series_id", "catalog_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    series_id: Mapped[int] = mapped_column(ForeignKey("series.id", ondelete="CASCADE"))
+    catalog_id: Mapped[int] = mapped_column(BigInteger)
+    mangaupdates_id: Mapped[int] = mapped_column(BigInteger)
+    kavita_series_id: Mapped[int] = mapped_column(Integer)
+    decision: Mapped[str] = mapped_column(String)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
