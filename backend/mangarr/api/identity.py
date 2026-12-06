@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import USER_AGENT, kavita, settings_service
 from ..db import get_session
-from ..models import Series, KavitaSync, IdentityReview, RootFolder, utcnow
+from ..models import Series, KavitaSync, IdentityReview, IdentitySnapshot, CanonicalIdentity, RootFolder, utcnow
 from ..identity_reconciliation import MangaBakaClient, MangaBakaError, preview_cached_identity, compare_identity
 
 router = APIRouter(prefix="/identity", tags=["identity"])
@@ -174,8 +174,14 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                     items.append(item)
         finally:
             await reader.close()
+        from sqlalchemy.dialects.sqlite import insert
+        for item in items:
+            evidence = {k:v for k,v in item.items() if k not in ("review_token", "bulk_eligible", "saved_decisions")}
+            stmt = insert(IdentitySnapshot).values(series_id=item["series_id"], evidence=evidence, checked_at=utcnow())
+            await session.execute(stmt.on_conflict_do_update(index_elements=["series_id"], set_={"evidence":evidence,"checked_at":utcnow()}))
+        await session.commit()
         return {"items": items, "next_after_id": items[-1]["series_id"] if len(rows) > body.limit else None,
-                "read_only": True}
+                "read_only": False}
 
 
 class ReviewIn(BaseModel):
@@ -259,3 +265,25 @@ async def reviews(after_id: int = 0, session: AsyncSession = Depends(get_session
     return [{"id": r.id, "series_id": r.series_id, "catalog_id": r.catalog_id,
              "decision": r.decision, "mangaupdates_id": r.mangaupdates_id,
              "kavita_series_id": r.kavita_series_id} for r in rows]
+
+
+@router.get("/history")
+async def history(after_id: int = 0, session: AsyncSession = Depends(get_session)):
+    rows = (await session.execute(select(IdentitySnapshot, Series.title)
+        .join(Series, Series.id == IdentitySnapshot.series_id)
+        .where(IdentitySnapshot.series_id > after_id, Series.deletion_pending == False)
+        .order_by(IdentitySnapshot.series_id).limit(100))).all()
+    return [{"series_id": row.series_id, "title": title, "checked_at": row.checked_at,
+             "evidence": row.evidence} for row, title in rows]
+
+
+@router.get("/canonical")
+async def canonical(after_id: int = 0, session: AsyncSession = Depends(get_session)):
+    rows = (await session.scalars(select(CanonicalIdentity)
+        .join(Series, Series.id == CanonicalIdentity.series_id)
+        .where(CanonicalIdentity.series_id > after_id, Series.deletion_pending == False,
+               CanonicalIdentity.mangaupdates_id == Series.mangaupdates_id)
+        .order_by(CanonicalIdentity.series_id).limit(100))).all()
+    return [{"series_id": r.series_id, "catalog_id": r.catalog_id,
+             "mangaupdates_id": r.mangaupdates_id, "kavita_series_id": r.kavita_series_id}
+            for r in rows]
