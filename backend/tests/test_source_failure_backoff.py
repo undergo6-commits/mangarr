@@ -336,3 +336,50 @@ async def test_source_failing_after_its_listing_is_not_grabbed_from(
     grabbed = (await db_session.execute(select(Download.source_name))).scalars().all()
     assert grabbed == ["backup"]
     assert primary.list_calls == 1
+
+
+# Fork: a site refusing every series (HTTP 403) is paused after a streak.
+
+async def test_refusals_in_a_row_pause_the_source(db_session, monkeypatch, clock):
+    source = FailingSource(_http_error(403))
+    _use_source(monkeypatch, source)
+    series = [await _make_series(db_session, f"S{i}", f"id{i}") for i in range(12)]
+
+    for s in series:
+        await tasks.update_chapters(db_session, s, {}, {})
+
+    assert source.list_calls == tasks.REFUSAL_STREAK  # then skipped
+    assert tasks.refusing_sources() == {"fake": (403, tasks.REFUSAL_STREAK)}
+
+    clock.now += tasks.REFUSAL_COOLDOWN_SECONDS + 1
+    assert tasks.refusing_sources() == {}
+    await tasks.update_chapters(db_session, series[0], {}, {})
+    assert source.list_calls == tasks.REFUSAL_STREAK + 1  # asked again after the pause
+
+
+async def test_a_success_resets_the_refusal_streak(db_session, monkeypatch, clock):
+    source = FailingSource(_http_error(403))
+    _use_source(monkeypatch, source)
+    series = await _make_series(db_session, "S", "id")
+
+    for _ in range(tasks.REFUSAL_STREAK - 1):
+        await tasks.update_chapters(db_session, series, {}, {})
+    ok = ListingSource("fake")
+    _use_source(monkeypatch, ok)
+    await tasks.update_chapters(db_session, series, {}, {})
+    _use_source(monkeypatch, source)
+    for _ in range(tasks.REFUSAL_STREAK - 1):
+        await tasks.update_chapters(db_session, series, {}, {})
+
+    assert tasks.refusing_sources() == {}
+    assert source.list_calls == 2 * (tasks.REFUSAL_STREAK - 1)
+
+
+async def test_not_found_is_not_a_refusal(db_session, monkeypatch, clock):
+    source = FailingSource(_http_error(404))
+    _use_source(monkeypatch, source)
+    series = await _make_series(db_session, "S", "id")
+    for _ in range(tasks.REFUSAL_STREAK + 2):
+        await tasks.update_chapters(db_session, series, {}, {})
+    assert source.list_calls == tasks.REFUSAL_STREAK + 2
+    assert tasks.refusing_sources() == {}

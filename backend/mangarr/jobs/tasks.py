@@ -17,6 +17,7 @@ from tempfile import mkdtemp
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import httpx
 from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -199,6 +200,41 @@ def _note_download_failure(name: str, exc: BaseException) -> None:
     _note_source_failure(name, exc)
 
 
+# Fork: a site that refuses one series (HTTP 401/403) is normal; a site that
+# refuses every series is blocking this server, and asking it again for each
+# of hundreds of series floods the log (and can keep a block in place).
+# REFUSAL_STREAK refusals in a row with no success in between pause it for
+# REFUSAL_COOLDOWN_SECONDS. In-memory; System → Status shows paused sources.
+REFUSAL_STATUS = frozenset({401, 403})
+REFUSAL_STREAK = 8
+REFUSAL_COOLDOWN_SECONDS = 60 * 60.0
+_refusal_streak: dict[str, int] = {}
+# name → (HTTP status, refusals in the streak) while paused for refusals
+_refusing: dict[str, tuple[int, int]] = {}
+
+
+def _refusal_status(exc: BaseException) -> int | None:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.HTTPStatusError):
+            status = current.response.status_code
+            return status if status in REFUSAL_STATUS else None
+        current = current.__cause__
+    return None
+
+
+def _note_source_success(name: str) -> None:
+    _refusal_streak.pop(name, None)
+    _refusing.pop(name, None)
+
+
+def refusing_sources() -> dict[str, tuple[int, int]]:
+    """Sources currently paused because they refused many requests in a row."""
+    return {name: info for name, info in _refusing.items() if _source_cooling_down(name)}
+
+
 def _note_source_failure(name: str, exc: BaseException) -> None:
     if is_transient_error(exc):
         if not _source_cooling_down(name):
@@ -206,6 +242,22 @@ def _note_source_failure(name: str, exc: BaseException) -> None:
             log.warning("source %s is failing (%s); skipping it for %d min",
                         name, exc, SOURCE_COOLDOWN_SECONDS // 60)
         _source_retry_at[name] = time.monotonic() + SOURCE_COOLDOWN_SECONDS
+        return
+    status = _refusal_status(exc)
+    if status is None:
+        return
+    streak = _refusal_streak.get(name, 0) + 1
+    _refusal_streak[name] = streak
+    if streak < REFUSAL_STREAK:
+        return
+    if not _source_cooling_down(name):
+        log.warning(
+            "source %s refused its last %d requests (HTTP %d); pausing it for %d min. "
+            "If this keeps happening the site is blocking this server: turn it off "
+            "in Settings → Sources", name, streak, status, REFUSAL_COOLDOWN_SECONDS // 60,
+        )
+    _refusing[name] = (status, streak)
+    _source_retry_at[name] = time.monotonic() + REFUSAL_COOLDOWN_SECONDS
 
 
 class DownloadCancelled(RuntimeError):
@@ -278,6 +330,7 @@ async def _list_chapters_cached(
         except Exception as exc:
             _note_source_failure(src.name, exc)
             raise
+        _note_source_success(src.name)
         if cache is not None:
             cache[key] = chapters
     return select_for_series(chapters, series)
@@ -428,6 +481,7 @@ async def link_sources(
                 _note_source_failure(src.name, exc)
                 failure = exc
                 break
+            _note_source_success(src.name)
             searched = True
             for cand in candidates:
                 cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
