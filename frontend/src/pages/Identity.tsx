@@ -11,6 +11,7 @@ type Item = {
   catalog_ids: number[];
   state: string;
   reason: string;
+  review_token?: string;
   details?: Record<string, { id: number; title: string; native_title: string; authors: unknown; year: number; type: string }>;
 };
 type Preview = { items: Item[]; next_after_id: number | null };
@@ -20,6 +21,18 @@ export default function Identity() {
   const [next, setNext] = useState<number | null>(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [saved, setSaved] = useState<Record<string, string>>({});
+  async function review(item: Item, id: number, decision: string) {
+    if (!window.confirm(`Record ${decision} for candidate ${id}? This does not change active sources.`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.post("/identity/review", { token: item.review_token, catalog_id: id, decision });
+      setSaved(old => ({ ...old, [item.series_id + ":" + id]: decision }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Review failed");
+    } finally { setBusy(false); }
+  }
   async function load(after: number) {
     setBusy(true);
     setError("");
@@ -36,7 +49,7 @@ export default function Identity() {
   return <SystemPage>
     <h1>Identity reconciliation</h1>
     <p>Read-only preview of cached Kavita relationships against MangaBaka via MangaUpdates.
-      Agreement is evidence, not confirmation of the local files. No identities are changed.</p>
+      Agreement is evidence, not confirmation of the local files. Review decisions are saved separately; active identities are not changed.</p>
     <p>Metadata: <a href="https://mangabaka.org/about/data-license" target="_blank" rel="noreferrer">MangaBaka (CC BY-NC-SA 4.0)</a>. Resolved IDs may differ from original IDs. Personal/noncommercial use only unless separately licensed.</p>
     <button disabled={busy} onClick={() => void load(0)}>Start / restart preview</button>
     <button disabled={busy || next === null || next === 0}
@@ -54,6 +67,11 @@ export default function Identity() {
             <strong>{original} → {d.id}: {d.title}</strong>
             <div>{d.native_title} · {d.year ?? "Unknown year"} · {d.type}</div>
             <div>Authors: {JSON.stringify(d.authors ?? [])}</div>
+            {i.review_token && <div>
+              <button disabled={busy} onClick={() => void review(i, d.id, "approved")}>Approve candidate</button>
+              <button disabled={busy} onClick={() => void review(i, d.id, "rejected")}>Reject candidate</button>
+              {saved[i.series_id + ":" + d.id]}
+            </div>}
           </div>)}
         </td>
       </tr>)}</tbody>
