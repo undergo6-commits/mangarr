@@ -1,3 +1,4 @@
+import { EditionPanel } from "../components/EditionPanel";
 import { Icon } from "../components/Icon";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1620,6 +1621,7 @@ export default function SeriesDetail() {
         <RelatedTitles seriesId={seriesId} />
 
         <SeriesIssues issues={seriesIssues} onChanged={invalidate} />
+        <EditionPanel key={seriesId} seriesId={seriesId} />
 
         {series.chapters.length > 0 && (
           <div className="chapter-selection">
