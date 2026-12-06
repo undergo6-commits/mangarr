@@ -319,6 +319,12 @@ class EditionIn(BaseModel):
 
 @router.put("/editions/{series_id}")
 async def save_edition(series_id: int, body: EditionIn, session: AsyncSession = Depends(get_session)):
+    from ..jobs.tasks import series_lock
+    async with series_lock(series_id):
+        return await _save_edition_locked(series_id, body, session)
+
+
+async def _save_edition_locked(series_id: int, body: EditionIn, session: AsyncSession):
     from urllib.parse import urlsplit
     from ..edition_policy import chapter_key
     from sqlalchemy.dialects.sqlite import insert
