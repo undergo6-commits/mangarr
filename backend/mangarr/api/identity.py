@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import USER_AGENT, kavita, settings_service
 from ..db import get_session
-from ..models import Series, KavitaSync, IdentityReview, IdentitySnapshot, CanonicalIdentity, RootFolder, utcnow
+from ..models import Series, KavitaSync, IdentityReview, IdentitySnapshot, CanonicalIdentity, EditionManifest, Chapter, RootFolder, utcnow
 from ..identity_reconciliation import MangaBakaClient, MangaBakaError, preview_cached_identity, compare_identity
 
 router = APIRouter(prefix="/identity", tags=["identity"])
@@ -306,3 +306,58 @@ async def canonical(after_id: int = 0, session: AsyncSession = Depends(get_sessi
     return [{"series_id": r.series_id, "catalog_id": r.catalog_id,
              "mangaupdates_id": r.mangaupdates_id, "kavita_series_id": r.kavita_series_id}
             for r in rows]
+
+
+class EditionIn(BaseModel):
+    edition_key: str = Field(min_length=1, max_length=120)
+    volume: int = Field(gt=0, le=10000)
+    publisher: str = Field(min_length=1, max_length=200)
+    evidence_url: str = Field(min_length=1, max_length=2000)
+    expected_chapters: list[str] = Field(min_length=1, max_length=500)
+    verified: bool = False
+
+
+@router.put("/editions/{series_id}")
+async def save_edition(series_id: int, body: EditionIn, session: AsyncSession = Depends(get_session)):
+    from urllib.parse import urlsplit
+    from ..edition_policy import chapter_key
+    from sqlalchemy.dialects.sqlite import insert
+    identity = await session.get(CanonicalIdentity, series_id)
+    series = await session.get(Series, series_id)
+    if not series or series.deletion_pending or not identity or identity.mangaupdates_id != series.mangaupdates_id:
+        raise HTTPException(409, "Confirm current series identity first")
+    try:
+        numbers = [chapter_key(n) for n in body.expected_chapters]
+        url = urlsplit(body.evidence_url)
+        if len(set(numbers)) != len(numbers) or url.scheme != "https" or not url.hostname or not body.publisher.strip() or not body.edition_key.strip():
+            raise ValueError("Invalid publication evidence")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    values = dict(series_id=series_id, catalog_id=identity.catalog_id,
+        edition_key=body.edition_key.strip(), volume=body.volume, language="en",
+        publisher=body.publisher.strip(), evidence_url=body.evidence_url,
+        expected_chapters=[str(n) for n in numbers],
+        state="verified" if body.verified else "provisional",
+        reviewed_at=utcnow() if body.verified else None)
+    stmt = insert(EditionManifest).values(**values)
+    await session.execute(stmt.on_conflict_do_update(
+        index_elements=["series_id", "edition_key", "volume"], set_=values))
+    await session.commit()
+    return {"saved": True, "state": values["state"]}
+
+
+@router.get("/editions/{series_id}")
+async def editions(series_id: int, session: AsyncSession = Depends(get_session)):
+    from ..edition_policy import assess_volume
+    identity = await session.get(CanonicalIdentity, series_id)
+    series = await session.get(Series, series_id)
+    if not series or series.deletion_pending:
+        raise HTTPException(404, "Series not found")
+    manifests = (await session.scalars(select(EditionManifest).where(
+        EditionManifest.series_id == series_id).order_by(EditionManifest.edition_key, EditionManifest.volume))).all()
+    chapters = (await session.scalars(select(Chapter).where(Chapter.series_id == series_id))).all()
+    catalog_id = identity.catalog_id if identity and identity.mangaupdates_id == series.mangaupdates_id else None
+    return [{"id": m.id, "edition_key": m.edition_key, "volume": m.volume,
+        "publisher": m.publisher, "evidence_url": m.evidence_url,
+        "expected_chapters": m.expected_chapters, "state": m.state,
+        "inventory": assess_volume(m, catalog_id, chapters)} for m in manifests]
