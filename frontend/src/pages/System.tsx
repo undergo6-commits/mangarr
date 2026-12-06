@@ -20,6 +20,7 @@ const TABS = [
   ["stats", "Statistics"],
   ["cleanup", "Cleanup"],
   ["database", "Database"],
+  ["identity", "Identity"],
 ] as const;
 
 export function SystemTabs() {
