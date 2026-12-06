@@ -309,7 +309,7 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
                 "warning", "Library",
                 f"{len(suspects)} series may be matched to the wrong manga "
                 f"(for example {suspects[0].title!r}).",
-                "Review them under System → Match Check: use Fix Match, or confirm the match "
+                "Review them under System → Needs Attention: use Fix Match, or confirm the match "
                 "if it is right.",
             ))
     except Exception:

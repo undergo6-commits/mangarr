@@ -50,6 +50,33 @@ chapter rows that have no file. Files and the folder are not changed. The
 series is then refreshed and its folder rescanned. An entry already used by
 another series in your library can't be picked twice.
 
+### Series identity (automatic)
+
+Mangarr checks each series' MangaUpdates match on its own, without searching
+by title:
+
+- **MangaBaka** is asked which catalog record has that MangaUpdates ID. That
+  gives every other name the series goes by (Korean, Japanese, fan
+  translations) and its AniList and MyAnimeList IDs.
+- **Kavita**, if connected, is asked what its own metadata match is for the
+  series' folder (Kavita+ matches through MangaBaka too).
+
+If both agree, or MangaBaka has the entry and the files fit it, the identity
+is **confirmed**: the series page shows "Identity confirmed", and MangaBaka's
+names are used when linking download sources. If Kavita matched the folder to
+a different series, it's a **conflict** and appears under **System → Needs
+Attention** with **Use Kavita's match** (one click to switch, two to confirm)
+next to Fix Match and Match is right. Series that MangaBaka doesn't know stay
+**unverified** and are left as they are.
+
+The check runs in the background (a batch every 6 hours, starting 10 minutes
+after startup; the first pass over a large library takes a while because
+MangaBaka is asked slowly, well under its rate limit). Each series is checked
+again after 30 days or when its match changes. **Check now** on Needs
+Attention starts it at once. It never changes a match by itself. Works
+without Kavita; MangaBaka data is credited to MangaBaka and the catalogs it
+draws from.
+
 ### Match Check
 
 Mangarr flags a series that is probably matched to the wrong entry when:
@@ -62,7 +89,7 @@ Mangarr flags a series that is probably matched to the wrong entry when:
   name the entry doesn't list, or no longer lists it.
 
 Flagged series show a warning on the series page and are listed under **System
-→ Match Check**, and **System → Status** shows how many there are. For each,
+→ Needs Attention**, and **System → Status** shows how many there are. For each,
 use **Fix Match**, or **Match is right** if the entry is correct; the warning
 then stays away until the series is matched to a different entry. Picking an
 entry with Fix Match counts as confirming it.

@@ -95,6 +95,12 @@ _COLUMN_MIGRATIONS: list[tuple[str, str, str, str | None]] = [
     ("series", "match_confirmed", "VARCHAR NOT NULL DEFAULT ''", None),
     # fork: the source a root folder's files came from ("" = automatic)
     ("root_folders", "origin_source", "VARCHAR NOT NULL DEFAULT ''", None),
+    # fork: automatic identity check (catalog_identity.py)
+    ("series", "mangabaka_id", "BIGINT", None),
+    ("series", "identity_state", "VARCHAR NOT NULL DEFAULT ''", None),
+    ("series", "identity_key", "VARCHAR NOT NULL DEFAULT ''", None),
+    ("series", "identity_detail", "TEXT NOT NULL DEFAULT ''", None),
+    ("series", "identity_checked_at", "DATETIME", None),
 ]
 
 # Chapters mangarr downloaded before file provenance was tracked: the latest

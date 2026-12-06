@@ -142,7 +142,7 @@ function RootFolderRow({ rf, onRemove }: { rf: RootFolder; onRemove: () => void 
           <p className="section-hint">
             Suwayomi saves each site's series in a folder named after the site, so a series folder
             here carries that site's exact title. Mangarr links the series to that site by its folder
-            name and uses it in Match Check. Automatic picks the Suwayomi source named like this folder.
+            name and uses it in the match check (System → Needs Attention). Automatic picks the Suwayomi source named like this folder.
           </p>
           <div className="form-row">
             <label>Naming (with volume)</label>

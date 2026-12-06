@@ -34,6 +34,7 @@ TASK_NAMES = {
     "library_scan": "Scan library folders",
     "issue_scan": "Scan metadata issues",
     "chapter_cleanup": "Find chapters from other sources' numbering",
+    "identity_check": "Check series identities (MangaBaka, Kavita)",
 }
 
 

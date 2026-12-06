@@ -119,6 +119,16 @@ class Series(Base):
     # fork: the metadata entry confirmed as right ("mangaupdates:123"); the
     # match check stays quiet for it until the series is matched elsewhere
     match_confirmed: Mapped[str] = mapped_column(String, default="", server_default="")
+    # fork: automatic identity check (catalog_identity.py). identity_key is
+    # the metadata entry it was checked for ("mangaupdates:123"); a different
+    # entry means it must be checked again. identity_detail is JSON evidence.
+    mangabaka_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    identity_state: Mapped[str] = mapped_column(String, default="", server_default="")
+    identity_key: Mapped[str] = mapped_column(String, default="", server_default="")
+    identity_detail: Mapped[str] = mapped_column(Text, default="", server_default="")
+    identity_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # last scheduled monitor pass; finished, complete series are checked less
     last_monitored_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

@@ -208,3 +208,22 @@ export function MatchWarning({ seriesId, reasons, onFix, onConfirmed }: {
     </section>
   );
 }
+
+const IDENTITY: Record<string, { text: string; cls: string }> = {
+  confirmed: { text: "Identity confirmed", cls: "green" },
+  conflict: { text: "Identity conflict", cls: "red" },
+  review: { text: "Identity needs review", cls: "red" },
+  unverified: { text: "Identity unverified", cls: "gray" },
+};
+
+/** Next to the series title: result of the automatic identity check. */
+export function IdentityChip({ state, reason }: { state: string; reason: string }) {
+  const shown = IDENTITY[state];
+  if (!shown) return null;
+  return (
+    <span className={`pill ${shown.cls}`} title={reason}
+      style={{ marginLeft: 8, fontSize: 12, verticalAlign: "middle" }}>
+      {shown.text}
+    </span>
+  );
+}

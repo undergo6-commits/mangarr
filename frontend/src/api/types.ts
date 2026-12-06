@@ -277,6 +277,8 @@ export interface SeriesDetail extends Series {
   global_source_order: string[];
   effective_source_order: string[];
   match_warnings?: string[];
+  identity_state?: string;
+  identity_reason?: string;
   // release rhythm from MangaUpdates release dates
   cadence_days: number | null;
   cadence_label: string;

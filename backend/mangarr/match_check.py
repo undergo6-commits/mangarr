@@ -33,7 +33,12 @@ def match_key(series) -> str:
 
 
 def _known(series) -> tuple[set[str], list[str]]:
+    from .catalog_identity import detail_of
+
     titles = [*metadata_titles(series), series.title or ""]
+    # MangaBaka's names for the same entry (identity check), e.g. Korean and
+    # fan-translation titles MangaUpdates doesn't list
+    titles += list((detail_of(series).get("catalog") or {}).get("titles") or [])
     titles += [line for line in (getattr(series, "search_title", "") or "").splitlines()]
     titles = [t for t in titles if t.strip()]
     return {k for t in titles if (k := source_title_key(t))}, titles
@@ -60,11 +65,14 @@ class Suspect:
     highest_owned: float | None
     entry_chapters: int | None
     reasons: list[str] = field(default_factory=list)
+    # Kavita's different match, offered as a one-click fix (identity check)
+    kavita_match: dict | None = None
 
 
 def check(
     series, highest_owned: float | None, links: list[tuple[str, str]],
     origin_name: str = "", origin_label: str = "", origin_missing: bool = False,
+    include_identity: bool = True,
 ) -> list[str]:
     """Reasons this series may be matched to the wrong entry (empty if none).
     `links` are (source_name, title on that site); `origin_name` is the source
@@ -72,7 +80,7 @@ def check(
     was searched by the folder name and doesn't have the series."""
     if not match_key(series):
         return []
-    reasons: list[str] = []
+    reasons: list[str] = identity_reasons(series) if include_identity else []
     keys, titles = _known(series)
     total = series.total_chapters
     if total and highest_owned and highest_owned > total + max(10, total * 0.25):
@@ -113,6 +121,7 @@ def suspect_of(series, highest_owned, links, origin_name: str = "",
         series_id=series.id, title=series.title, cover_url=series.cover_url or "",
         provider=provider, provider_id=provider_id, folder=series.folder_name or "",
         highest_owned=highest_owned, entry_chapters=series.total_chapters, reasons=reasons,
+        kavita_match=kavita_candidate(series),
     )
 
 
@@ -175,3 +184,36 @@ async def origin_lookup(session) -> dict[int, tuple[str, str]]:
         if name and name in enabled:
             out[root.id] = (name, origin_label(name))
     return out
+
+
+def identity_reasons(series) -> list[str]:
+    """Reasons from the automatic identity check (catalog_identity.py), for
+    the entry it was checked against."""
+    from .catalog_identity import CONFLICT, REVIEW, detail_of
+
+    state = getattr(series, "identity_state", "") or ""
+    if state not in (CONFLICT, REVIEW) or getattr(series, "identity_key", "") != match_key(series):
+        return []
+    detail = detail_of(series)
+    if state == REVIEW:
+        return [detail.get("reason") or "MangaBaka lists more than one record for this entry"]
+    record = ((detail.get("kavita") or {}).get("record")) or {}
+    name = record.get("title") or "another series"
+    mu = record.get("mangaupdates_id")
+    return [f"Kavita matched this folder to “{name}”"
+            + (f" (MangaUpdates {mu})" if mu else "") + ", not this entry"]
+
+
+def kavita_candidate(series) -> dict | None:
+    """Kavita's different match, as something Fix Match can switch to."""
+    from .catalog_identity import CONFLICT, detail_of
+
+    if getattr(series, "identity_state", "") != CONFLICT:
+        return None
+    record = ((detail_of(series).get("kavita") or {}).get("record")) or {}
+    if not record.get("mangaupdates_id") and not record.get("anilist_id"):
+        return None
+    return {"title": record.get("title") or "", "year": record.get("year"),
+            "total_chapters": record.get("total_chapters"),
+            "mangaupdates_id": record.get("mangaupdates_id"),
+            "anilist_id": record.get("anilist_id")}
