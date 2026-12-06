@@ -44,8 +44,9 @@ under **Settings → Sources** and test again later.
 ## A chapter is a single "not available" image
 
 Delete the file, then use **Scan Disk** on the series page so the chapter shows as
-missing again. Mangarr remembers placeholder pages once it has seen them on two
-chapters and refuses them after that. See
+missing again. Once a source has sent the same placeholder pages for two
+chapters, Mangarr refuses them from that source; **Forget** on System →
+Sources undoes that. See
 [Sources](sources.md#when-a-download-fails).
 
 ## Suwayomi sources stop working

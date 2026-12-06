@@ -39,6 +39,7 @@ interface Report {
   window_days: number;
   streak: number;
   sources: SourceStat[];
+  placeholders?: Record<string, number>;
 }
 
 interface SuwayomiHealth {
@@ -79,15 +80,18 @@ function when(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "";
 }
 
-function SuwayomiPanel() {
-  const { data, error, isLoading } = useQuery({
-    queryKey: ["suwayomi-health"],
-    queryFn: () => api.get<SuwayomiHealth>("/suwayomi/health"),
-    refetchInterval: 60000,
-  });
+function SuwayomiPanel({ data, error, isLoading }: { data?: SuwayomiHealth; error: unknown; isLoading: boolean }) {
   if (isLoading) return <Spinner />;
   if (error) return <ErrorNotice error={error} />;
   if (!data || (!data.enabled && !data.url)) return null;
+  if (!data.enabled) {
+    return (
+      <section className="settings-section">
+        <h3>Suwayomi</h3>
+        <StateChip text="Off in Settings → Suwayomi" level="idle" />
+      </section>
+    );
+  }
   const flare = data.flaresolverr;
   return (
     <section className="settings-section">
@@ -168,7 +172,13 @@ function FailingSeries({ source, rows, streak }: { source: string; rows: SeriesS
 }
 
 export function SystemSources() {
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState<string | null>(null);
+  const forget = useMutation({
+    mutationFn: (source: string) =>
+      api.del(`/system/placeholders?source=${encodeURIComponent(source)}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["source-report"] }),
+  });
   const { data, error, isLoading } = useQuery({
     queryKey: ["source-report"],
     queryFn: () => api.get<Report>("/system/sources"),
@@ -182,8 +192,8 @@ export function SystemSources() {
   const ext = suwa.data?.sources ?? {};
   return (
     <SystemPage>
-      <ErrorNotice error={error} />
-      <SuwayomiPanel />
+      <ErrorNotice error={error || forget.error} />
+      <SuwayomiPanel data={suwa.data} error={suwa.error} isLoading={suwa.isLoading} />
       {isLoading ? <Spinner /> : !data || data.sources.length === 0 ? (
         <EmptyState icon="check" title="No sources enabled" />
       ) : (
@@ -222,6 +232,16 @@ export function SystemSources() {
                             {e.extension} {e.version}
                             {e.has_update && " · update available"}
                             {e.obsolete && " · obsolete"}
+                          </div>
+                        )}
+                        {(data.placeholders?.[s.name] ?? 0) > 0 && (
+                          <div className="health-help">
+                            {data.placeholders![s.name]} placeholder image(s) refused{" "}
+                            <button className="btn sm" disabled={forget.isPending}
+                              title="Stop refusing the 'not available' images learned from this source"
+                              onClick={(ev) => { ev.stopPropagation(); forget.mutate(s.name); }}>
+                              Forget
+                            </button>
                           </div>
                         )}
                       </td>

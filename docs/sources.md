@@ -141,10 +141,15 @@ version, and the top of the page shows whether Suwayomi and its FlareSolverr
 are reachable. Click a source to see the series it failed on.
 
 A source that fails 5 downloads in a row for one series (different chapters,
-nothing finished in between; network blips, a missing library and duplicate
-pages don't count) is blocked **for that series only**. Every other series
+nothing finished in between, all in the last 7 days and since the source was
+last unblocked there; network blips, a missing library and duplicate pages
+don't count) is blocked **for that series only**. Every other series
 keeps using it. The block shows in History, on System → Sources and under
-**Source health** on the series page, where **Unblock** allows it again.
+**Source health** on the series page, where **Unblock** allows it again
+(removing it from the series' Automation block list does the same). After an
+unblock it takes 5 new failures to block it again. **Retry selected** in
+Activity skips items from a source blocked for their series; retrying a single
+item still works.
 
 ## When a download fails
 
@@ -158,10 +163,14 @@ chapter**).
 
 Some sites serve the same one- or two-image "not available" page for chapters
 they don't have. When a chapter that short has exactly the pages of another
-chapter, Mangarr remembers those pages as a placeholder and refuses them from
-then on, in every series. The log line ("treating them as a placeholder image")
-names the earlier file that is probably the same placeholder: delete it and
-use **Scan Disk** on the series page so the real chapter is downloaded.
+chapter, Mangarr notes it. Once the same source has sent those pages for two
+different chapters, it treats them as that source's placeholder and refuses
+them from that source (other sites are not affected). The log line ("treating
+them as a placeholder image") names the earlier file that is probably the same
+placeholder: delete it and use **Scan Disk** on the series page so the real
+chapter is downloaded. Existing files are never deleted automatically. **System
+→ Sources** shows how many placeholder images each source has, with **Forget**
+to stop refusing them.
 
 To stop one series using a source, including a Suwayomi source, block it under
 the series' **Automation** button; other series keep using it.
