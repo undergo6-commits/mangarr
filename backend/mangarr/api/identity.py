@@ -38,9 +38,15 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
             select(Series.id, Series.title, Series.mangaupdates_id,
                    KavitaSync.kavita_series_id)
             .outerjoin(KavitaSync, KavitaSync.series_id == Series.id)
-            .where(Series.id > body.after_id)
+            .where(Series.id > body.after_id, Series.deletion_pending == False)
             .order_by(Series.id).limit(body.limit + 1)
         )).all()
+        saved = (await session.scalars(select(IdentityReview).where(
+            IdentityReview.series_id.in_([row[0] for row in rows])))).all()
+        decisions = {}
+        for review in saved:
+            decisions.setdefault((review.series_id, review.mangaupdates_id,
+                                  review.kavita_series_id), {})[review.catalog_id] = review.decision
         await session.close()
         reader = kavita.KavitaClient(settings["kavita_url"], settings["kavita_api_key"])
         items = []
@@ -49,7 +55,7 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                 catalog = MangaBakaClient(http)
                 for sid, title, muid, kid in rows[:body.limit]:
                     item = {"series_id": sid, "title": title, "cached_kavita_series_id": kid,
-                            "mangaupdates_id": muid}
+                            "mangaupdates_id": muid, "saved_decisions": decisions.get((sid, muid, kid), {})}
                     try:
                         async with asyncio.timeout(40):
                             result = await preview_cached_identity(reader, catalog, kid, muid)
@@ -115,6 +121,7 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
             set_={"decision": body.decision, "reviewed_at": utcnow(),
                   "mangaupdates_id": muid, "kavita_series_id": kid}))
         await session.commit()
+        _review_tokens.pop(body.token, None)
         return {"saved": True, "decision": body.decision}
 
 
