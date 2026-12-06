@@ -70,10 +70,14 @@ def from_base36(value) -> int | None:
     """MangaBaka stores MangaUpdates IDs as their base-36 URL slug."""
     if isinstance(value, int) and not isinstance(value, bool):
         return value if value > 0 else None
+    if not isinstance(value, str):
+        return None  # missing (None) must not read as the word "none"
+    text = value.strip().lower()
+    if not text.isalnum():
+        return None
     try:
-        text = str(value).strip().lower()
-        return int(text, 36) if text else None
-    except (TypeError, ValueError):
+        return int(text, 36) or None
+    except ValueError:
         return None
 
 
