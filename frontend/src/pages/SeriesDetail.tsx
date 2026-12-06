@@ -37,7 +37,7 @@ import { SeriesIssues } from "../components/MetadataIssues";
 import { sanitizeDescription } from "../sanitize";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SeriesSourceHealth } from "./SystemSources";
-import { FixMatchModal } from "../components/FixMatch";
+import { FixMatchModal, MatchWarning } from "../components/FixMatch";
 
 function InteractiveSearch({
   seriesId,
@@ -1625,6 +1625,15 @@ export default function SeriesDetail() {
             <FoldersPanel seriesId={seriesId} onChanged={invalidate} />
           </div>
         </div>
+
+        {(series.match_warnings?.length ?? 0) > 0 && (
+          <MatchWarning
+            seriesId={seriesId}
+            reasons={series.match_warnings ?? []}
+            onFix={() => setShowFixMatch(true)}
+            onConfirmed={invalidate}
+          />
+        )}
 
         <RelatedTitles seriesId={seriesId} />
 

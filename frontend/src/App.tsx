@@ -15,6 +15,7 @@ import Issues from "./pages/Issues";
 import Database from "./pages/Database";
 import { SystemBlocklist, SystemCleanup, SystemLogs, SystemStatus, SystemStats, SystemTasks } from "./pages/System";
 import { SystemSources } from "./pages/SystemSources";
+import { SystemMatchCheck } from "./pages/SystemMatchCheck";
 import { SuwayomiUpdateBanner, useSuwayomiLabels } from "./components/SuwayomiSettings";
 
 export default function App() {
@@ -45,6 +46,7 @@ export default function App() {
           <Route path="/system/stats" element={<SystemStats />} />
           <Route path="/system/cleanup" element={<SystemCleanup />} />
           <Route path="/system/sources" element={<SystemSources />} />
+          <Route path="/system/match-check" element={<SystemMatchCheck />} />
           <Route path="/system/database" element={<Database />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

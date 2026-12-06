@@ -97,3 +97,32 @@ async def test_rematch_validates_input(session, provider, pid):
             series.id, series_api.SeriesMatchIn(provider=provider, provider_id=pid), session,
         )
     assert err.value.status_code == 422
+
+
+async def test_candidates_carry_chapter_counts_and_highest_owned(session, monkeypatch):
+    from mangarr.metadata import mangaupdates as mu_module
+    from mangarr.metadata.base import SeriesMetadata
+    from mangarr.schemas import MetadataResult
+
+    series = await _parasite(session)
+
+    async def fake_results(_session, provider, query, limit=20):
+        return [MetadataResult(provider="mangaupdates", provider_id="50302817858", title="Kiseijuu",
+                               alt_titles=[], description="", status="unknown", year=None,
+                               cover_url="", genres=[], total_chapters=None, total_volumes=None)]
+
+    async def fake_get(provider_id):
+        return SeriesMetadata(provider="mangaupdates", provider_id=provider_id, title="Kiseijuu",
+                              alt_titles=["Parasyte"], description="", status="completed",
+                              year=1988, cover_url="", genres=[], total_chapters=64,
+                              total_volumes=10)
+
+    monkeypatch.setattr("mangarr.api.search.metadata_results", fake_results)
+    monkeypatch.setattr(mu_module.provider, "get_series", fake_get)
+
+    out = await series_api.match_candidates(series.id, "Parasyte", "mangaupdates", session)
+
+    assert out["highest_owned"] == 7.0
+    [r] = out["results"]
+    assert (r["total_chapters"], r["total_volumes"], r["year"]) == (64, 10, 1988)
+    assert r["alt_titles"] == ["Parasyte"]

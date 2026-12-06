@@ -114,6 +114,9 @@ class Series(Base):
     merge_volumes: Mapped[bool] = mapped_column(Boolean, default=False)
     # fork: "" = global setting, "main" or "all" (see chapter_authority)
     chapter_list_mode: Mapped[str] = mapped_column(String, default="", server_default="")
+    # fork: the metadata entry confirmed as right ("mangaupdates:123"); the
+    # match check stays quiet for it until the series is matched elsewhere
+    match_confirmed: Mapped[str] = mapped_column(String, default="", server_default="")
     # last scheduled monitor pass; finished, complete series are checked less
     last_monitored_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

@@ -1,0 +1,126 @@
+"""Fork: spot series that are probably matched to the wrong metadata entry.
+
+Import matches a folder to MangaUpdates/AniList by name, and manhwa often
+share names with unrelated series ("Past Life Regressor" is both a cancelled
+29-chapter series and an alias of Reincarnator). Signs of a wrong match:
+
+- you have chapters far beyond the entry's chapter count;
+- most linked sites call the series something the entry doesn't know;
+- the folder name isn't one of the entry's names.
+
+A series confirmed with "Match is right" (or matched with Fix Match) is left
+alone until it is matched to another entry.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .titles import metadata_titles, plausible_title_match, source_title_key
+
+# sources that never name the series the way readers do
+NOT_TITLES = frozenset({"wikipedia", "viz"})
+_YEAR_SUFFIX = re.compile(r"\s*[\(\[]\d{4}[\)\]]\s*$")
+
+
+def match_key(series) -> str:
+    if series.mangaupdates_id:
+        return f"mangaupdates:{series.mangaupdates_id}"
+    if series.anilist_id:
+        return f"anilist:{series.anilist_id}"
+    return ""
+
+
+def _known(series) -> tuple[set[str], list[str]]:
+    titles = [*metadata_titles(series), series.title or ""]
+    titles += [line for line in (getattr(series, "search_title", "") or "").splitlines()]
+    titles = [t for t in titles if t.strip()]
+    return {k for t in titles if (k := source_title_key(t))}, titles
+
+
+def _matches(name: str, keys: set[str], titles: list[str]) -> bool:
+    name = _YEAR_SUFFIX.sub("", name or "").strip()
+    if not name:
+        return True
+    key = source_title_key(name)
+    if not key or key in keys:
+        return True
+    return any(plausible_title_match(name, t) for t in titles)
+
+
+@dataclass
+class Suspect:
+    series_id: int
+    title: str
+    cover_url: str
+    provider: str
+    provider_id: str
+    folder: str
+    highest_owned: float | None
+    entry_chapters: int | None
+    reasons: list[str] = field(default_factory=list)
+
+
+def check(series, highest_owned: float | None, links: list[tuple[str, str]]) -> list[str]:
+    """Reasons this series may be matched to the wrong entry (empty if none).
+    `links` are (source_name, title on that site)."""
+    if not match_key(series):
+        return []
+    reasons: list[str] = []
+    keys, titles = _known(series)
+    total = series.total_chapters
+    if total and highest_owned and highest_owned > total + max(10, total * 0.25):
+        reasons.append(
+            f"You have chapter {highest_owned:g}, but the entry lists only {total} chapters"
+        )
+    named = [(name, title) for name, title in links if name not in NOT_TITLES and title]
+    other = [title for _, title in named if not _matches(title, keys, titles)]
+    if len(named) >= 2 and len(other) * 2 > len(named):
+        shown = ", ".join(sorted({f"“{t}”" for t in other})[:3])
+        reasons.append(f"{len(other)} of {len(named)} linked sites call it {shown}")
+    folder = getattr(series, "folder_name", "") or ""
+    if folder and not _matches(folder, keys, titles):
+        reasons.append(f"The folder “{folder}” is not one of the entry's names")
+    return reasons
+
+
+def suspect_of(series, highest_owned, links) -> Suspect | None:
+    key = match_key(series)
+    if not key or (getattr(series, "match_confirmed", "") or "") == key:
+        return None
+    reasons = check(series, highest_owned, links)
+    if not reasons:
+        return None
+    provider, _, provider_id = key.partition(":")
+    return Suspect(
+        series_id=series.id, title=series.title, cover_url=series.cover_url or "",
+        provider=provider, provider_id=provider_id, folder=series.folder_name or "",
+        highest_owned=highest_owned, entry_chapters=series.total_chapters, reasons=reasons,
+    )
+
+
+async def find_suspects(session) -> list[Suspect]:
+    from sqlalchemy import func, select
+
+    from .models import Chapter, Series, SeriesSourceLink
+
+    highest = dict((await session.execute(
+        select(Chapter.series_id, func.max(Chapter.number))
+        .where(Chapter.downloaded == True, Chapter.excluded == False)  # noqa: E712
+        .group_by(Chapter.series_id)
+    )).all())
+    links: dict[int, list[tuple[str, str]]] = {}
+    for sid, name, title in (await session.execute(
+        select(SeriesSourceLink.series_id, SeriesSourceLink.source_name,
+               SeriesSourceLink.external_title)
+    )).all():
+        links.setdefault(sid, []).append((name, title))
+    series_rows = (await session.scalars(
+        select(Series).where(Series.deletion_pending.is_(False))
+    )).all()
+    out = [
+        s for series in series_rows
+        if (s := suspect_of(series, highest.get(series.id), links.get(series.id, [])))
+    ]
+    return sorted(out, key=lambda s: (-len(s.reasons), s.title.lower()))

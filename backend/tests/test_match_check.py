@@ -1,0 +1,88 @@
+"""Fork: spotting series matched to the wrong metadata entry."""
+
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from mangarr import match_check
+from mangarr.api import source_report as report_api
+from mangarr.models import Base, Chapter, Series, SeriesSourceLink
+
+
+def _series(**kw):
+    base = dict(id=1, title="Past Life Regressor", provider_title="Past Life Regressor",
+                title_english="", title_romaji="", title_native="", alt_titles="",
+                search_title="", folder_name="", mangaupdates_id=59619220568,
+                anilist_id=None, total_chapters=29, match_confirmed="", cover_url="")
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+REINCARNATOR_LINKS = [("asura", "Reincarnator"), ("webtoons", "Reincarnator"),
+                      ("mangadex", "Past Life Regressor"), ("wikipedia", "Something else")]
+
+
+def test_wrong_match_is_flagged_for_count_sites_and_folder():
+    reasons = match_check.check(_series(folder_name="Reincarnator"), 162.0, REINCARNATOR_LINKS)
+    assert len(reasons) == 3
+    assert "chapter 162" in reasons[0] and "29" in reasons[0]
+    assert "2 of 3 linked sites" in reasons[1]
+    assert "Reincarnator" in reasons[2]
+
+
+def test_right_match_with_aliases_is_quiet():
+    series = _series(title="Past Life Returner", provider_title="Past Life Returner",
+                     alt_titles="Past Life Regressor\nReincarnator\nJeongsaengja",
+                     folder_name="Reincarnator", total_chapters=161,
+                     mangaupdates_id=44280046645)
+    assert match_check.check(series, 162.0, REINCARNATOR_LINKS) == []
+
+
+@pytest.mark.parametrize("folder", ["Past Life Regressor (2022)", "past-life regressor", ""])
+def test_folder_variants_match(folder):
+    series = _series(folder_name=folder, total_chapters=None)
+    assert match_check.check(series, 5.0, []) == []
+
+
+def test_confirmed_match_is_not_a_suspect_until_rematched():
+    series = _series(folder_name="Reincarnator", match_confirmed="mangaupdates:59619220568")
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is None
+    series.mangaupdates_id = 1
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is not None
+
+
+def test_one_odd_site_is_not_enough():
+    links = [("asura", "Past Life Regressor"), ("weebcentral", "Reincarnator"),
+             ("mangadex", "Past Life Regressor")]
+    assert match_check.check(_series(total_chapters=None), 10.0, links) == []
+
+
+@pytest.fixture
+async def session():
+    engine = create_async_engine("sqlite+aiosqlite://")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as s:
+        yield s
+    await engine.dispose()
+
+
+async def test_list_and_confirm(session):
+    series = Series(title="Parasite", sort_title="parasite", mangaupdates_id=51616751314,
+                    total_chapters=7, folder_name="Parasite")
+    for n in (1, 2, 64):
+        series.chapters.append(Chapter(number=float(n), downloaded=True, file_path=f"/m/{n}"))
+    series.source_links.append(SeriesSourceLink(source_name="atsumaru", external_id="a",
+                                                external_title="Parasyte"))
+    session.add(series)
+    session.add(Series(title="Fine", sort_title="fine", mangaupdates_id=2, total_chapters=10))
+    await session.commit()
+
+    out = await report_api.match_check_list(session)
+    assert [s["title"] for s in out["suspects"]] == ["Parasite"]
+    assert "chapter 64" in out["suspects"][0]["reasons"][0]
+
+    await report_api.confirm_match(series.id, session)
+    assert (await report_api.match_check_list(session))["suspects"] == []

@@ -50,6 +50,21 @@ chapter rows that have no file. Files and the folder are not changed. The
 series is then refreshed and its folder rescanned. An entry already used by
 another series in your library can't be picked twice.
 
+### Match Check
+
+Mangarr flags a series that is probably matched to the wrong entry when:
+
+- you have chapters well beyond the entry's chapter count (more than 10, or a
+  quarter, past it);
+- most of its linked sites call it a name the entry doesn't list;
+- its folder name isn't one of the entry's names.
+
+Flagged series show a warning on the series page and are listed under **System
+→ Match Check**, and **System → Status** shows how many there are. For each,
+use **Fix Match**, or **Match is right** if the entry is correct; the warning
+then stays away until the series is matched to a different entry. Picking an
+entry with Fix Match counts as confirming it.
+
 ## Root folders
 
 Add root folders under **Settings → Root Folders**. Each root folder can:
