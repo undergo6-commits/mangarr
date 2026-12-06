@@ -5,6 +5,9 @@ import { api } from "../api/client";
 type SourceReview = {
   series_id: number;
   canonical_titles: string[];
+  identity_state?: "confirmed" | "stale" | "approved_not_active" | "unconfirmed";
+  catalog_id?: number | null;
+  approved_catalog_ids?: number[];
   links: {source:string; external_id:string; title:string; state:string}[];
 };
 const labels: Record<string,string> = {
@@ -57,6 +60,14 @@ export function SourceReviewPanel({seriesId}:{seriesId:number}) {
       {query.isFetching && <p>Checking stored links…</p>}
       {query.isError && <p role="alert">{String(query.error)}</p>}
       {query.data && <>
+        <div className="scan-banner">
+          <strong>{query.data.identity_state === "confirmed" ? "Identity confirmed" :
+            query.data.identity_state === "approved_not_active" ? "Match approved — activation needed" :
+            query.data.identity_state === "stale" ? "Identity needs revalidation" : "Identity not confirmed"}</strong>
+          <p>{query.data.identity_state === "confirmed" ? "An active catalog identity is assigned to this series." :
+            query.data.identity_state === "approved_not_active" ? "A catalog match was approved. Open System → Identity, check this series again and activate the verified match." :
+            "Use System → Identity to compare catalog matches before confirming this series."}</p>
+        </div>
         {!query.data.canonical_titles.length && <p>Confirm canonical identity before assessing title agreement.</p>}
         {!query.data.links.length && <p>No linked sources.</p>}
         <table className="data-table"><thead><tr><th>Source</th><th>Provider title</th><th>Assessment</th></tr></thead>
