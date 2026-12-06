@@ -2980,6 +2980,15 @@ async def monitor_all() -> None:
                     demand_driven = values.get("demand_driven_refresh") == "true"
                     missing = any(ch.monitored and not ch.excluded and not ch.downloaded
                                   for ch in series.chapters)
+                    # A finished, complete series with a recent successful
+                    # monitor pass does not need another provider listing.
+                    # Keep the normal disk scan and acquisition path for all
+                    # incomplete or releasing series.
+                    if (demand_driven and series.source_links
+                            and not missing
+                            and _checked_within(series, check_days)
+                            and finished_and_complete(series, series.chapters)):
+                        continue
                     if not demand_driven or missing or not series.source_links:
                         await link_sources(session, series, values, respect_backoff=True)
                     await update_chapters(session, series, values, chapter_cache)
