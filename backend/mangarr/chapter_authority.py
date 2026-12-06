@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 
-MODES = ("main", "all")
+MODES = ("main", "all", "catalog")
 # "all" keeps upstream behavior for existing installs; switch it in
 # Settings → Media Management
 DEFAULT_MODE = "all"
@@ -54,6 +54,10 @@ def creation_filter(
     answered), `order` is the series' source order best-first."""
     if mode == "all":
         return None
+    if mode == "catalog":
+        # Missing catalog evidence must not silently authorize new numbers.
+        expected = frozenset(mu_numbers or ())
+        return lambda source_name, number: number in expected
     numbers = {name: {float(sc.number) for sc in chapters} for name, chapters in lists.items()}
     top = numbering_source(numbers, order)
     mu = set(mu_numbers or ())
