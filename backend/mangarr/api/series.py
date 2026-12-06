@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import Integer, case, cast, func, select, text, update as sa_update
+from sqlalchemy import Integer, case, cast, func, or_, select, text, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -82,10 +82,15 @@ class _Counts(NamedTuple):
     specials_downloaded: int = 0
 
 
-def _count_chapters(chapters: Iterable[Chapter]) -> _Counts:
+def _count_chapters(chapters: Iterable[Chapter], series_monitored: bool = True) -> _Counts:
+    """Fork: like Sonarr, a chapter you unmonitored and don't have (a
+    creator's note, say) is not counted as missing while the series is
+    monitored. An unmonitored series still counts every chapter."""
     totals = [0, 0, 0, 0]
     for c in chapters:
         if c.excluded:
+            continue
+        if series_monitored and not c.monitored and not c.downloaded:
             continue
         offset = 2 if is_special_chapter(c.number) else 0
         totals[offset] += 1
@@ -201,7 +206,14 @@ async def list_series(session: AsyncSession = Depends(get_session)):
             func.sum(case((special, 1), else_=0)),
             func.sum(case((special, downloaded), else_=0)),
         )
-        .where(Chapter.excluded == False)  # noqa: E712
+        .join(Series, Series.id == Chapter.series_id)
+        .where(
+            Chapter.excluded == False,  # noqa: E712
+            # Fork: mirror of _count_chapters — skip unmonitored chapters you
+            # don't have while the series is monitored
+            or_(Chapter.downloaded == True, Chapter.monitored == True,  # noqa: E712
+                Series.monitored == False),  # noqa: E712
+        )
         .group_by(Chapter.series_id)
     )
     for series_id, *totals in rows.all():
@@ -484,7 +496,7 @@ async def get_series(series_id: int, session: AsyncSession = Depends(get_session
     out.english_title = series.title_english or english_title(
         series.provider_title or series.title, split_alt_titles(series.alt_titles)
     )
-    _apply_counts(out, _count_chapters(series.chapters))
+    _apply_counts(out, _count_chapters(series.chapters, series.monitored))
     out.refreshing = series_id in REFRESHING
     out.global_source_order = _content_source_names(await settings_service.get_all(session))
     out.effective_source_order = order_sources(out.global_source_order, series)
