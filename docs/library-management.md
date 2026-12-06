@@ -65,7 +65,7 @@ If both agree, or MangaBaka has the entry and the files fit it, the identity
 is **confirmed**: the series page shows "Identity confirmed", and MangaBaka's
 names are used when linking download sources. If Kavita matched the folder to
 a different series, it's a **conflict** and appears under **System → Needs
-Attention** with **Use Kavita's match** (one click to switch, two to confirm)
+Attention** with **Use Kavita's match** (it asks you to confirm before switching)
 next to Fix Match and Match is right. Series that MangaBaka doesn't know stay
 **unverified** and are left as they are.
 

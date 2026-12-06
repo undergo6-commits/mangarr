@@ -142,13 +142,26 @@ export function SystemMatchCheck() {
                     )}
                   </td>
                   <td>
-                    {s.kavita_match && (
+                    {s.kavita_match && armed !== s.series_id && (
                       <button className="btn sm primary" style={{ marginBottom: 4 }}
-                        disabled={kavitaFix.isPending}
                         title="Switch this series to the entry Kavita matched (sources found again, chapters without files removed)"
-                        onClick={() => (armed === s.series_id ? kavitaFix.mutate(s) : setArmed(s.series_id))}>
-                        {armed === s.series_id ? "Click again to switch" : "Use Kavita's match"}
+                        onClick={() => setArmed(s.series_id)}>
+                        Use Kavita's match…
                       </button>
+                    )}
+                    {s.kavita_match && armed === s.series_id && (
+                      <div style={{ marginBottom: 4 }}>
+                        <div className="health-help">
+                          Switch to “{s.kavita_match.title}”? Download sources are found again; files stay.
+                        </div>
+                        <button className="btn sm primary" disabled={kavitaFix.isPending}
+                          onClick={() => kavitaFix.mutate(s)}>
+                          {kavitaFix.isPending ? "Switching…" : "Yes, switch"}
+                        </button>{" "}
+                        <button className="btn sm" disabled={kavitaFix.isPending} onClick={() => setArmed(null)}>
+                          Cancel
+                        </button>
+                      </div>
                     )}{" "}
                     <button className="btn sm" onClick={() => setFixing(s)}>Fix Match</button>{" "}
                     <button className="btn sm" disabled={confirm.isPending} onClick={() => confirm.mutate(s.series_id)}>
