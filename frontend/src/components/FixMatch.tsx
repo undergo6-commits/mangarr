@@ -83,7 +83,16 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
         </p>
       )}
       {search.isFetching && <Spinner />}
-      {list && list.length === 0 && <p className="section-hint">No results. Try another name.</p>}
+      {list && list.length === 0 && (
+        <p className="section-hint">
+          No results. Try a shorter or different name{provider === "anilist" ? " (AniList finds little with long titles)" : ""}.
+        </p>
+      )}
+      {provider === "anilist" && list && list.length > 0 && (
+        <p className="section-hint">
+          AniList only counts chapters for finished series; MangaUpdates shows counts for ongoing ones too.
+        </p>
+      )}
       <div style={{ maxHeight: 420, overflowY: "auto", marginTop: 8 }}>
         {list?.map((r) => {
           const isCurrent = current != null && String(current) === r.provider_id;
@@ -109,7 +118,10 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
                   {r.in_library && !isCurrent && <span className="pill" style={{ marginLeft: 6 }}>In library</span>}
                 </div>
                 <div style={{ fontWeight: 600, color: tooShort(r) ? "var(--danger)" : undefined }}>
-                  {r.total_chapters != null ? `${r.total_chapters} chapters` : "Chapter count unknown"}
+                  {r.total_chapters != null ? `${r.total_chapters} chapters`
+                    : r.provider === "anilist" && (r.status === "releasing" || r.status === "hiatus")
+                      ? "Ongoing: AniList has no chapter count until it ends"
+                      : "Chapter count unknown"}
                   {r.total_volumes ? ` · ${r.total_volumes} volumes` : ""}
                   {tooShort(r) && " — fewer than you have"}
                 </div>
