@@ -1604,13 +1604,17 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         # Name it for the download so a retry overwrites what a crash left.
         staged = dest.with_name(f".mangarr-direct-{download_id}.staged")
         started_at = time.monotonic()  # fork: timing log
+        # Fork: passed only when some are known, so stand-ins for the
+        # downloader that predate the argument keep working
+        known_placeholders = await placeholder_store.load(session)
+        extra = {"placeholders": known_placeholders} if known_placeholders else {}
         download_task = asyncio.create_task(download_chapter_to_cbz(
             source, dl.payload, series, chapter, staged,
             progress_cb=on_progress,
             cancel_cb=check_still_wanted,
             web_url="",
             optimization=ImageOptimization.from_settings(values),
-            placeholders=await placeholder_store.load(session),
+            **extra,
         ))
         stall_seconds = DIRECT_STALL_TIMEOUT.total_seconds()
         while True:
