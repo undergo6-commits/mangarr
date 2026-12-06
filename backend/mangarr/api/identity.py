@@ -454,7 +454,18 @@ async def source_review(series_id: int, session: AsyncSession = Depends(get_sess
                  "review_required")
         result.append({"source": link.source_name, "external_id": link.external_id,
                        "title": link.external_title, "state": state})
-    return {"series_id": series_id, "canonical_titles": sorted(titles), "links": result}
+    approvals = (await session.scalars(select(IdentityReview).where(
+        IdentityReview.series_id == series_id,
+        IdentityReview.decision == "approved",
+        IdentityReview.mangaupdates_id == series.mangaupdates_id,
+    ))).all()
+    current = identity is not None and identity.mangaupdates_id == series.mangaupdates_id
+    state = ("confirmed" if current else "stale" if identity is not None else
+             "approved_not_active" if approvals else "unconfirmed")
+    return {"series_id": series_id, "canonical_titles": sorted(titles), "links": result,
+            "identity_state": state,
+            "catalog_id": identity.catalog_id if current else None,
+            "approved_catalog_ids": [review.catalog_id for review in approvals]}
 
 
 class ReleaseMappingIn(BaseModel):
