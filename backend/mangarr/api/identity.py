@@ -3,6 +3,7 @@ import asyncio
 import time
 from uuid import uuid4
 from typing import Literal
+from pathlib import PurePosixPath
 from dataclasses import asdict
 
 import httpx
@@ -21,9 +22,26 @@ _preview_lock = asyncio.Lock()
 _review_tokens = {}  # bounded, short-lived evidence; never persisted
 
 
+
+def translate_folder(root: str, folder: str, mappings: dict[str, str]) -> str | None:
+    """Longest component-aligned parent mapping, never a string-prefix guess."""
+    local = PurePosixPath(root)
+    relative = PurePosixPath(folder.replace(chr(92), "/"))
+    if not local.is_absolute() or relative.is_absolute() or ".." in (*local.parts, *relative.parts):
+        return None
+    for prefix, target in sorted(mappings.items(), key=lambda p: len(PurePosixPath(p[0]).parts), reverse=True):
+        parent = PurePosixPath(prefix)
+        if not parent.is_absolute() or not local.is_relative_to(parent) or not target.strip():
+            continue
+        suffix = local.relative_to(parent) / relative
+        return target.replace(chr(92), "/").rstrip("/") + "/" + suffix.as_posix()
+    return None
+
+
 class PreviewIn(BaseModel):
     after_id: int = Field(default=0, ge=0)
     limit: int = Field(default=5, ge=1, le=10)
+    parent_paths: dict[str, str] = Field(default_factory=dict, max_length=20)
 
 
 @router.post("/preview")
@@ -60,19 +78,23 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                             "mangaupdates_id": muid, "saved_decisions": decisions.get((sid, muid, kid), {})}
                     try:
                         async with asyncio.timeout(40):
-                            cached_id = kid
                             discovered_id = kid
                             item["folder_verified"] = False
                             # Only explicit root mappings qualify; no title fallback.
                             mapped = kavita.parse_library_map(settings.get("kavita_library_map", ""))
                             paths = kavita.parse_path_map(settings.get("kavita_path_map", ""))
                             library_id = mapped.get(root_id) or library_id
-                            if library_id and paths.get(root_id) and folder:
+                            path = None
+                            if paths.get(root_id) and folder:
                                 path = kavita.kavita_series_folder(settings, root_id, root_path or "", folder, None)
+                            elif root_path and folder:
+                                path = translate_folder(root_path, folder, body.parent_paths)
+                            if library_id and path:
                                 found = await reader.find_series_by_folder(library_id, path)
                                 if found:
                                     discovered_id = found
                                     item["folder_verified"] = True
+                            item["lookup_path"] = path
                             if not discovered_id and root_path:
                                 library_id = await kavita.resolve_library_id(reader, settings, root_id, root_path)
                                 if library_id:
