@@ -37,6 +37,7 @@ import { SeriesIssues } from "../components/MetadataIssues";
 import { sanitizeDescription } from "../sanitize";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SeriesSourceHealth } from "./SystemSources";
+import { FixMatchModal } from "../components/FixMatch";
 
 function InteractiveSearch({
   seriesId,
@@ -967,6 +968,7 @@ export default function SeriesDetail() {
   const [showSources, setShowSources] = useState(false);
   const [showCleanup, setShowCleanup] = useState(false);
   const [showAutomation, setShowAutomation] = useState(false);
+  const [showFixMatch, setShowFixMatch] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [volumeResult, setVolumeResult] = useState<VolumeResyncResult | null>(null);
   const [resyncPreview, setResyncPreview] = useState<VolumeResyncPreview | null>(null);
@@ -1439,6 +1441,13 @@ export default function SeriesDetail() {
         </button>
         <button
           className="btn"
+          title="Wrong cover or series? Pick the right MangaUpdates or AniList entry"
+          onClick={() => setShowFixMatch(true)}
+        >
+          <Icon name="link" /> Fix Match
+        </button>
+        <button
+          className="btn"
           title={series.monitored ? "Stop automatically grabbing new chapters" : "Automatically grab new chapters"}
           onClick={() => toggleMonitor.mutate()}
           disabled={toggleMonitor.isPending}
@@ -1806,6 +1815,17 @@ export default function SeriesDetail() {
           links={series.source_links}
           onClose={() => setShowSources(false)}
           onChanged={invalidate}
+        />
+      )}
+      {showFixMatch && (
+        <FixMatchModal
+          seriesId={seriesId}
+          title={series.title}
+          mangaupdatesId={series.mangaupdates_id}
+          anilistId={series.anilist_id}
+          linkedSources={series.source_links.length}
+          onClose={() => setShowFixMatch(false)}
+          onDone={invalidate}
         />
       )}
       {showAutomation && (

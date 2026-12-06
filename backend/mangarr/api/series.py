@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import Integer, case, cast, func, or_, select, text, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -37,7 +38,9 @@ from ..metadata_issues import (
     ArchiveOwnership, detect_series_issues, load_archive_ownership, manual_archive_lock,
     relocate_archive_issues,
 )
-from ..models import Chapter, Download, DownloadKind, DownloadStatus, RootFolder, Series
+from ..models import (
+    Chapter, Download, DownloadKind, DownloadStatus, HistoryEvent, RootFolder, Series,
+)
 from ..release_schedule import cadence_label, release_schedule
 from ..schemas import (
     AddSeriesIn,
@@ -682,6 +685,83 @@ async def _apply_series_edit(
 async def delete_series(series_id: int, session: AsyncSession = Depends(get_session)):
     if not await _delete_series_locked(session, series_id):
         raise HTTPException(404, "Series not found")
+
+
+class SeriesMatchIn(BaseModel):
+    """Fork: point a series at a different metadata entry."""
+    provider: str  # mangaupdates | anilist
+    provider_id: str
+    relink_sources: bool = True
+    remove_missing_chapters: bool = True
+
+
+@router.post("/{series_id}/match", status_code=202)
+async def fix_series_match(
+    series_id: int, body: SeriesMatchIn, session: AsyncSession = Depends(get_session)
+):
+    """Fork: "Fix match". Switch the series to another MangaUpdates or AniList
+    entry; the refresh that follows brings its title, cover, description and
+    chapter list. Optionally forget the download-source links (they were found
+    with the old titles) and chapter rows that have no file. Files and the
+    folder are never touched."""
+    from ..jobs import chapter_cleanup, tasks as task_module
+
+    if body.provider not in {"mangaupdates", "anilist"}:
+        raise HTTPException(422, "provider must be mangaupdates or anilist")
+    try:
+        provider_id = int(body.provider_id)
+    except ValueError:
+        raise HTTPException(422, "provider_id must be a number") from None
+    column = Series.mangaupdates_id if body.provider == "mangaupdates" else Series.anilist_id
+    other = await session.scalar(select(Series).where(column == provider_id, Series.id != series_id))
+    if other is not None:
+        raise HTTPException(409, f"That entry is already in your library as {other.title!r}")
+    lock = await acquire_series_lock(series_id)
+    try:
+        series = await session.scalar(
+            select(Series).where(Series.id == series_id)
+            .options(selectinload(Series.source_links), selectinload(Series.chapters))
+        )
+        if series is None:
+            raise HTTPException(404, "Series not found")
+        old = (f"MangaUpdates {series.mangaupdates_id}" if series.mangaupdates_id
+               else f"AniList {series.anilist_id}")
+        if body.provider == "mangaupdates":
+            series.mangaupdates_id = provider_id
+            # identity (title, cover, description) follows the chosen entry
+            series.anilist_id = None
+        else:
+            series.anilist_id = provider_id
+            # found again by title on the refresh, from the new AniList titles
+            series.mangaupdates_id = None
+        series.alt_titles = ""
+        removed_links = 0
+        if body.relink_sources:
+            for link in list(series.source_links):
+                await session.delete(link)
+                removed_links += 1
+            for key in [k for k in task_module._link_retry_at if k[0] == series_id]:
+                task_module._link_retry_at.pop(key, None)
+        removed_chapters = 0
+        if body.remove_missing_chapters:
+            removed_chapters = await chapter_cleanup._remove_rows(
+                session, series_id,
+                [c.id for c in series.chapters if not (c.downloaded and c.file_path)],
+            )
+        session.add(HistoryEvent(
+            series_id=series_id, event="rematched",
+            detail=(f"{old} → {body.provider} {provider_id}; "
+                    f"{removed_links} source link(s) and {removed_chapters} chapter(s) "
+                    "without a file removed"),
+        ))
+        await session.commit()
+    finally:
+        lock.release()
+    log.info("Series %d rematched to %s %d", series_id, body.provider, provider_id)
+    REFRESHING.add(series_id)
+    asyncio.get_running_loop().create_task(refresh_series_full(series_id, force_scan=True))
+    return {"status": "refreshing", "removed_links": removed_links,
+            "removed_chapters": removed_chapters}
 
 
 @router.post("/{series_id}/refresh", status_code=202)

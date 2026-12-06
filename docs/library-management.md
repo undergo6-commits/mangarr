@@ -35,6 +35,21 @@ volume names such as `Series - Ch. 12.pdf`, `Series Ch. 12-15.pdf`, or
 `Series Vol. 03.pdf`. Mangarr keeps the original PDFs in place and marks
 matched chapters as owned. Use **Files** to map any unmatched PDFs by hand.
 
+## Fixing a wrong match
+
+A series' cover, title, description and chapter list come from its
+MangaUpdates (or AniList) entry. If the cover is wrong, or files can't be
+mapped because the chapter list is too short, the series is probably matched to
+another manga with a similar name.
+
+Use **Fix Match** on the series page: search MangaUpdates or AniList (try
+another name if needed), pick the entry by its cover, year and chapter count,
+and confirm. By default Mangarr also forgets the download-source links (they
+were found with the old titles; the refresh finds them again) and removes
+chapter rows that have no file. Files and the folder are not changed. The
+series is then refreshed and its folder rescanned. An entry already used by
+another series in your library can't be picked twice.
+
 ## Root folders
 
 Add root folders under **Settings → Root Folders**. Each root folder can:
