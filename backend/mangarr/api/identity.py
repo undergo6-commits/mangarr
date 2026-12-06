@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import USER_AGENT, kavita, settings_service
 from ..db import get_session
 from ..models import Series, KavitaSync
-from ..identity_reconciliation import MangaBakaClient, MangaBakaError, preview_cached_identity
+from ..identity_reconciliation import MangaBakaClient, MangaBakaError, preview_cached_identity, compare_identity
 
 router = APIRouter(prefix="/identity", tags=["identity"])
 _preview_lock = asyncio.Lock()
@@ -47,9 +47,22 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                     item = {"series_id": sid, "title": title, "cached_kavita_series_id": kid,
                             "mangaupdates_id": muid}
                     try:
-                        async with asyncio.timeout(25):
+                        async with asyncio.timeout(40):
                             result = await preview_cached_identity(reader, catalog, kid, muid)
-                        item.update(asdict(result))
+                            item.update(asdict(result))
+                            if result.kavita_id and result.catalog_ids:
+                                details = {}
+                                for candidate in dict.fromkeys((result.kavita_id, *result.catalog_ids)):
+                                    if len(details) >= 5:
+                                        raise MangaBakaError("Too many candidates")
+                                    record = await catalog.resolve(candidate)
+                                    details[candidate] = {k: record.get(k) for k in
+                                        ("id", "title", "native_title", "authors", "year", "type")}
+                                item["details"] = details
+                                item.update(asdict(compare_identity(
+                                    details[result.kavita_id]["id"],
+                                    [details[c]["id"] for c in result.catalog_ids])))
+
                     except (MangaBakaError, kavita.KavitaError, ValueError, TimeoutError):
                         item.update(state="unavailable", reason="Identity lookup unavailable",
                                     kavita_id=None, catalog_ids=[])
