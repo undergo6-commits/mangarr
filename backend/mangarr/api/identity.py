@@ -1,4 +1,4 @@
-"""Explicit, bounded, read-only identity preview. No scheduled work."""
+"""Explicit, bounded identity reconciliation and edition management."""
 import asyncio
 import time
 from uuid import uuid4
@@ -370,7 +370,7 @@ async def compile_volume(series_id: int, manifest_id: int, session: AsyncSession
     from ..jobs.tasks import series_lock
     from ..metadata_issues import manual_archive_lock
     from ..library.edition_compile import compile_edition
-    from ..util import finish_before_cancel, run_file_work
+    from ..util import run_file_work
 
     export_root = os.environ.get("MANGARR_EDITION_EXPORT_ROOT")
     if not export_root:
@@ -394,7 +394,7 @@ async def compile_volume(series_id: int, manifest_id: int, session: AsyncSession
         catalog_id, title = identity.catalog_id, series.title
         await session.rollback()
         try:
-            return await finish_before_cancel(run_file_work(
-                compile_edition, m, catalog_id, owned, export_root, roots, title))
+            return await run_file_work(
+                compile_edition, m, catalog_id, owned, export_root, roots, title)
         except (ValueError, OSError) as exc:
             raise HTTPException(409, "Edition compilation failed; originals retained") from exc
