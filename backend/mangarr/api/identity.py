@@ -154,12 +154,14 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                     except (MangaBakaError, kavita.KavitaError, ValueError, TimeoutError):
                         item.update(state="unavailable", reason="Identity lookup unavailable",
                                     kavita_id=None, catalog_ids=[])
-                    if item["state"] in ("agree", "conflict", "ambiguous") and item.get("discovered_kavita_series_id") == kid:
+                    discovered = item.get("discovered_kavita_series_id")
+                    item["saved_decisions"] = decisions.get((sid, muid, discovered), {})
+                    if item["state"] in ("agree", "conflict", "ambiguous") and discovered and (discovered == kid or item.get("folder_verified")):
                         token = uuid4().hex
                         if len(_review_tokens) >= 256:
                             _review_tokens.pop(next(iter(_review_tokens)))
                         _review_tokens[token] = (time.monotonic(), sid, muid, kid,
-                            set(item["catalog_ids"]) | {item["kavita_id"]})
+                            set(item["catalog_ids"]) | {item["kavita_id"]}, discovered, root_id, folder, root_path, item.get("lookup_path"))
                         item["review_token"] = token
                         item["bulk_eligible"] = False  # no automatic approval until live verification is validated
                     items.append(item)
@@ -181,16 +183,41 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
         evidence = _review_tokens.get(body.token)
         if not evidence or time.monotonic() - evidence[0] > 900:
             raise HTTPException(409, "Preview expired; check the series again")
-        _, sid, muid, kid, candidates = evidence
+        _, sid, muid, kid, candidates, *extra = evidence
+        discovered = extra[0] if extra else kid
         if body.catalog_id not in candidates:
             raise HTTPException(422, "Candidate was not in the preview")
         current = (await session.execute(
             select(Series.mangaupdates_id, KavitaSync.kavita_series_id)
-            .join(KavitaSync, KavitaSync.series_id == Series.id)
+            .outerjoin(KavitaSync, KavitaSync.series_id == Series.id)
             .where(Series.id == sid, Series.deletion_pending == False)
         )).one_or_none()
         if current is None or tuple(current) != (muid, kid):
             raise HTTPException(409, "Series relationship changed; preview again")
+        if extra:
+            location = (await session.execute(select(Series.root_folder_id, Series.folder_name, RootFolder.path)
+                .outerjoin(RootFolder, RootFolder.id == Series.root_folder_id)
+                .where(Series.id == sid))).one_or_none()
+            if location is None or tuple(location) != tuple(extra[1:4]):
+                raise HTTPException(409, "Series folder changed; preview again")
+            if discovered != kid:
+                settings = await settings_service.get_all(session)
+                await session.rollback()
+                reader = kavita.KavitaClient(settings["kavita_url"], settings["kavita_api_key"])
+                try:
+                    response = await reader._request("GET", "/api/Series/series-detail",
+                        params={"seriesId": discovered})
+                    if not extra[4] or not verify_file_paths(response.json(), extra[4]):
+                        raise HTTPException(409, "Folder verification failed; preview again")
+                finally:
+                    await reader.close()
+                current = (await session.execute(select(Series.mangaupdates_id, KavitaSync.kavita_series_id,
+                    Series.root_folder_id, Series.folder_name, RootFolder.path)
+                    .outerjoin(KavitaSync, KavitaSync.series_id == Series.id)
+                    .outerjoin(RootFolder, RootFolder.id == Series.root_folder_id)
+                    .where(Series.id == sid, Series.deletion_pending == False))).one_or_none()
+                if current is None or tuple(current) != (muid, kid, *extra[1:4]):
+                    raise HTTPException(409, "Series relationship changed; preview again")
         if body.decision == "approved":
             other = await session.scalar(select(IdentityReview.id).where(
                 IdentityReview.series_id == sid, IdentityReview.catalog_id != body.catalog_id,
@@ -199,12 +226,12 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
                 raise HTTPException(409, "Reject the previous approved candidate first")
         from sqlalchemy.dialects.sqlite import insert
         stmt = insert(IdentityReview).values(series_id=sid, catalog_id=body.catalog_id,
-            mangaupdates_id=muid, kavita_series_id=kid, decision=body.decision,
+            mangaupdates_id=muid, kavita_series_id=discovered, decision=body.decision,
             reviewed_at=utcnow())
         await session.execute(stmt.on_conflict_do_update(
             index_elements=["series_id", "catalog_id"],
             set_={"decision": body.decision, "reviewed_at": utcnow(),
-                  "mangaupdates_id": muid, "kavita_series_id": kid}))
+                  "mangaupdates_id": muid, "kavita_series_id": discovered}))
         await session.commit()
         _review_tokens.pop(body.token, None)
         return {"saved": True, "decision": body.decision}
