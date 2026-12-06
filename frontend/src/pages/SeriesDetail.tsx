@@ -954,6 +954,7 @@ export default function SeriesDetail() {
     includeTorrents?: boolean;
     title: string;
   } | null>(null);
+  const [detailTab, setDetailTab] = useState<"Chapters" | "Volumes" | "Downloads" | "Identity">("Chapters");
   const [selectedChapters, setSelectedChapters] = useState<Set<number>>(() => new Set());
   // anchor for shift-click range selection, in displayed chapter order
   const [lastPicked, setLastPicked] = useState<number | null>(null);
@@ -1622,8 +1623,35 @@ export default function SeriesDetail() {
         <RelatedTitles seriesId={seriesId} />
 
         <SeriesIssues issues={seriesIssues} onChanged={invalidate} />
-        <EditionPanel key={seriesId} seriesId={seriesId} />
-        <SourceReviewPanel key={`source-${seriesId}`} seriesId={seriesId} />
+        <nav aria-label="Series sections" style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "16px 0" }}>
+          {(["Chapters", "Volumes", "Downloads", "Identity"] as const).map(tab => (
+            <button key={tab} type="button" className={`btn ${detailTab === tab ? "primary" : ""}`}
+              aria-pressed={detailTab === tab} onClick={() => setDetailTab(tab)}>{tab}</button>
+          ))}
+        </nav>
+        {detailTab === "Identity" && (
+          <section>
+            <h3>Series identity and linked sources</h3>
+            <p>Review catalog matches in System → Identity. Approval alone may not activate a catalog identity.</p>
+            <SourceReviewPanel key={`source-${seriesId}`} seriesId={seriesId} />
+          </section>
+        )}
+        {detailTab === "Volumes" && (
+          <section>
+            <h3>Official editions</h3>
+            <p>Only verified publication information should be used to compile official volumes. Existing chapter files are retained.</p>
+            <EditionPanel key={seriesId} seriesId={seriesId} />
+          </section>
+        )}
+        {detailTab === "Downloads" && (
+          <section>
+            <h3>Active downloads ({activeDownloads.length})</h3>
+            {activeDownloads.length === 0 ? <p>No active downloads for this series.</p> :
+              activeDownloads.map(item => <p key={item.id}>{item.title || item.series_title} — {item.status} · {Math.round(item.progress * 100)}%</p>)}
+            <button className="btn" onClick={() => setShowAutomation(true)}>Download preferences</button>
+          </section>
+        )}
+        {(detailTab === "Chapters" || detailTab === "Volumes") && <>
 
         {series.chapters.length > 0 && (
           <div className="chapter-selection">
@@ -1670,8 +1698,10 @@ export default function SeriesDetail() {
           <p style={{ color: "var(--text-dim)" }}>
             No chapters found yet — sources may still be syncing. Use Refresh to retry.
           </p>
+        ) : detailTab === "Chapters" ? (
+          chapterRows(series.chapters)
         ) : !hasVolumes ? (
-          chapterRows(groups[0].chapters)
+          <p>No volume assignments available.</p>
         ) : (
           <>
           <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 6 }}>
@@ -1745,6 +1775,7 @@ export default function SeriesDetail() {
           })}
           </>
         )}
+        </>}
       </div>
 
       {search && (
