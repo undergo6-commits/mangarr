@@ -9,7 +9,7 @@ from dataclasses import asdict
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import USER_AGENT, kavita, settings_service
@@ -189,6 +189,7 @@ class ReviewIn(BaseModel):
     catalog_id: int = Field(gt=0)
     decision: Literal["approved", "rejected"]
     bulk: bool = False
+    activate: bool = False
 
 
 @router.post("/review")
@@ -201,6 +202,8 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
         discovered = extra[0] if extra else kid
         if body.bulk and (body.decision != "approved" or _bulk_tokens.get(body.token) != body.catalog_id):
             raise HTTPException(409, "Not eligible for bulk approval")
+        if body.activate and (body.decision != "approved" or not extra or not extra[4]):
+            raise HTTPException(409, "Activation requires a fresh folder-verified approval")
         if body.catalog_id not in candidates:
             raise HTTPException(422, "Candidate was not in the preview")
         current = (await session.execute(
@@ -216,7 +219,7 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
                 .where(Series.id == sid))).one_or_none()
             if location is None or tuple(location) != tuple(extra[1:4]):
                 raise HTTPException(409, "Series folder changed; preview again")
-            if discovered != kid or body.token in _bulk_tokens:
+            if discovered != kid or body.token in _bulk_tokens or body.activate:
                 settings = await settings_service.get_all(session)
                 await session.rollback()
                 reader = kavita.KavitaClient(settings["kavita_url"], settings["kavita_api_key"])
@@ -252,6 +255,22 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
             index_elements=["series_id", "catalog_id"],
             set_={"decision": body.decision, "reviewed_at": utcnow(),
                   "mangaupdates_id": muid, "kavita_series_id": discovered}))
+        if body.activate:
+            duplicate = await session.scalar(select(CanonicalIdentity.series_id).where(
+                CanonicalIdentity.series_id != sid,
+                (CanonicalIdentity.catalog_id == body.catalog_id) |
+                (CanonicalIdentity.kavita_series_id == discovered)))
+            if duplicate is not None:
+                raise HTTPException(409, "Identity already assigned to another local series")
+            canonical_stmt = insert(CanonicalIdentity).values(series_id=sid,
+                catalog_id=body.catalog_id, mangaupdates_id=muid,
+                kavita_series_id=discovered, confirmed_at=utcnow())
+            await session.execute(canonical_stmt.on_conflict_do_update(
+                index_elements=["series_id"], set_={"catalog_id":body.catalog_id,
+                "mangaupdates_id":muid, "kavita_series_id":discovered, "confirmed_at":utcnow()}))
+        elif body.decision == "rejected":
+            await session.execute(delete(CanonicalIdentity).where(
+                CanonicalIdentity.series_id == sid, CanonicalIdentity.catalog_id == body.catalog_id))
         await session.commit()
         _review_tokens.pop(body.token, None)
         _bulk_tokens.pop(body.token, None)
