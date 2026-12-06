@@ -2740,6 +2740,15 @@ async def merge_complete_volumes(
     automatically (an explicit "merge now")."""
     if not (series.merge_volumes or force):
         return []
+    # Confirmed identities must not enter the legacy destructive merge path.
+    # An independent edition manifest and original-file retention are required.
+    if await session.get(CanonicalIdentity, series.id) is not None:
+        log.info("Volume merge deferred for %r: verified edition workflow required", series.title)
+        return []
+    values = await settings_service.get_all(session)
+    if effective_chapter_mode(series, values) == "catalog":
+        log.info("Volume merge deferred for %r: catalog mode requires verified editions", series.title)
+        return []
     folders = _series_folders(series)
     if not folders:
         return []
