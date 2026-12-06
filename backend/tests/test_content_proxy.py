@@ -219,3 +219,31 @@ async def test_exact_duplicate_pages_are_rejected_before_writing(tmp_path):
         await direct.download_chapter_to_cbz(source, "c2", series, candidate, dest)
 
     assert not dest.exists()
+
+
+async def test_duplicate_page_check_reads_archives_off_the_event_loop(tmp_path, monkeypatch):
+    import threading
+
+    source = FakeSource()
+    page = b"\xff\xd8\xff\xe0image"
+    existing_path = tmp_path / "chapter-1.cbz"
+    write_cbz(existing_path, [page], "<ComicInfo/>")
+    series = Series(id=1, title="Test Series")
+    existing = Chapter(
+        id=1, series_id=1, number=1, downloaded=True, file_path=str(existing_path)
+    )
+    candidate = Chapter(id=2, series_id=1, number=2)
+    series.chapters.extend([existing, candidate])
+    threads = []
+    real = direct.archive_source_page_signature
+
+    def spy(path):
+        threads.append(threading.current_thread())
+        return real(path)
+
+    monkeypatch.setattr(direct, "archive_source_page_signature", spy)
+    with pytest.raises(direct.DuplicateChapterPagesError, match="chapter 1"):
+        await direct.download_chapter_to_cbz(
+            source, "c2", series, candidate, tmp_path / "chapter-2.cbz"
+        )
+    assert threads and all(t is not threading.main_thread() for t in threads)
