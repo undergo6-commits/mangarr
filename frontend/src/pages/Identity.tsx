@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { SystemPage } from "./System";
 
 type Item = {
   series_id: number;
@@ -31,7 +32,7 @@ export default function Identity() {
       setBusy(false);
     }
   }
-  return <div>
+  return <SystemPage>
     <h1>Identity reconciliation</h1>
     <p>Read-only preview of cached Kavita relationships against MangaBaka via MangaUpdates.
       Agreement is evidence, not confirmation of the local files. No identities are changed.</p>
@@ -49,5 +50,5 @@ export default function Identity() {
         <td>{i.catalog_ids.join(", ") || "—"}</td><td>{i.state}: {i.reason}</td>
       </tr>)}</tbody>
     </table>
-  </div>;
+  </SystemPage>;
 }
