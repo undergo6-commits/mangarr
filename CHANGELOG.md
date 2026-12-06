@@ -42,6 +42,10 @@ repository.
   available" pages are refused; duplicate check no longer stalls the app;
   **Retry selected** in Activity; Suwayomi sources can be blocked per series.
 
+### Library
+- A chapter you unmonitored and don't have (a creator's note, say) no longer
+  counts as missing, so the series can reach 100%.
+
 ### Settings
 - qBittorrent sync pauses when qBittorrent is off; torrent sources and proxy
   options stay hidden until they are set up (#6).
