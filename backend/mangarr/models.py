@@ -119,6 +119,7 @@ class Series(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    edition_manifests: Mapped[list[EditionManifest]] = relationship(cascade="all, delete-orphan")
     identity_snapshot: Mapped[IdentitySnapshot | None] = relationship(cascade="all, delete-orphan", uselist=False)
     canonical_identity: Mapped[CanonicalIdentity | None] = relationship(cascade="all, delete-orphan", uselist=False)
     root_folder: Mapped[RootFolder | None] = relationship(back_populates="series")
@@ -471,3 +472,20 @@ class CanonicalIdentity(Base):
     mangaupdates_id: Mapped[int] = mapped_column(BigInteger)
     kavita_series_id: Mapped[int] = mapped_column(Integer, unique=True)
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EditionManifest(Base):
+    """Explicit publication evidence, independent of downloaded chapter rows."""
+    __tablename__ = "edition_manifests"
+    __table_args__ = (UniqueConstraint("series_id", "edition_key", "volume"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    series_id: Mapped[int] = mapped_column(ForeignKey("series.id", ondelete="CASCADE"))
+    catalog_id: Mapped[int] = mapped_column(BigInteger)
+    edition_key: Mapped[str] = mapped_column(String)
+    volume: Mapped[int] = mapped_column(Integer)
+    language: Mapped[str] = mapped_column(String)
+    publisher: Mapped[str] = mapped_column(String)
+    evidence_url: Mapped[str] = mapped_column(Text)
+    expected_chapters: Mapped[list] = mapped_column(JSON)
+    state: Mapped[str] = mapped_column(String, default="provisional")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
