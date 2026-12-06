@@ -60,15 +60,32 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                             "mangaupdates_id": muid, "saved_decisions": decisions.get((sid, muid, kid), {})}
                     try:
                         async with asyncio.timeout(40):
-                            result = await preview_cached_identity(reader, catalog, kid, muid)
-                            item.update(asdict(result))
+                            cached_id = kid
+                            discovered_id = kid
                             item["folder_verified"] = False
                             # Only explicit root mappings qualify; no title fallback.
                             mapped = kavita.parse_library_map(settings.get("kavita_library_map", ""))
                             paths = kavita.parse_path_map(settings.get("kavita_path_map", ""))
-                            if kid and library_id and mapped.get(root_id) == library_id and paths.get(root_id) and folder:
+                            library_id = mapped.get(root_id) or library_id
+                            if library_id and paths.get(root_id) and folder:
                                 path = kavita.kavita_series_folder(settings, root_id, root_path or "", folder, None)
-                                item["folder_verified"] = (await reader.find_series_by_folder(library_id, path)) == kid
+                                found = await reader.find_series_by_folder(library_id, path)
+                                if found:
+                                    discovered_id = found
+                                    item["folder_verified"] = True
+                            if not discovered_id and root_path:
+                                library_id = await kavita.resolve_library_id(reader, settings, root_id, root_path)
+                                if library_id:
+                                    discovered_id = await reader.find_series_id(library_id, [title])
+                            item["discovered_kavita_series_id"] = discovered_id
+                            result = await preview_cached_identity(reader, catalog, discovered_id, muid)
+                            item.update(asdict(result))
+                            if not discovered_id:
+                                item["reason"] = "No Kavita relationship found"
+                            elif not muid:
+                                item["reason"] = "Missing MangaUpdates ID"
+                            elif result.state == "unavailable":
+                                item["reason"] = "Kavita match or catalog cross-reference missing"
                             if result.kavita_id and result.catalog_ids:
                                 details = {}
                                 for candidate in dict.fromkeys((result.kavita_id, *result.catalog_ids)):
@@ -85,7 +102,7 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                     except (MangaBakaError, kavita.KavitaError, ValueError, TimeoutError):
                         item.update(state="unavailable", reason="Identity lookup unavailable",
                                     kavita_id=None, catalog_ids=[])
-                    if item["state"] in ("agree", "conflict", "ambiguous"):
+                    if item["state"] in ("agree", "conflict", "ambiguous") and item.get("discovered_kavita_series_id") == kid:
                         token = uuid4().hex
                         if len(_review_tokens) >= 256:
                             _review_tokens.pop(next(iter(_review_tokens)))
@@ -122,6 +139,12 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
         )).one_or_none()
         if current is None or tuple(current) != (muid, kid):
             raise HTTPException(409, "Series relationship changed; preview again")
+        if body.decision == "approved":
+            other = await session.scalar(select(IdentityReview.id).where(
+                IdentityReview.series_id == sid, IdentityReview.catalog_id != body.catalog_id,
+                IdentityReview.decision == "approved"))
+            if other is not None:
+                raise HTTPException(409, "Reject the previous approved candidate first")
         from sqlalchemy.dialects.sqlite import insert
         stmt = insert(IdentityReview).values(series_id=sid, catalog_id=body.catalog_id,
             mangaupdates_id=muid, kavita_series_id=kid, decision=body.decision,
