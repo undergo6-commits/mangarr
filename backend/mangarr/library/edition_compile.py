@@ -29,16 +29,18 @@ def compile_edition(manifest, catalog_id, chapters, export_root, library_roots, 
     inputs = [(c.number, Path(c.file_path).resolve(strict=True)) for c in chapters
               if not c.excluded and c.downloaded and c.file_path
               and chapter_key(c.number) in expected]
+    if any(not p.is_file() for _, p in inputs):
+        raise ValueError("Input is not a regular file")
     if len({p for _, p in inputs}) != len(inputs):
         raise ValueError("Shared input archive")
-    versions = {p: archive_version(p) for _, p in inputs}
-    if any(v is None for v in versions.values()):
-        raise ValueError("Input archive unavailable")
+    versions = {p: archive_version(p.stat()) for _, p in inputs}
+    if len({v[:2] for v in versions.values()}) != len(versions):
+        raise ValueError("Shared physical input archive")
     dest = root / f"series-{manifest.series_id}-edition-{manifest.id}-volume-{manifest.volume}.cbz"
     with TemporaryDirectory(prefix=".edition-", dir=root) as temporary:
         staged = Path(temporary) / "volume.cbz"
         pages = merge_chapter_archives(inputs, staged, series_title, manifest.volume)
-        if any(archive_version(p) != v for p, v in versions.items()):
+        if any(archive_version(p.stat()) != v for p, v in versions.items()):
             raise ValueError("Input archive changed during compilation")
         # Atomic no-clobber publication; unsupported filesystems fail safely.
         os.link(staged, dest)
