@@ -361,3 +361,40 @@ async def editions(series_id: int, session: AsyncSession = Depends(get_session))
         "publisher": m.publisher, "evidence_url": m.evidence_url,
         "expected_chapters": m.expected_chapters, "state": m.state,
         "inventory": assess_volume(m, catalog_id, chapters)} for m in manifests]
+
+
+@router.post("/editions/{series_id}/{manifest_id}/compile")
+async def compile_volume(series_id: int, manifest_id: int, session: AsyncSession = Depends(get_session)):
+    import os
+    from types import SimpleNamespace
+    from ..jobs.tasks import series_lock
+    from ..metadata_issues import manual_archive_lock
+    from ..library.edition_compile import compile_edition
+    from ..util import finish_before_cancel, run_file_work
+
+    export_root = os.environ.get("MANGARR_EDITION_EXPORT_ROOT")
+    if not export_root:
+        raise HTTPException(409, "Edition export directory is not configured")
+    async with series_lock(series_id), _preview_lock, manual_archive_lock:
+        series = await session.get(Series, series_id)
+        identity = await session.get(CanonicalIdentity, series_id)
+        manifest = await session.get(EditionManifest, manifest_id)
+        if not series or series.deletion_pending or not identity or identity.mangaupdates_id != series.mangaupdates_id:
+            raise HTTPException(409, "Current confirmed identity required")
+        if not manifest or manifest.series_id != series_id:
+            raise HTTPException(404, "Edition not found")
+        chapters = (await session.scalars(select(Chapter).where(Chapter.series_id == series_id))).all()
+        roots = (await session.scalars(select(RootFolder.path))).all()
+        # Detach plain values before releasing the database transaction.
+        m = SimpleNamespace(**{k:getattr(manifest,k) for k in (
+            "id","series_id","catalog_id","state","language","publisher","evidence_url",
+            "reviewed_at","expected_chapters","volume")})
+        owned = [SimpleNamespace(**{k:getattr(ch,k) for k in (
+            "number","excluded","downloaded","file_path")}) for ch in chapters]
+        catalog_id, title = identity.catalog_id, series.title
+        await session.rollback()
+        try:
+            return await finish_before_cancel(run_file_work(
+                compile_edition, m, catalog_id, owned, export_root, roots, title))
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, "Edition compilation failed; originals retained") from exc
