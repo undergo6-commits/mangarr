@@ -103,6 +103,7 @@ DEFAULTS: dict[str, str] = {
     # source, "all" = every linked source); see chapter_authority
     "chapter_list_mode": "all",
     "acquisition_profile": "legacy",
+    "demand_driven_refresh": "false",
     # Fork: when a download fails because of its source, queue the chapter
     # from the next linked source right away (duplicate pages always did)
     "auto_source_fallback": "false",
@@ -218,6 +219,8 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("chapter_list_mode must be main, all or catalog")
     if values.get("acquisition_profile", "legacy") not in {"legacy", "suwayomi_first", "suwayomi_only"}:
         raise ValueError("Invalid acquisition profile")
+    if values.get("demand_driven_refresh", "false") not in {"true", "false"}:
+        raise ValueError("demand_driven_refresh must be true or false")
     if values.get("backup_enabled", "true") not in {"true", "false"}:
         raise ValueError("backup_enabled must be true or false")
 
