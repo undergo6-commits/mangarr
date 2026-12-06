@@ -299,6 +299,17 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
         checks.append(Check("warning", "Queue",
                             f"{stuck} download(s) have shown no progress for over 30 minutes"))
 
+    # Fork: sources paused because they refused many requests in a row
+    for name, (status, count) in tasks.refusing_sources().items():
+        checks.append(Check(
+            "warning", "Sources",
+            f"{registry.display_name(name)} refused its last {count} requests (HTTP {status}) "
+            f"and is paused for up to {int(tasks.REFUSAL_COOLDOWN_SECONDS // 60)} minutes.",
+            "The site is probably blocking this server. Turn the source off in Settings → "
+            "Sources; other linked sources keep covering its series. Search the log for "
+            "\"refused its last\".",
+        ))
+
     # Fork: sources that keep timing out during refreshes
     from . import source_health
 
