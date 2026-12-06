@@ -9,7 +9,7 @@ type SourceReview = {
 };
 const labels: Record<string,string> = {
   duplicate: "Duplicate provider assignment",
-  unverified: "Insufficient evidence",
+  unverified: "Catalog title evidence unavailable",
   title_agrees: "Title agrees (not verified)",
   review_required: "Review required",
 };
@@ -33,7 +33,7 @@ export function SourceReviewPanel({seriesId}:{seriesId:number}) {
   });
   async function saveMapping() {
     const release = releases.data?.items.find(r=>r.release_id===selected);
-    if (!release || !releases.data || !window.confirm("Approve this release mapping as reviewed evidence? Downloads will not change.")) return;
+    if (!release || !releases.data || !window.confirm("Approve this release mapping as reviewed evidence? Conflicting mappings may block automatic downloads.")) return;
     setBusy(true);setMessage("");
     try {
       await api.put(`/identity/release-mappings/${seriesId}`,{
@@ -46,12 +46,12 @@ export function SourceReviewPanel({seriesId}:{seriesId:number}) {
     } catch(e){setMessage(String(e));} finally {setBusy(false);}
   }
   const query = useQuery({
-    queryKey:["source-review",seriesId], enabled:open,
+    queryKey:["source-review",seriesId],
     queryFn:()=>api.get<SourceReview>(`/identity/source-review/${seriesId}`),
   });
   return <section className="card">
-    <button className="btn" onClick={()=>setOpen(!open)}>{open?"Hide":"Show"} source identity review</button>
-    {open && <>
+    <h3>Linked download sources</h3>
+    <>
       <p>Local evidence only. No source links are changed by this review.</p>
       <button className="btn" disabled={query.isFetching} onClick={()=>void query.refetch()}>Refresh evidence</button>
       {query.isFetching && <p>Checking stored links…</p>}
@@ -59,15 +59,18 @@ export function SourceReviewPanel({seriesId}:{seriesId:number}) {
       {query.data && <>
         {!query.data.canonical_titles.length && <p>Confirm canonical identity before assessing title agreement.</p>}
         {!query.data.links.length && <p>No linked sources.</p>}
-        <table><thead><tr><th>Source</th><th>Stored title / ID</th><th>Assessment</th></tr></thead>
+        <table className="data-table"><thead><tr><th>Source</th><th>Provider title</th><th>Assessment</th></tr></thead>
           <tbody>{query.data.links.map(link=><tr key={link.source}>
-            <td>{link.source}</td><td>{link.title || "Unknown title"}<div>{link.external_id}</div></td>
+            <td title={link.source}>{link.source.startsWith("suwa-") ? "Suwayomi" : link.source}</td><td>{link.title || "Unknown title"}</td>
             <td>{labels[link.state] || link.state}</td>
           </tr>)}</tbody>
         </table>
       </>}
+    </>
+    <button className="btn" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?"Hide":"Show"} advanced chapter mapping</button>
+    {open && <>
       <h3>Chapter release mapping</h3>
-      <p>Review provider numbering against local chapters. Saved mappings do not affect acquisition yet.</p>
+      <p>Review provider numbering against local chapters. Conflicting reviewed mappings can block automatic downloads. Renumbered downloads are not supported yet.</p>
       <select disabled={busy} value={source} onChange={e=>{setSource(e.target.value);setOffset(0);setSelected("");setNumbers("");}}>
         <option value="">Select a linked provider</option>
         {query.data?.links.map(l=><option key={l.source} value={l.source}>{l.source}</option>)}
