@@ -393,16 +393,20 @@ async def compile_volume(series_id: int, manifest_id: int, session: AsyncSession
         # Reject archives referenced by another series, even if its chapter
         # is excluded or no longer marked downloaded.
         from ..edition_policy import chapter_key
-        expected = {chapter_key(n) for n in manifest.expected_chapters}
-        paths = {ch.file_path for ch in chapters if ch.downloaded
-                 and not ch.excluded and ch.file_path
-                 and chapter_key(ch.number) in expected}
+        try:
+            expected = {chapter_key(n) for n in manifest.expected_chapters}
+            selected = [ch for ch in chapters if ch.downloaded
+                        and not ch.excluded and ch.file_path
+                        and chapter_key(ch.number) in expected]
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(409, "Invalid chapter numbering; review edition manifest") from exc
+        paths = {ch.file_path for ch in selected}
         if paths:
-            shared = await session.scalar(select(Chapter.id).where(
-                Chapter.series_id != series_id,
-                Chapter.file_path.in_(paths)).limit(1))
-            if shared is not None:
-                raise HTTPException(409, "Archive is referenced by another series")
+            selected_ids = {ch.id for ch in selected}
+            references = (await session.execute(select(Chapter.id, Chapter.file_path).where(
+                Chapter.file_path.in_(paths)))).all()
+            if any(ch_id not in selected_ids for ch_id, _ in references):
+                raise HTTPException(409, "Archive is referenced by another chapter")
         roots = (await session.scalars(select(RootFolder.path))).all()
         # Detach plain values before releasing the database transaction.
         m = SimpleNamespace(**{k:getattr(manifest,k) for k in (
