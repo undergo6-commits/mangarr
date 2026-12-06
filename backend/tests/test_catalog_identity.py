@@ -105,7 +105,9 @@ def test_decide(ids, kavita, user, problems, expected):
 def test_needs_check_follows_entry_and_age():
     now = datetime.now(timezone.utc)
     s = SimpleNamespace(mangaupdates_id=5, anilist_id=None, identity_key="mangaupdates:5",
-                        identity_state="confirmed", identity_checked_at=now)
+                        identity_state="confirmed", identity_checked_at=now,
+                        identity_detail=json.dumps({"v": ci.RULES_VERSION}))
+    assert ci.needs_check(SimpleNamespace(**{**vars(s), "identity_detail": "{}"}), now)  # older rules
     assert not ci.needs_check(s, now)
     assert ci.needs_check(SimpleNamespace(**{**vars(s), "identity_key": "mangaupdates:4"}), now)
     assert ci.needs_check(SimpleNamespace(**{**vars(s), "identity_state": ""}), now)
@@ -184,3 +186,73 @@ async def test_rate_limit_stops_without_changing_the_series(session):
     assert series.identity_state == "" and catalog.limited
     with pytest.raises(ci.CatalogUnavailable):
         await catalog.ids_for_mangaupdates(MU_RIGHT)  # no second request once limited
+
+
+
+# --------------------------------------------------------------- Kavita lookup
+
+def _suwa_series(folder="Reincarnator"):
+    root = SimpleNamespace(id=3, path="/media/suwayomi/Asura Scans (EN)")
+    return SimpleNamespace(id=181, title="Past Life Returner", folder_name=folder, root_folder=root)
+
+
+def test_folder_candidates_include_the_source_folder_level():
+    from mangarr.kavita import KavitaLibrary
+
+    library = KavitaLibrary(id=1, name="Manwha", folders=["Z:\\Suwayomi\\mangas"])
+    paths = ci.folder_candidates({}, _suwa_series(), library)
+    assert "Z:/Suwayomi/mangas/Asura Scans (EN)/Reincarnator" in paths
+
+
+@pytest.mark.parametrize("path,ok", [
+    ("Z:\\Suwayomi\\mangas\\Asura Scans (EN)\\Reincarnator", True),
+    ("/manga/suwayomi/asura scans (en)/reincarnator", True),
+    ("Z:\\Suwayomi\\mangas\\Flame Comics (EN)\\Reincarnator", False),  # same name, other source
+    ("Z:\\Suwayomi\\mangas\\Asura Scans (EN)\\Reincarnator 2", False),
+    ("", False),
+])
+def test_folder_matches(path, ok):
+    assert ci.folder_matches(path, _suwa_series()) is ok
+
+
+async def test_kavita_match_finds_series_inside_a_source_folder():
+    from mangarr.kavita import KavitaLibrary
+
+    class FakeKavita:
+        asked = []
+
+        async def find_series_by_folder(self, library_id, folder):
+            self.asked.append(folder)
+            return 4950 if folder.endswith("Asura Scans (EN)/Reincarnator") else None
+
+        async def _request(self, method, path, params=None):
+            assert path == "/api/Series/match-info" and params == {"seriesId": 4950}
+            return httpx.Response(200, json={"hasMatch": True, "mangaBakaId": 8})
+
+    libs = [KavitaLibrary(id=1, name="Manwha", folders=["Z:\\Suwayomi\\mangas"])]
+    values = {"kavita_library_map": "{\"3\": 1}"}
+    out = await ci.kavita_match(FakeKavita(), values, _suwa_series(), libs)
+    assert out == {"series_id": 4950, "mangabaka_id": 8}
+
+
+async def test_remembered_kavita_id_must_point_at_this_folder():
+    from mangarr.kavita import KavitaLibrary
+
+    class FakeKavita:
+        def __init__(self, folder):
+            self.folder = folder
+
+        async def find_series_by_folder(self, library_id, folder):
+            return None
+
+        async def _request(self, method, path, params=None):
+            if path == "/api/Series/77":
+                return httpx.Response(200, json={"folderPath": self.folder})
+            return httpx.Response(200, json={"hasMatch": True, "mangaBakaId": 8})
+
+    libs = [KavitaLibrary(id=1, name="Manwha", folders=["Z:\\Suwayomi\\mangas"])]
+    values = {"kavita_library_map": "{\"3\": 1}"}
+    good = FakeKavita("Z:\\Suwayomi\\mangas\\Asura Scans (EN)\\Reincarnator")
+    assert (await ci.kavita_match(good, values, _suwa_series(), libs, remembered=77))["series_id"] == 77
+    other = FakeKavita("Z:\\Suwayomi\\mangas\\Flame Comics (EN)\\Reincarnator")
+    assert await ci.kavita_match(other, values, _suwa_series(), libs, remembered=77) is None

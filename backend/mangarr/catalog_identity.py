@@ -45,6 +45,9 @@ API = "https://api.mangabaka.org"
 # which this module never uses); stay at half of that.
 REQUEST_INTERVAL = 0.7
 RECHECK_AFTER = timedelta(days=30)
+# bumped when the rules or evidence change, so earlier results are redone
+# (2: Kavita series found inside per-source root folders)
+RULES_VERSION = 2
 BATCH_LIMIT = 300  # series per scheduled run
 
 CONFIRMED, CONFLICT, REVIEW, UNVERIFIED = "confirmed", "conflict", "review", "unverified"
@@ -254,6 +257,8 @@ def needs_check(series, now: datetime | None = None) -> bool:
         return False
     if series.identity_key != key or not series.identity_state:
         return True
+    if detail_of(series).get("v") != RULES_VERSION:
+        return True
     checked = series.identity_checked_at
     if checked is None:
         return True
@@ -264,22 +269,81 @@ def needs_check(series, now: datetime | None = None) -> bool:
 
 # --------------------------------------------------------------- Kavita
 
-async def kavita_match(kavita, values: dict, series, libraries) -> dict | None:
-    """Kavita's own metadata match for the series' folder: {series_id,
-    mangabaka_id, name}, or None (no Kavita series, or Kavita has no match)."""
+def folder_candidates(values: dict, series, library) -> list[str]:
+    """Kavita paths where the series folder may be. A root folder can be a
+    Kavita library folder itself (/media/smanga ↔ Z:\\SManga) or a folder
+    inside one (/media/suwayomi/Asura Scans (EN) inside Z:\\Suwayomi\\mangas),
+    so both layouts are tried, explicit Kavita paths first."""
+    from pathlib import PurePosixPath
+
     from . import kavita as kv
-    from .models import KavitaSync  # noqa: F401  (type reference only)
 
     root = series.root_folder
-    if root is None:
+    folder = series.folder_name or ""
+    out: list[str] = []
+    mapped = kv.kavita_series_folder(values, root.id, root.path, folder, library)
+    if mapped:
+        out.append(mapped)
+    root_name = PurePosixPath(root.path.replace("\\", "/")).name
+    for base in (library.folders if library else []):
+        base = base.replace("\\", "/").rstrip("/")
+        out.append(f"{base}/{root_name}/{folder}")
+        out.append(f"{base}/{folder}")
+    return list(dict.fromkeys(p for p in out if p))
+
+
+def folder_matches(kavita_path: str, series) -> bool:
+    """Kavita's folder for a series is this series' folder: the same folder
+    name, inside a folder named like the series' root folder ("Asura Scans
+    (EN)", "SManga"). Compared case-insensitively on the last two parts only,
+    since Kavita and Mangarr mount the share at different absolute paths."""
+    from .kavita import _path_parts
+
+    parts = _path_parts(kavita_path or "")
+    root_parts = _path_parts(series.root_folder.path or "")
+    folder = (series.folder_name or "").lower()
+    if len(parts) < 2 or not root_parts or not folder:
+        return False
+    return parts[-1] == folder and parts[-2] == root_parts[-1]
+
+
+async def _kavita_folder(kavita, kavita_id: int) -> str:
+    try:
+        data = (await kavita._request("GET", f"/api/Series/{kavita_id}")).json()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return data.get("folderPath") or data.get("lowestFolderPath") or ""
+
+
+async def kavita_match(kavita, values: dict, series, libraries, remembered: int | None = None) -> dict | None:
+    """Kavita's own metadata match for the series' folder: {series_id,
+    mangabaka_id}, or None (no Kavita series for the folder).
+
+    The Kavita series is found by its folder path; failing that, the Kavita
+    series id Mangarr already remembers from scans (`remembered`) or Kavita's
+    title search is used, but only if Kavita's folder for it is this series'
+    folder — a title alone could be another series."""
+    from . import kavita as kv
+
+    root = series.root_folder
+    if root is None or not series.folder_name:
         return None
     library_id = await kv.resolve_library_id(kavita, values, root.id, root.path, libraries)
     if not library_id:
         return None
     library = next((lib for lib in libraries if lib.id == library_id), None)
-    folder = kv.kavita_series_folder(values, root.id, root.path, series.folder_name or "", library)
-    # identity needs the folder: a title search could pick another series
-    kavita_id = await kavita.find_series_by_folder(library_id, folder) if folder else None
+    kavita_id = None
+    for path in folder_candidates(values, series, library):
+        kavita_id = await kavita.find_series_by_folder(library_id, path)
+        if kavita_id:
+            break
+    if not kavita_id:
+        candidate = remembered or await kavita.find_series_id(
+            library_id, [series.folder_name, series.title])
+        if candidate and folder_matches(await _kavita_folder(kavita, candidate), series):
+            kavita_id = candidate
     if not kavita_id:
         return None
     try:
@@ -307,8 +371,12 @@ async def check_series(session, series, catalog: MangaBaka, kavita=None,
     ours = await catalog.record(catalog_ids[0]) if len(catalog_ids) == 1 else None
     kav = None
     if kavita is not None and values is not None:
+        from .models import KavitaSync
+
+        sync = await session.get(KavitaSync, series.id)
         try:
-            kav = await kavita_match(kavita, values, series, libraries or [])
+            kav = await kavita_match(kavita, values, series, libraries or [],
+                                     sync.kavita_series_id if sync else None)
         except Exception as exc:  # noqa: BLE001 — Kavita is optional evidence
             log.info("Kavita lookup failed for %r: %s", series.title, exc)
     kavita_catalog_id = (kav or {}).get("mangabaka_id")
@@ -332,7 +400,7 @@ async def check_series(session, series, catalog: MangaBaka, kavita=None,
     series.identity_key = key
     series.identity_checked_at = datetime.now(timezone.utc)
     series.mangabaka_id = (ours or {}).get("id") if state == CONFIRMED else None
-    series.identity_detail = json.dumps({"reason": reason, **detail})
+    series.identity_detail = json.dumps({"v": RULES_VERSION, "reason": reason, **detail})
     return state
 
 
