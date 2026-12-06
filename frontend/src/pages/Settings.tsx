@@ -1042,6 +1042,7 @@ export default function Settings() {
             <select value={form.chapter_list_mode ?? "all"} onChange={set("chapter_list_mode")}>
               <option value="main">MangaUpdates + each series' top source</option>
               <option value="all">Any linked source</option>
+              <option value="catalog">MangaUpdates release evidence only</option>
             </select>
           </div>
           <p className="section-hint">
@@ -1050,6 +1051,23 @@ export default function Settings() {
             chapters. Series can override this in their source settings. Remove chapters added the old
             way with System → Cleanup.
           </p>
+          <div className="form-row">
+            <label>Direct acquisition profile</label>
+            <select value={form.acquisition_profile ?? "legacy"} onChange={set("acquisition_profile")}>
+              <option value="legacy">Existing source priorities</option>
+              <option value="suwayomi_first">Suwayomi first, native fallback</option>
+              <option value="suwayomi_only">Suwayomi only (direct sources)</option>
+            </select>
+          </div>
+          <p className="section-hint">Per-series priorities override Suwayomi-first ordering. Torrent settings are separate.</p>
+          <div className="form-row">
+            <label>Source discovery scheduling</label>
+            <select value={form.demand_driven_refresh ?? "false"} onChange={set("demand_driven_refresh")}>
+              <option value="false">Discover missing links every refresh</option>
+              <option value="true">Defer discovery for complete series</option>
+            </select>
+          </div>
+          <p className="section-hint">Catalog-only mode may omit releases not yet indexed by MangaUpdates. Existing chapters are retained.</p>
           <div className="form-row">
             <label>Parallel downloads (sources at once)</label>
             {text("direct_parallel_downloads")}
