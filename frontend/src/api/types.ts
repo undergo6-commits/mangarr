@@ -5,6 +5,9 @@ export interface RootFolder {
   naming_template: string;
   naming_template_no_volume: string;
   content_types: string;
+  // fork: source the files came from ("" = automatic, "-" = none); effective = applied now
+  origin_source?: string;
+  origin_effective?: string;
 }
 
 export interface KavitaLibrary {
@@ -488,6 +491,7 @@ export interface SeriesFolder {
   primary: boolean;
   exists: boolean;
   volume_offset: number | null;
+  origin?: string;
 }
 
 export interface FilesystemEntry {

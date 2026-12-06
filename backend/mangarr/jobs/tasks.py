@@ -451,6 +451,9 @@ def _titles_of(series: Series) -> list[str]:
 # so a restart (or an explicit user refresh, which bypasses it) retries.
 LINK_RETRY_AFTER_SECONDS = 24 * 3600.0
 _link_retry_at: dict[tuple[int, str], float] = {}
+# Fork: series whose folder's source was searched by the folder name and had
+# no such series (it may have dropped it). In-memory; the match check reads it.
+ORIGIN_MISSING: set[int] = set()
 
 
 async def link_sources(
@@ -466,6 +469,14 @@ async def link_sources(
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     wanted = {key for title in titles if (key := source_title_key(title))}
+    # Fork: the site this folder's files came from named the folder, so the
+    # folder name is searched there first and counts as one of its titles
+    from .. import origin
+
+    origin_name = origin.effective(getattr(series, "root_folder", None), values)
+    origin_title = origin.folder_title(series)
+    if origin_name in linked:
+        ORIGIN_MISSING.discard(series.id)
     for src in registry.enabled_direct_sources(values):
         if src.name in linked:
             continue
@@ -478,7 +489,12 @@ async def link_sources(
         searched = False
         failure: Exception | None = None
         # try each known title variant until the source yields a match
-        for query in titles[:4]:
+        queries, src_wanted = titles[:4], wanted
+        if src.name == origin_name and origin_title:
+            queries = [origin_title, *[t for t in titles[:4] if t != origin_title]]
+            if key := source_title_key(origin_title):
+                src_wanted = wanted | {key}
+        for query in queries:
             if not source_title_key(query):
                 continue
             try:
@@ -492,7 +508,7 @@ async def link_sources(
             searched = True
             for cand in candidates:
                 cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
-                if wanted & cand_titles:
+                if src_wanted & cand_titles:
                     match = cand
                     break
             if match is None and candidates:
@@ -514,6 +530,11 @@ async def link_sources(
             )
         elif match is None and searched:
             _link_retry_at[backoff_key] = time.monotonic() + LINK_RETRY_AFTER_SECONDS
+        if src.name == origin_name:
+            if match is not None:
+                ORIGIN_MISSING.discard(series.id)
+            elif searched and failure is None:
+                ORIGIN_MISSING.add(series.id)
         if match:
             _link_retry_at.pop(backoff_key, None)
             from ..models import SeriesSourceLink

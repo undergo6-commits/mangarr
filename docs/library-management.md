@@ -58,6 +58,8 @@ Mangarr flags a series that is probably matched to the wrong entry when:
   quarter, past it);
 - most of its linked sites call it a name the entry doesn't list;
 - its folder name isn't one of the entry's names.
+- the site its files came from (see [Root folders](#root-folders)) calls it a
+  name the entry doesn't list, or no longer lists it.
 
 Flagged series show a warning on the series page and are listed under **System
 → Match Check**, and **System → Status** shows how many there are. For each,
@@ -74,6 +76,14 @@ Add root folders under **Settings → Root Folders**. Each root folder can:
   type, which keeps, for example, black-and-white manga and color manhwa in
   separate folders;
 - have its own **naming templates** (blank fields use the global templates).
+- say which source its files **came from**. Suwayomi saves each site's series
+  in a folder named after the site (`/media/suwayomi/Asura Scans (EN)`), so a
+  series folder there carries that site's exact title. **Automatic** (the
+  default) picks the selected Suwayomi source named like the root folder;
+  choose **No single source** for folders such as an FMD2 manga folder that mix
+  sites. Mangarr then searches that source by the series' folder name first
+  when linking, and Match Check warns when that site uses a name the
+  metadata entry doesn't know or no longer lists the series.
 
 **System → Status** shows the disk space of each root folder and warns when a
 root folder or network share is unavailable.

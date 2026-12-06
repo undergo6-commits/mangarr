@@ -30,7 +30,11 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
   const search = useQuery({
     queryKey: ["fix-match", seriesId, provider, query],
     queryFn: () =>
-      api.get<{ highest_owned: number | null; results: MetadataResult[] }>(
+      api.get<{
+        highest_owned: number | null;
+        origin: { source: string; title: string; linked: boolean; highest_listed: number | null } | null;
+        results: MetadataResult[];
+      }>(
         `/series/${seriesId}/match-candidates?provider=${provider}&q=${encodeURIComponent(query)}`,
       ),
     enabled: query.trim().length > 0,
@@ -76,6 +80,20 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
         <button className="btn" type="submit">Search</button>
       </form>
       <ErrorNotice error={search.error || apply.error} />
+      {search.data?.origin && (
+        <p className="section-hint" style={{ marginBottom: 4 }}>
+          These files came from <strong>{search.data.origin.source}</strong>, which calls it{" "}
+          <strong>“{search.data.origin.title}”</strong>
+          {search.data.origin.highest_listed != null && <> and lists up to chapter {search.data.origin.highest_listed}</>}
+          {!search.data.origin.linked && " (not linked there right now)"}.{" "}
+          {search.data.origin.title && search.data.origin.title !== query && (
+            <button className="btn sm" type="button"
+              onClick={() => { setInput(search.data!.origin!.title); setPicked(null); setQuery(search.data!.origin!.title); }}>
+              Search that name
+            </button>
+          )}
+        </p>
+      )}
       {highest != null && (
         <p className="section-hint" style={{ marginBottom: 4 }}>
           You have files up to <strong>chapter {highest}</strong>. The right entry should have at least

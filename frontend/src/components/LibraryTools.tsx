@@ -58,8 +58,9 @@ export function FoldersPanel({
     <div className="folders-panel">
       {data?.map((f) => (
         <div className="folder-line" key={f.id ?? "primary"}>
-          <Icon name="folder" /> <code>{f.path || "(unset)"}</code>
+          <Icon name="folder" /> <code title={f.path}>{f.resolved || f.path || "(unset)"}</code>
           {f.primary && <span className="tag">primary</span>}
+          {f.origin && <span className="tag" title="From the root folder's “Files here came from” setting">files from {f.origin}</span>}
           {f.volume_offset !== null && (
             <span className="tag" title="Physical volume minus this offset becomes the series-local volume">
               volume offset +{f.volume_offset}

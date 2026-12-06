@@ -504,9 +504,12 @@ async def get_series(series_id: int, session: AsyncSession = Depends(get_session
     from .. import match_check
 
     owned = [c.number for c in series.chapters if c.downloaded and not c.excluded]
+    origin_name, origin_label = (await match_check.origin_lookup(session)).get(
+        series.root_folder_id, ("", ""))
     suspect = match_check.suspect_of(
         series, max(owned) if owned else None,
         [(link.source_name, link.external_title) for link in series.source_links],
+        origin_name, origin_label, match_check.origin_missing(series.id),
     )
     out.match_warnings = suspect.reasons if suspect else []
     out.refreshing = series_id in REFRESHING
@@ -743,7 +746,33 @@ async def match_candidates(
             result.alt_titles = meta.alt_titles or result.alt_titles
             if not result.year:
                 result.year = meta.year
-    return {"highest_owned": highest, "results": [r.model_dump() for r in results]}
+    # fork: what the site this folder's files came from has, as a reference
+    from .. import match_check, origin as origin_mod
+
+    reference = None
+    series = await session.scalar(
+        select(Series).where(Series.id == series_id).options(selectinload(Series.source_links))
+    )
+    if series is not None:
+        name, label = (await match_check.origin_lookup(session)).get(
+            series.root_folder_id, ("", ""))
+        if name:
+            link = next((sl for sl in series.source_links if sl.source_name == name), None)
+            listed = [
+                number for number, sources in (await session.execute(
+                    select(Chapter.number, Chapter.available_sources)
+                    .where(Chapter.series_id == series_id)
+                )).all()
+                if name in (sources or "").split(",")
+            ]
+            reference = {
+                "source": label,
+                "title": link.external_title if link else origin_mod.folder_title(series),
+                "linked": link is not None,
+                "highest_listed": max(listed) if listed else None,
+            }
+    return {"highest_owned": highest, "origin": reference,
+            "results": [r.model_dump() for r in results]}
 
 
 @router.post("/{series_id}/match", status_code=202)
