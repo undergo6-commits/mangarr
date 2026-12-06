@@ -686,6 +686,9 @@ class SeriesFolderOut(BaseModel):
     primary: bool
     exists: bool
     volume_offset: int | None = None
+    # fork: the source the files in this folder came from (its root folder's
+    # "Files here came from"), "" when none
+    origin: str = ""
 
 
 class SeriesFolderIn(BaseModel):

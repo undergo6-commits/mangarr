@@ -491,6 +491,7 @@ export interface SeriesFolder {
   primary: boolean;
   exists: boolean;
   volume_offset: number | null;
+  origin?: string;
 }
 
 export interface FilesystemEntry {

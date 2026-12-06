@@ -411,6 +411,23 @@ async def list_folders(series_id: int, session: AsyncSession = Depends(get_sessi
             id=f.id, path=f.path, resolved=str(p), primary=False, exists=p.exists(),
             volume_offset=f.volume_offset,
         ))
+    # Fork: which source each folder's files came from, by the root folder
+    # that contains it (an extra folder can sit under another root)
+    from .. import match_check, origin, settings_service
+    from ..models import RootFolder
+
+    values = await settings_service.get_all(session)
+    roots = sorted(
+        (await session.scalars(select(RootFolder))).all(),
+        key=lambda r: len(r.path), reverse=True,
+    )
+    for folder in out:
+        resolved = Path(folder.resolved)
+        for candidate in roots:
+            if resolved == Path(candidate.path) or Path(candidate.path) in resolved.parents:
+                name = origin.effective(candidate, values)
+                folder.origin = match_check.origin_label(name) if name else ""
+                break
     return out
 
 
