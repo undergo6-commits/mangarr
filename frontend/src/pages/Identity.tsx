@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { api } from "../api/client";
 import { SystemPage } from "./System";
 
@@ -12,6 +12,7 @@ type Item = {
   state: string;
   reason: string;
   review_token?: string;
+  historical?: boolean;
   folder_verified?: boolean;
   lookup_path?: string;
   discovered_kavita_series_id?: number;
@@ -26,8 +27,23 @@ export default function Identity() {
   const stop = useRef(false);
   const [parentPaths, setParentPaths] = useState(() => localStorage.getItem("identity-parent-paths") ?? "{}");
   const [filter, setFilter] = useState("all");
-  const [items, setItems] = useState<Item[]>([]);
-  const [next, setNext] = useState<number | null>(0);
+  const [restored] = useState<Preview>(() => {
+    try {
+      const value = JSON.parse(sessionStorage.getItem("identity-preview-v1") ?? "null");
+      if (value && Array.isArray(value.items)) return value;
+    } catch { /* unavailable storage */ }
+    return {items: [], next_after_id: 0};
+  });
+  const [items, setItems] = useState<Item[]>(restored.items);
+  const [next, setNext] = useState<number | null>(restored.next_after_id);
+  useEffect(() => {
+    try {
+      sessionStorage.setItem("identity-preview-v1", JSON.stringify({
+        items: items.map(({review_token, ...item}) => ({...item, review_token: undefined, folder_verified: false, historical: true})),
+        next_after_id: next
+      }));
+    } catch { /* storage quota or disabled */ }
+  }, [items, next]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<Record<string, string>>({});
@@ -88,12 +104,13 @@ export default function Identity() {
     </div>
     {busy && <p role="status">Checking identities…</p>}
     {error && <p role="alert">{error}</p>}
+    {items.some(i => i.historical) && <p>Restored historical results from this browser tab. Restart preview to refresh evidence and enable review.</p>}
     <p>{items.length} checked · {items.filter(i => i.state === "agree").length} agree ·
       {" "}{items.filter(i => i.state === "conflict").length} conflicts</p>
     <table style={{width:"100%", borderCollapse:"collapse", marginTop:16}}>
       <thead><tr><th>Series</th><th>Kavita MangaBaka ID</th><th>Catalog IDs</th><th>Result</th></tr></thead>
       <tbody>{items.filter(i => filter === "all" || filter === i.state || (filter === "reviewed" && Object.keys(i.saved_decisions ?? {}).length > 0) || (filter === "unreviewed" && !Object.keys(i.saved_decisions ?? {}).length)).map(i => <tr key={i.series_id} style={{borderTop:"1px solid #414650", verticalAlign:"top"}}>
-        <td style={{padding:12,width:"30%"}}>{i.title}<div style={{opacity:0.7}}>Kavita series: {i.discovered_kavita_series_id ?? "Not found"} · {i.folder_verified ? "Folder verified" : "Folder unverified"}</div>{i.lookup_path && <div style={{overflowWrap:"anywhere",opacity:0.7}}>{i.lookup_path}</div>}</td><td>{i.kavita_id ?? "—"}</td>
+        <td style={{padding:12,width:"30%"}}>{i.title}<div style={{opacity:0.7}}>Kavita series: {i.discovered_kavita_series_id ?? "Not found"} · {i.historical ? "Historical result" : i.folder_verified ? "Folder verified" : "Folder unverified"}</div>{i.lookup_path && <div style={{overflowWrap:"anywhere",opacity:0.7}}>{i.lookup_path}</div>}</td><td>{i.kavita_id ?? "—"}</td>
         <td>{i.catalog_ids.join(", ") || "—"}</td><td style={{padding:12}}><strong style={{color:i.state === "agree" ? "#79c99a" : i.state === "conflict" ? "#ff8585" : "inherit"}}>{i.state}</strong>: {i.reason}
           {Object.entries(i.details ?? {}).map(([original, d]) => <div key={original} style={{padding:12,marginTop:8,border:"1px solid #414650",borderRadius:6}}> 
             <strong>{original} → {d.id}: {d.title}</strong>
