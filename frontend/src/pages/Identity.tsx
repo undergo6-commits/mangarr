@@ -1,0 +1,53 @@
+import { useState } from "react";
+import { api } from "../api/client";
+
+type Item = {
+  series_id: number;
+  title: string;
+  cached_kavita_series_id: number | null;
+  mangaupdates_id: number | null;
+  kavita_id: number | null;
+  catalog_ids: number[];
+  state: string;
+  reason: string;
+};
+type Preview = { items: Item[]; next_after_id: number | null };
+
+export default function Identity() {
+  const [items, setItems] = useState<Item[]>([]);
+  const [next, setNext] = useState<number | null>(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function load(after: number) {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.post<Preview>("/identity/preview", { after_id: after, limit: 5 });
+      setItems(old => after === 0 ? result.items : [...old, ...result.items]);
+      setNext(result.next_after_id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Preview failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div>
+    <h1>Identity reconciliation</h1>
+    <p>Read-only preview of cached Kavita relationships against MangaBaka via MangaUpdates.
+      Agreement is evidence, not confirmation of the local files. No identities are changed.</p>
+    <button disabled={busy} onClick={() => void load(0)}>Start / restart preview</button>
+    <button disabled={busy || next === null || next === 0}
+      onClick={() => { if (next !== null) void load(next); }}>Check next five</button>
+    {busy && <p role="status">Checking identities…</p>}
+    {error && <p role="alert">{error}</p>}
+    <p>{items.length} checked · {items.filter(i => i.state === "agree").length} agree ·
+      {" "}{items.filter(i => i.state === "conflict").length} conflicts</p>
+    <table>
+      <thead><tr><th>Series</th><th>Kavita MangaBaka ID</th><th>Catalog IDs</th><th>Result</th></tr></thead>
+      <tbody>{items.map(i => <tr key={i.series_id}>
+        <td>{i.title}</td><td>{i.kavita_id ?? "—"}</td>
+        <td>{i.catalog_ids.join(", ") || "—"}</td><td>{i.state}: {i.reason}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
