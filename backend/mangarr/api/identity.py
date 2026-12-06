@@ -451,3 +451,74 @@ async def source_review(series_id: int, session: AsyncSession = Depends(get_sess
         result.append({"source": link.source_name, "external_id": link.external_id,
                        "title": link.external_title, "state": state})
     return {"series_id": series_id, "canonical_titles": sorted(titles), "links": result}
+
+
+class ReleaseMappingIn(BaseModel):
+    source_name: str = Field(min_length=1, max_length=120)
+    source_series_id: str = Field(min_length=1, max_length=500)
+    release_id: str = Field(min_length=1, max_length=500)
+    provider_number: str = Field(min_length=1, max_length=40)
+    canonical_numbers: list[str] = Field(min_length=1, max_length=50)
+
+
+@router.put("/release-mappings/{series_id}")
+async def save_release_mapping(series_id: int, body: ReleaseMappingIn,
+                               session: AsyncSession = Depends(get_session)):
+    from ..models import ChapterReleaseMapping, SeriesSourceLink
+    from ..chapter_mapping import assess_release
+    from ..edition_policy import chapter_key
+    from ..jobs.tasks import series_lock
+    from sqlalchemy.dialects.sqlite import insert
+    async with series_lock(series_id), _preview_lock:
+        series = await session.get(Series, series_id)
+        identity = await session.get(CanonicalIdentity, series_id)
+        if not series or series.deletion_pending or not identity or identity.mangaupdates_id != series.mangaupdates_id:
+            raise HTTPException(409, "Current confirmed identity required")
+        link = await session.scalar(select(SeriesSourceLink).where(
+            SeriesSourceLink.series_id == series_id,
+            SeriesSourceLink.source_name == body.source_name,
+            SeriesSourceLink.external_id == body.source_series_id))
+        if not link:
+            raise HTTPException(409, "Source relationship has changed")
+        expected = (await session.scalars(select(Chapter.number).where(
+            Chapter.series_id == series_id, Chapter.excluded == False))).all()
+        try:
+            provider = chapter_key(body.provider_number)
+            mapping = assess_release(provider, expected, approved_numbers=body.canonical_numbers)
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid chapter number") from exc
+        if mapping.state not in {"confirmed", "combined"}:
+            raise HTTPException(422, "Mapping conflicts with local chapter inventory")
+        values = dict(series_id=series_id, catalog_id=identity.catalog_id,
+            source_name=body.source_name, source_series_id=body.source_series_id,
+            release_id=body.release_id, provider_number=str(provider),
+            canonical_numbers=[str(n) for n in mapping.canonical_numbers],
+            state=mapping.state, reviewed_at=utcnow())
+        stmt = insert(ChapterReleaseMapping).values(**values)
+        await session.execute(stmt.on_conflict_do_update(
+            index_elements=["series_id", "source_name", "source_series_id", "release_id"],
+            set_=values))
+        await session.commit()
+        return {"saved": True, "state": mapping.state, "acquisition_enabled": False}
+
+
+@router.get("/release-mappings/{series_id}")
+async def release_mappings(series_id: int, after_id: int = 0,
+                           session: AsyncSession = Depends(get_session)):
+    from ..models import ChapterReleaseMapping, SeriesSourceLink
+    series = await session.get(Series, series_id)
+    if not series or series.deletion_pending:
+        raise HTTPException(404, "Series not found")
+    identity = await session.get(CanonicalIdentity, series_id)
+    links = dict((await session.execute(select(SeriesSourceLink.source_name,
+        SeriesSourceLink.external_id).where(SeriesSourceLink.series_id == series_id))).all())
+    rows = (await session.scalars(select(ChapterReleaseMapping).where(
+        ChapterReleaseMapping.series_id == series_id,
+        ChapterReleaseMapping.id > after_id).order_by(ChapterReleaseMapping.id).limit(100))).all()
+    return [{"id": r.id, "source_name": r.source_name, "source_series_id": r.source_series_id,
+        "release_id": r.release_id, "provider_number": r.provider_number,
+        "canonical_numbers": r.canonical_numbers, "state": r.state,
+        "current": bool(identity and identity.mangaupdates_id == series.mangaupdates_id
+                        and identity.catalog_id == r.catalog_id
+                        and links.get(r.source_name) == r.source_series_id)}
+        for r in rows]
