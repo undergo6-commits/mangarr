@@ -110,17 +110,28 @@ def _series_out(series: Series, counts: _Counts) -> SeriesOut:
     return out
 
 
+def _is_content_source(name: str) -> bool:
+    """A source that can serve chapters: a native one, or (fork) a Suwayomi
+    source, whose name is suwa-<numeric id>."""
+    from ..sources.suwayomi import PREFIX as SUWA_PREFIX
+
+    if name in settings_service.CONTENT_SOURCE_NAMES:
+        return True
+    return name.startswith(SUWA_PREFIX) and name[len(SUWA_PREFIX):].lstrip("-").isdigit()
+
+
 def _content_source_names(values: dict[str, str]) -> list[str]:
     """Enabled sources that can serve chapters, in global priority order
-    (metadata-only sources such as VIZ are never grabbed from)."""
+    (metadata-only sources such as VIZ are never grabbed from). Fork: includes
+    Suwayomi sources, so a series can reorder or block them too."""
     return [
         src.name for src in registry.enabled_direct_sources(values)
-        if src.name in settings_service.CONTENT_SOURCE_NAMES
+        if _is_content_source(src.name)
     ]
 
 
 def _check_source_names(names: list[str], field: str) -> None:
-    unknown = [n for n in names if n not in settings_service.CONTENT_SOURCE_NAMES]
+    unknown = [n for n in names if not _is_content_source(n)]
     if unknown:
         raise HTTPException(422, f"{field}: unknown source(s) {', '.join(unknown)}")
 
