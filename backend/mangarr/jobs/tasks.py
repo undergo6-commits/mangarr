@@ -2943,7 +2943,14 @@ async def monitor_all() -> None:
                             log.warning("metadata refresh failed for series %d: %s", series_id, exc)
                             await session.rollback()
                     chapter_cache: ChapterListCache = {}
-                    await link_sources(session, series, values, respect_backoff=True)
+                    # In demand-driven mode, defer discovery of additional
+                    # sources for complete series with an existing link.
+                    # Chapter refresh still runs to discover new releases.
+                    demand_driven = values.get("demand_driven_refresh") == "true"
+                    missing = any(ch.monitored and not ch.excluded and not ch.downloaded
+                                  for ch in series.chapters)
+                    if not demand_driven or missing or not series.source_links:
+                        await link_sources(session, series, values, respect_backoff=True)
                     await update_chapters(session, series, values, chapter_cache)
                     # adopt whatever is on disk before deciding what's missing, so
                     # files that appeared since the last pass aren't re-downloaded
