@@ -48,12 +48,12 @@ export default function Identity() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<Record<string, string>>({});
-  async function review(item: Item, id: number, decision: string) {
-    if (!window.confirm(`Record ${decision} for candidate ${id}? This does not change active sources.`)) return;
+  async function review(item: Item, id: number, decision: string, activate = false) {
+    if (!window.confirm(`Record ${decision} for candidate ${id}${activate ? " and confirm canonical identity" : ""}? Existing source links are unchanged.`)) return;
     setBusy(true);
     setError("");
     try {
-      await api.post("/identity/review", { token: item.review_token, catalog_id: id, decision });
+      await api.post("/identity/review", { token: item.review_token, catalog_id: id, decision, activate });
       setSaved(old => ({ ...old, [item.series_id + ":" + id]: decision }));
       setItems(old => old.map(i => i.series_id === item.series_id ? { ...i, review_token: undefined, saved_decisions: { ...i.saved_decisions, [id]: decision } } : i));
     } catch (e) {
@@ -76,6 +76,24 @@ export default function Identity() {
     } catch (e) {
       setError(`Saved ${count} approvals before stopping: ${e instanceof Error ? e.message : "Review failed"}`);
     } finally { setBusy(false); }
+  }
+  async function restoreHistory() {
+    setBusy(true);
+    setError("");
+    try {
+      let cursor = 0;
+      const restoredItems: Item[] = [];
+      for (;;) {
+        const rows = await api.get<{series_id:number; title:string; evidence:Item}[]>(`/identity/history?after_id=${cursor}`);
+        for (const row of rows) restoredItems.push({...row.evidence,title:row.title,historical:true,review_token:undefined,bulk_eligible:false,folder_verified:false});
+        if (rows.length < 100) break;
+        cursor = rows[rows.length-1].series_id;
+      }
+      setItems(restoredItems);
+      setNext(restoredItems.length ? restoredItems[restoredItems.length-1].series_id : 0);
+      setFilter("all");
+    } catch(e) { setError(e instanceof Error ? e.message : "History unavailable"); }
+    finally {setBusy(false);}
   }
   async function load(after: number, continuous = false) {
     setBusy(true);
@@ -113,6 +131,7 @@ export default function Identity() {
       <textarea id="identity-paths" style={{...buttonStyle,width:"100%",maxWidth:650,minHeight:85}} value={parentPaths} disabled={busy} onChange={e => setParentPaths(e.target.value)} />
     </div>
     <div style={{display:"flex", gap:12, margin:"16px 0", flexWrap:"wrap"}}>
+    <button style={buttonStyle} disabled={busy} onClick={() => void restoreHistory()}>Load saved history</button>
     <button style={buttonStyle} disabled={busy} onClick={() => void load(0)}>Start / restart preview</button>
     <button style={buttonStyle} disabled={busy || next === null || next === 0}
       onClick={() => { if (next !== null) void load(next); }}>Check next five</button>
@@ -138,6 +157,7 @@ export default function Identity() {
             <div>Saved decision: {saved[i.series_id + ":" + d.id] ?? i.saved_decisions?.[d.id] ?? "Not reviewed"}</div>
             {i.review_token && <div>
               <button style={buttonStyle} disabled={busy} onClick={() => void review(i, d.id, "approved")}>Approve candidate</button>
+              {i.folder_verified && <button style={buttonStyle} disabled={busy} onClick={() => void review(i, d.id, "approved", true)}>Confirm canonical identity</button>}
               <button style={buttonStyle} disabled={busy} onClick={() => void review(i, d.id, "rejected")}>Reject candidate</button>
               
             </div>}
