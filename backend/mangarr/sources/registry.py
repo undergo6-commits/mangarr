@@ -107,7 +107,14 @@ def series_direct_sources(values: dict[str, str], series) -> list[DirectSource]:
     from ..automation import order_sources
 
     by_name = {src.name: src for src in enabled_direct_sources(values)}
-    return [by_name[name] for name in order_sources(list(by_name), series)]
+    names = order_sources(list(by_name), series)
+    # Explicit per-series preferences take precedence over the global profile.
+    profile = values.get("acquisition_profile", "legacy")
+    if profile == "suwayomi_first" and not (series.source_priority or "").strip():
+        names.sort(key=lambda name: not name.startswith("suwa-"))
+    elif profile == "suwayomi_only":
+        names = [name for name in names if name.startswith("suwa-")]
+    return [by_name[name] for name in names]
 
 
 def enabled_torrent_indexers(values: dict[str, str]) -> list[TorrentIndexer]:
