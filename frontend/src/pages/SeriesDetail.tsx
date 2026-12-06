@@ -1,3 +1,4 @@
+import { SourceReviewPanel } from "../components/SourceReviewPanel";
 import { EditionPanel } from "../components/EditionPanel";
 import { Icon } from "../components/Icon";
 import { useEffect, useMemo, useState } from "react";
@@ -1622,6 +1623,7 @@ export default function SeriesDetail() {
 
         <SeriesIssues issues={seriesIssues} onChanged={invalidate} />
         <EditionPanel key={seriesId} seriesId={seriesId} />
+        <SourceReviewPanel key={`source-${seriesId}`} seriesId={seriesId} />
 
         {series.chapters.length > 0 && (
           <div className="chapter-selection">
