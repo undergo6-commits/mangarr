@@ -127,6 +127,8 @@ class SeriesDetailOut(SeriesOut):
     # grabs try them for this series (override applied, blocked removed)
     global_source_order: list[str] = []
     effective_source_order: list[str] = []
+    # fork: reasons the metadata match may be wrong (empty when fine/confirmed)
+    match_warnings: list[str] = []
     # release rhythm from MangaUpdates release dates (see release_schedule)
     cadence_days: float | None = None
     cadence_label: str = ""

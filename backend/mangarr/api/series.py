@@ -500,6 +500,15 @@ async def get_series(series_id: int, session: AsyncSession = Depends(get_session
         series.provider_title or series.title, split_alt_titles(series.alt_titles)
     )
     _apply_counts(out, _count_chapters(series.chapters, series.monitored))
+    # fork: signs that the series is matched to the wrong metadata entry
+    from .. import match_check
+
+    owned = [c.number for c in series.chapters if c.downloaded and not c.excluded]
+    suspect = match_check.suspect_of(
+        series, max(owned) if owned else None,
+        [(link.source_name, link.external_title) for link in series.source_links],
+    )
+    out.match_warnings = suspect.reasons if suspect else []
     out.refreshing = series_id in REFRESHING
     out.global_source_order = _content_source_names(await settings_service.get_all(session))
     out.effective_source_order = order_sources(out.global_source_order, series)
@@ -735,6 +744,8 @@ async def fix_series_match(
             # found again by title on the refresh, from the new AniList titles
             series.mangaupdates_id = None
         series.alt_titles = ""
+        # picked by hand, so the match check takes it as right
+        series.match_confirmed = f"{body.provider}:{provider_id}"
         removed_links = 0
         if body.relink_sources:
             for link in list(series.source_links):

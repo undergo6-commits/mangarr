@@ -128,3 +128,27 @@ async def suwayomi_health(session: AsyncSession = Depends(get_session)):
                 "obsolete": bool(ext.get("isObsolete")),
             }
     return out
+
+
+# ------------------------------------------------------------ match check
+
+@router.get("/system/match-check")
+async def match_check_list(session: AsyncSession = Depends(get_session)):
+    """Fork: series that are probably matched to the wrong metadata entry."""
+    from .. import match_check
+
+    return {"suspects": [asdict(s) for s in await match_check.find_suspects(session)]}
+
+
+@router.post("/series/{series_id}/match-confirm", status_code=204)
+async def confirm_match(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Fork: "Match is right" — stop warning about this series' current entry."""
+    from .. import match_check
+
+    series = await session.get(Series, series_id)
+    if series is None:
+        raise HTTPException(404, "Series not found")
+    series.match_confirmed = match_check.match_key(series)
+    session.add(HistoryEvent(series_id=series_id, event="match_confirmed",
+                             detail=series.match_confirmed))
+    await session.commit()

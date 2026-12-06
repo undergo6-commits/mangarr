@@ -43,6 +43,8 @@ repository.
   **Retry selected** in Activity; Suwayomi sources can be blocked per series.
 
 ### Library
+- **Match Check**: series probably matched to the wrong manga are flagged on
+  the series page, listed under System → Match Check and counted on Status.
 - **Fix Match** on the series page: switch a series to the right MangaUpdates
   or AniList entry (cover, title, chapter list), optionally relinking sources.
 - A chapter you unmonitored and don't have (a creator's note, say) no longer

@@ -134,3 +134,31 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
     </Modal>
   );
 }
+
+/** Series page banner: signs that the series is matched to the wrong entry. */
+export function MatchWarning({ seriesId, reasons, onFix, onConfirmed }: {
+  seriesId: number;
+  reasons: string[];
+  onFix: () => void;
+  onConfirmed: () => void;
+}) {
+  const confirm = useMutation({
+    mutationFn: () => api.post(`/series/${seriesId}/match-confirm`),
+    onSuccess: onConfirmed,
+  });
+  return (
+    <section className="settings-section" style={{ borderLeft: "4px solid var(--warning)", paddingLeft: 12 }}>
+      <h3 style={{ marginTop: 0 }}>This series may be matched to the wrong manga</h3>
+      <ul style={{ margin: "4px 0 8px 18px" }}>
+        {reasons.map((r) => <li key={r}>{r}</li>)}
+      </ul>
+      <ErrorNotice error={confirm.error} />
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn primary" onClick={onFix}>Fix Match</button>
+        <button className="btn" disabled={confirm.isPending} onClick={() => confirm.mutate()}>
+          Match is right
+        </button>
+      </div>
+    </section>
+  );
+}
