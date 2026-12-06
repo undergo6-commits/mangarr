@@ -15,7 +15,7 @@ export function EditionPanel({seriesId}:{seriesId:number}) {
   const [message,setMessage] = useState("");
   const client = useQueryClient();
   const queryKey = ["editions",seriesId];
-  const query = useQuery({queryKey,enabled:open,queryFn:()=>api.get<Edition[]>(`/identity/editions/${seriesId}`)});
+  const query = useQuery({queryKey,queryFn:()=>api.get<Edition[]>(`/identity/editions/${seriesId}`)});
   async function save() {
     if (verified && !window.confirm("Confirm that the publisher evidence establishes this English edition and its complete chapter list?")) return;
     setBusy(true);setMessage("");
@@ -34,8 +34,9 @@ export function EditionPanel({seriesId}:{seriesId:number}) {
     } catch(e){setMessage(String(e));} finally {setBusy(false);}
   }
   return <section className="card">
-    <button className="btn" onClick={()=>setOpen(!open)}>{open?"Hide":"Show"} official editions</button>
-    {open && <>
+    <>
+      {query.isLoading && <p>Checking saved editions…</p>}
+      {query.data?.length === 0 && <p>No verified edition information is recorded. Chapter downloads can continue normally; official volume export is unavailable.</p>}
       <p>Confirm the series in System → Identity before recording publisher evidence. Export requires an administrator-configured directory.</p>
       {query.isError && <p role="alert">{String(query.error)}</p>}
       {query.data?.map(e=><div key={e.id}>
@@ -44,6 +45,9 @@ export function EditionPanel({seriesId}:{seriesId:number}) {
         {e.inventory.missing.length>0 && <p>Missing: {e.inventory.missing.join(", ")}</p>}
         <button className="btn" disabled={busy||!e.inventory.ready} onClick={()=>void compile(e.id)}>Export volume</button>
       </div>)}
+    </>
+    <button className="btn" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?"Hide":"Show"} advanced publication evidence</button>
+    {open && <>
       <div className="form-row"><label>Edition identifier</label><input value={key} onChange={e=>setKey(e.target.value)}/></div>
       <div className="form-row"><label>Volume</label><input type="number" min="1" value={volume} onChange={e=>setVolume(e.target.value)}/></div>
       <div className="form-row"><label>Publisher</label><input value={publisher} onChange={e=>setPublisher(e.target.value)}/></div>
@@ -51,7 +55,7 @@ export function EditionPanel({seriesId}:{seriesId:number}) {
       <div className="form-row"><label>Expected chapters (comma separated)</label><input value={numbers} onChange={e=>setNumbers(e.target.value)}/></div>
       <label><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/> I verified the complete English publication manifest</label>
       <button className="btn" disabled={busy||!key.trim()||!publisher.trim()||!url.trim()||!numbers.trim()} onClick={()=>void save()}>Save edition evidence</button>
-      {message && <p role="status">{message}</p>}
     </>}
+    {message && <p role="status">{message}</p>}
   </section>;
 }
