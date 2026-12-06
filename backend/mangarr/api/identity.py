@@ -3,7 +3,7 @@ import asyncio
 import time
 from uuid import uuid4
 from typing import Literal
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from dataclasses import asdict
 
 import httpx
@@ -36,6 +36,29 @@ def translate_folder(root: str, folder: str, mappings: dict[str, str]) -> str | 
         suffix = local.relative_to(parent) / relative
         return target.replace(chr(92), "/").rstrip("/") + "/" + suffix.as_posix()
     return None
+
+
+def verify_file_paths(data: dict, folder: str) -> bool:
+    """Require actual chapter files, all beneath the expected series folder."""
+    expected = PureWindowsPath(folder)
+    paths = []
+    def walk(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key == "filePath":
+                    paths.append(child)
+                elif isinstance(child, (dict, list)):
+                    walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+    walk(data)
+    return bool(paths) and all(
+        isinstance(p, str) and ".." not in PureWindowsPath(p).parts
+        and PureWindowsPath(p).is_absolute()
+        and expected in PureWindowsPath(p).parents
+        for p in paths
+    )
 
 
 class PreviewIn(BaseModel):
@@ -93,12 +116,19 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                                 found = await reader.find_series_by_folder(library_id, path)
                                 if found:
                                     discovered_id = found
-                                    item["folder_verified"] = True
+                                    # Filter results are candidates, not filesystem proof.
                             item["lookup_path"] = path
                             if not discovered_id and root_path:
                                 library_id = await kavita.resolve_library_id(reader, settings, root_id, root_path)
                                 if library_id:
                                     discovered_id = await reader.find_series_id(library_id, [title])
+                            if discovered_id and path:
+                                try:
+                                    response = await reader._request("GET", "/api/Series/series-detail",
+                                        params={"seriesId": discovered_id})
+                                    item["folder_verified"] = verify_file_paths(response.json(), path)
+                                except (kavita.KavitaError, ValueError):
+                                    item["folder_verified"] = False
                             item["discovered_kavita_series_id"] = discovered_id
                             result = await preview_cached_identity(reader, catalog, discovered_id, muid)
                             item.update(asdict(result))
