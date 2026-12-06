@@ -436,9 +436,27 @@ async def retry_failed_downloads(body: AlternativeIn, session: AsyncSession = De
         raise HTTPException(422, "No download ids given")
     if len(body.ids) > 2000:
         raise HTTPException(422, "Select at most 2000 items at a time")
+    from ..automation import split_names
+
     out = RetryOut(retried=0, skipped=[])
+    blocked_by_series: dict[int, set[str]] = {}
     for download_id in dict.fromkeys(body.ids):
         dl = await session.get(Download, download_id)
+        # Review M-32: bulk Retry respects a source blocked for the series
+        # (by hand or automatically). Retrying one item stays an explicit
+        # override, as before.
+        if dl is not None and dl.series_id is not None:
+            if dl.series_id not in blocked_by_series:
+                series = await session.get(Series, dl.series_id)
+                blocked_by_series[dl.series_id] = set(
+                    split_names(series.blocked_sources) if series else []
+                )
+            if dl.source_name in blocked_by_series[dl.series_id]:
+                out.skipped.append(RetrySkipped(
+                    id=download_id,
+                    reason="the source is blocked for this series; use Try another source",
+                ))
+                continue
         if dl is not None and dl.status == DownloadStatus.FAILED and (dl.error or "").startswith(
             DUPLICATE_ERROR_PREFIX
         ):

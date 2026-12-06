@@ -163,3 +163,22 @@ async def test_bulk_retry_requeues_failed_items_and_skips_the_rest(maker):
         }
         assert statuses[ids[0]] == DownloadStatus.QUEUED
         assert statuses[ids[1]] == DownloadStatus.FAILED
+
+
+async def test_bulk_retry_skips_a_source_blocked_for_the_series(maker):
+    """Review M-32: bulk Retry doesn't bypass a per-series block."""
+    from mangarr.models import Series
+
+    async with maker() as session:
+        series = Series(title="S", sort_title="s", blocked_sources="a")
+        session.add(series)
+        await session.commit()
+        row = Download(kind=DownloadKind.DIRECT, status=DownloadStatus.FAILED, series_id=series.id,
+                       source_name="a", payload="c0", title="x", error="no pages")
+        session.add(row)
+        await session.commit()
+
+        out = await queue_api.retry_failed_downloads(queue_api.AlternativeIn(ids=[row.id]), session)
+
+        assert out.retried == 0
+        assert "blocked for this series" in out.skipped[0].reason

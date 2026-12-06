@@ -280,3 +280,24 @@ async def test_duplicate_error_carries_the_page_signature(tmp_path):
     with pytest.raises(direct.DuplicateChapterPagesError) as caught:
         await direct.download_chapter_to_cbz(source, "c2", series, candidate, tmp_path / "c2.cbz")
     assert caught.value.signature is not None and len(caught.value.signature) == 1
+
+
+async def test_short_chapter_repeating_a_known_placeholder_image_is_not_refused(tmp_path):
+    """Review M-30: a legitimate 2-page chapter whose pages repeat one image
+    is a different page signature from a 1-page placeholder of that image."""
+    from mangarr.library.matcher import page_bytes_signature
+
+    source = FakeSource()
+
+    async def two_pages(chapter_external_id):
+        return ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+
+    source.get_pages = two_pages
+    series, chapter = media_objects()
+    page = await source.download_page(None, "https://cdn.example/1.jpg")
+    known = frozenset({page_bytes_signature([page])})
+    dest = tmp_path / "chapter.cbz"
+
+    await direct.download_chapter_to_cbz(source, "c1", series, chapter, dest, placeholders=known)
+
+    assert dest.exists()

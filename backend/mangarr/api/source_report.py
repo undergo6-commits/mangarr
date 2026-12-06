@@ -25,11 +25,24 @@ router = APIRouter(tags=["sources"])
 async def sources_report(session: AsyncSession = Depends(get_session)):
     values = await registry.apply_settings(session)
     stats = await source_report.system_report(session, values)
+    from .. import placeholders
+
     return {
         "window_days": source_report.WINDOW.days,
         "streak": source_report.SERIES_FAILURE_STREAK,
         "sources": [asdict(s) for s in stats],
+        # review M-30: confirmed placeholder images learned per source
+        "placeholders": await placeholders.summary(session),
     }
+
+
+@router.delete("/system/placeholders")
+async def forget_placeholders(source: str | None = None, session: AsyncSession = Depends(get_session)):
+    """Review M-30: forget learned placeholder images (one source, or all).
+    Archives already in the library are not touched."""
+    from .. import placeholders
+
+    return {"forgotten": await placeholders.forget(session, source)}
 
 
 @router.get("/series/{series_id}/source-report")
@@ -56,30 +69,38 @@ async def unblock_source(series_id: int, name: str, session: AsyncSession = Depe
     if name not in blocked:
         return
     series.blocked_sources = ",".join(n for n in blocked if n != name)
-    session.add(HistoryEvent(series_id=series_id, event="source_unblocked", source_name=name,
-                             detail="allowed again for this series"))
+    source_report.note_unblocked(session, series_id, [name], "allowed again for this series")
     await session.commit()
 
 
 async def _flaresolverr(url: str) -> dict:
+    """Review M-36: reachable means FlareSolverr itself answered (its index
+    reports "FlareSolverr is ready!"), not just any HTTP response."""
     if not url:
-        return {"checked": False, "reachable": False, "detail": "No FlareSolverr URL set in Suwayomi"}
+        return {"checked": True, "reachable": False, "detail": "No FlareSolverr URL set in Suwayomi"}
     try:
         async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
             resp = await client.get(url.rstrip("/") + "/")
-        ok = resp.status_code < 500
-        return {"checked": True, "reachable": ok,
-                "detail": "" if ok else f"HTTP {resp.status_code}"}
     except httpx.HTTPError as exc:
         # Suwayomi's address for it (e.g. http://flaresolverr:8191) may only
         # resolve inside Suwayomi's own Docker network
         return {"checked": True, "reachable": False,
                 "detail": f"Mangarr can't reach it ({type(exc).__name__}); Suwayomi may still can"}
+    try:
+        message = str(resp.json().get("msg") or "")
+    except (ValueError, AttributeError):
+        message = ""
+    if resp.status_code == 200 and "flaresolverr" in message.lower():
+        return {"checked": True, "reachable": True, "detail": message}
+    return {"checked": True, "reachable": False,
+            "detail": f"Something answered (HTTP {resp.status_code}) but not FlareSolverr"}
 
 
 @router.get("/suwayomi/health")
-async def suwayomi_health(session: AsyncSession = Depends(get_session)):
-    """Server, FlareSolverr and the extension behind each Suwayomi source."""
+async def suwayomi_health(test: bool = False, session: AsyncSession = Depends(get_session)):
+    """Server, FlareSolverr and the extension behind each Suwayomi source.
+    Review M-35: while the integration is off nothing is contacted unless
+    `test` asks for a connection check."""
     values = await settings_service.get_all(session)
     out = {
         "enabled": values.get("suwayomi_enabled") == "true",
@@ -90,6 +111,9 @@ async def suwayomi_health(session: AsyncSession = Depends(get_session)):
     }
     if not out["url"]:
         out["error"] = "No Suwayomi URL set"
+        return out
+    if not out["enabled"] and not test:
+        out["error"] = "Suwayomi is off"
         return out
     client = SuwayomiClient(out["url"], timeout=15)
     try:

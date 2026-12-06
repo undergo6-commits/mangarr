@@ -118,3 +118,107 @@ async def test_report_counts_and_failing_series(session, monkeypatch):
 ])
 def test_error_kinds(error, kind):
     assert source_report.error_kind(error) == kind
+
+
+# ---------------------------------------------------------- review V1.4
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+
+def _at(dl, when):
+    dl.updated_at = when
+    return dl
+
+
+async def test_one_failure_after_unblock_does_not_reblock(session):
+    """M-27: a manual unblock starts a fresh failure count."""
+    series = await _series(session)
+    now = datetime.now(timezone.utc)
+    for ch in series.chapters[:4]:
+        session.add(_at(_dl(series, ch, "suwa-1", DownloadStatus.FAILED, NO_PAGES.format(n=ch.number)),
+                        now - timedelta(hours=2)))
+    session.add(HistoryEvent(series_id=series.id, event=source_report.UNBLOCK_EVENT,
+                             source_name="suwa-1", created_at=now - timedelta(hours=1)))
+    ch = series.chapters[4]
+    session.add(_at(_dl(series, ch, "suwa-1", DownloadStatus.FAILED, NO_PAGES.format(n=ch.number)), now))
+    await session.commit()
+
+    assert not await source_report.maybe_block_for_series(session, series.id, "suwa-1")
+
+
+async def test_old_failures_do_not_count(session):
+    """M-28: only failures in the last 7 days count."""
+    series = await _series(session)
+    old = datetime.now(timezone.utc) - timedelta(days=10)
+    for ch in series.chapters[:5]:
+        session.add(_at(_dl(series, ch, "suwa-1", DownloadStatus.FAILED, NO_PAGES.format(n=ch.number)), old))
+    await session.commit()
+
+    assert not await source_report.maybe_block_for_series(session, series.id, "suwa-1")
+
+
+async def test_unblock_clears_automatic_block_report(session):
+    """M-29: after an unblock the pair is no longer reported as auto-blocked."""
+    series = await _series(session)
+    now = datetime.now(timezone.utc)
+    session.add(HistoryEvent(series_id=series.id, event=source_report.AUTO_BLOCK_EVENT,
+                             source_name="suwa-1", created_at=now - timedelta(hours=2)))
+    await session.commit()
+    assert (series.id, "suwa-1") in await source_report.auto_blocked(session)
+
+    source_report.note_unblocked(session, series.id, ["suwa-1"], "test")
+    await session.commit()
+    assert (series.id, "suwa-1") not in await source_report.auto_blocked(session)
+
+
+async def test_unblocking_in_automation_is_recorded(session):
+    """M-27: removing a source from the series' Automation block list counts
+    as an unblock."""
+    from mangarr.api.series import update_series
+    from mangarr.schemas import SeriesUpdateIn
+
+    series = await _series(session)
+    series.blocked_sources = "mangadex,weebcentral"
+    await session.commit()
+
+    await update_series(series.id, SeriesUpdateIn(blocked_sources=["weebcentral"]), session)
+
+    events = (await session.scalars(
+        select(HistoryEvent).where(HistoryEvent.event == source_report.UNBLOCK_EVENT)
+    )).all()
+    assert [e.source_name for e in events] == ["mangadex"]
+
+
+async def test_suwayomi_health_contacts_nothing_while_off(session, monkeypatch):
+    """M-35."""
+    from mangarr.api import source_report as api
+    from mangarr.models import Setting
+
+    session.add_all([Setting(key="suwayomi_url", value="http://suwayomi:4567"),
+                     Setting(key="suwayomi_enabled", value="false")])
+    await session.commit()
+
+    def boom(*args, **kwargs):
+        raise AssertionError("contacted Suwayomi while it is off")
+
+    monkeypatch.setattr(api, "SuwayomiClient", boom)
+    out = await api.suwayomi_health(False, session)
+    assert out["error"] == "Suwayomi is off" and not out["reachable"]
+
+
+@pytest.mark.parametrize("status,body,reachable", [
+    (200, {"msg": "FlareSolverr is ready!", "version": "3.3"}, True),
+    (200, {"hello": "world"}, False),
+    (404, {"msg": "not found"}, False),
+])
+async def test_flaresolverr_check_needs_flaresolverr_itself(monkeypatch, status, body, reachable):
+    """M-36: any HTTP answer is not enough."""
+    import httpx
+
+    from mangarr.api import source_report as api
+
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
+    monkeypatch.setattr(api.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+    out = await api._flaresolverr("http://flaresolverr:8191")
+    assert out["reachable"] is reachable

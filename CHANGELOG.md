@@ -42,6 +42,16 @@ repository.
   available" pages are refused; duplicate check no longer stalls the app;
   **Retry selected** in Activity; Suwayomi sources can be blocked per series.
 
+### Code review V1.4
+- Automatic per-series block: only failures from the last 7 days and since the
+  source was last unblocked count (Unblock or Automation); an unblock clears
+  the "Blocked automatically" label.
+- Placeholder images are learned per source and only after two different
+  chapters; **Forget** on System → Sources.
+- **Retry selected** skips sources blocked for the series.
+- Suwayomi health isn't checked while Suwayomi is off; FlareSolverr counts as
+  reachable only when FlareSolverr itself answers.
+
 ### Library
 - Root folders record which source their files came from (automatic for
   Suwayomi folders); series are linked there by folder name, and Match Check

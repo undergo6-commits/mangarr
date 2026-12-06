@@ -663,6 +663,14 @@ async def _apply_series_edit(
         series.source_priority = ",".join(dict.fromkeys(body.source_priority))
     if body.blocked_sources is not None:
         _check_source_names(body.blocked_sources, "blocked_sources")
+        # Review M-27: allowing a source again in Automation starts a fresh
+        # failure count for the automatic per-series block
+        from .. import source_report
+        from ..automation import split_names
+
+        allowed_again = set(split_names(series.blocked_sources)) - set(body.blocked_sources)
+        source_report.note_unblocked(session, series.id, sorted(allowed_again),
+                                     "allowed again in Automation")
         series.blocked_sources = ",".join(dict.fromkeys(body.blocked_sources))
     if body.preferred_groups is not None:
         series.preferred_groups = _clean_lines(body.preferred_groups)

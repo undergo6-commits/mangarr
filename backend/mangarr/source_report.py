@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .automation import split_names
@@ -28,6 +28,9 @@ log = logging.getLogger(__name__)
 WINDOW = timedelta(days=7)
 SERIES_FAILURE_STREAK = 5
 AUTO_BLOCK_EVENT = "source_blocked"
+# recorded when a source is allowed again for a series (Unblock, or removed
+# from the series' Automation block list); failures before it don't count
+UNBLOCK_EVENT = "source_unblocked"
 MAX_FAILING_SERIES = 50
 REMOVED_BY_USER = "removed by user"  # same text as jobs.tasks.REMOVED_BY_USER
 LIBRARY_UNAVAILABLE_PREFIX = "library unavailable"
@@ -91,11 +94,27 @@ def _counts_toward_streak(dl: Download) -> bool:
     )
 
 
+async def _evaluation_start(session: AsyncSession, series_id: int, source_name: str) -> datetime:
+    """Review M-27/M-28: only failures in the last WINDOW and after the
+    source was last allowed again for this series count toward a block."""
+    since = _now() - WINDOW
+    unblocked = _aware(await session.scalar(
+        select(func.max(HistoryEvent.created_at)).where(
+            HistoryEvent.series_id == series_id,
+            HistoryEvent.source_name == source_name,
+            HistoryEvent.event == UNBLOCK_EVENT,
+        )
+    ))
+    return max(since, unblocked) if unblocked is not None else since
+
+
 async def maybe_block_for_series(session: AsyncSession, series_id: int, source_name: str) -> bool:
     """Block `source_name` for this series after SERIES_FAILURE_STREAK failed
-    downloads in a row (different chapters, nothing finished in between).
-    Queued items from it for this series are dropped so other sources get
-    them. True when it blocked. Commits."""
+    downloads in a row (different chapters, nothing finished in between, all
+    within WINDOW and since the source was last unblocked there). Queued
+    items from it for this series are dropped so other sources get them.
+    True when it blocked. Commits."""
+    since = await _evaluation_start(session, series_id, source_name)
     rows = list((await session.scalars(
         select(Download)
         .where(
@@ -104,6 +123,7 @@ async def maybe_block_for_series(session: AsyncSession, series_id: int, source_n
             Download.kind == DownloadKind.DIRECT,
             Download.status.in_([DownloadStatus.DONE, DownloadStatus.FAILED]),
             Download.error != REMOVED_BY_USER,
+            Download.updated_at > since,
         )
         .order_by(Download.updated_at.desc(), Download.id.desc())
         .limit(SERIES_FAILURE_STREAK)
@@ -145,21 +165,34 @@ async def maybe_block_for_series(session: AsyncSession, series_id: int, source_n
     return True
 
 
+def note_unblocked(session: AsyncSession, series_id: int, names, detail: str) -> None:
+    """Record that these sources are allowed again for the series (caller
+    commits): their earlier failures stop counting toward a new block, and
+    an earlier automatic block is no longer reported."""
+    for name in names:
+        session.add(HistoryEvent(series_id=series_id, event=UNBLOCK_EVENT,
+                                 source_name=name, detail=detail))
+
+
 async def auto_blocked(session: AsyncSession, series_id: int | None = None) -> dict[tuple[int, str], datetime]:
-    """(series_id, source) → when it was blocked automatically."""
-    query = select(HistoryEvent.series_id, HistoryEvent.source_name, HistoryEvent.created_at).where(
-        HistoryEvent.event == AUTO_BLOCK_EVENT
-    )
+    """(series_id, source) → when it was blocked automatically, for pairs
+    whose latest block/unblock event is an automatic block (review M-29: a
+    later unblock, or a manual block after one, is not reported as automatic)."""
+    query = select(
+        HistoryEvent.series_id, HistoryEvent.source_name, HistoryEvent.created_at,
+        HistoryEvent.id, HistoryEvent.event,
+    ).where(HistoryEvent.event.in_([AUTO_BLOCK_EVENT, UNBLOCK_EVENT]))
     if series_id is not None:
         query = query.where(HistoryEvent.series_id == series_id)
-    out: dict[tuple[int, str], datetime] = {}
-    for sid, name, at in (await session.execute(query)).all():
+    latest: dict[tuple[int, str], tuple[datetime, int, str]] = {}
+    for sid, name, at, event_id, event in (await session.execute(query)).all():
         if sid is None or not name:
             continue
         at = _aware(at)
-        if (sid, name) not in out or at > out[(sid, name)]:
-            out[(sid, name)] = at
-    return out
+        key = (sid, name)
+        if key not in latest or (at, event_id) > latest[key][:2]:
+            latest[key] = (at, event_id, event)
+    return {key: at for key, (at, _, event) in latest.items() if event == AUTO_BLOCK_EVENT}
 
 
 # ------------------------------------------------------------ report

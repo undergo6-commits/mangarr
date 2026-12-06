@@ -1682,7 +1682,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         started_at = time.monotonic()  # fork: timing log
         # Fork: passed only when some are known, so stand-ins for the
         # downloader that predate the argument keep working
-        known_placeholders = await placeholder_store.load(session)
+        known_placeholders = await placeholder_store.load(session, source_name)
         extra = {"placeholders": known_placeholders} if known_placeholders else {}
         download_task = asyncio.create_task(download_chapter_to_cbz(
             source, dl.payload, series, chapter, staged,
@@ -1764,22 +1764,27 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         ))
         await session.commit()
         log.warning("direct download %d rejected: %s", download_id, duplicate)
-        # Fork: a very short chapter with another chapter's exact pages is a
-        # site's "not available" image. Remember it, and point at the file it
-        # matched, which is most likely the same placeholder imported earlier.
+        # Fork: a very short chapter with another chapter's exact pages may be
+        # a site's "not available" image. Once this source has sent the same
+        # pages for a second chapter, refuse them from it, and point at the
+        # file they matched, most likely that placeholder imported earlier.
         if (
             not isinstance(duplicate, PlaceholderPagesError)
             and duplicate.signature is not None
             and len(duplicate.signature) <= PLACEHOLDER_MAX_PAGES
         ):
             try:
-                if await placeholder_store.learn(session, duplicate.signature):
+                if await placeholder_store.learn(
+                    session, source_name, duplicate.signature,
+                    f"{series_id}:{duplicate.chapter_number:g}",
+                ):
                     log.warning(
-                        "chapter %g and chapter %g of %r have the same %d page(s): treating "
-                        "them as a placeholder image from now on. %s is probably that "
-                        "placeholder too; delete it and rescan the series to download the "
-                        "real chapter.", duplicate.chapter_number, duplicate.existing_number,
-                        series_title, len(duplicate.signature), duplicate.existing_path,
+                        "%s sent the same %d page(s) for chapters of %r more than once: "
+                        "treating them as a placeholder image from this source from now on. "
+                        "%s (chapter %g) is probably that placeholder too; delete it and use "
+                        "Scan Disk on the series to download the real chapter.",
+                        registry.display_name(source_name), len(duplicate.signature),
+                        series_title, duplicate.existing_path, duplicate.existing_number,
                     )
             except Exception:
                 await session.rollback()
