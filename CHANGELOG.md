@@ -43,6 +43,8 @@ repository.
   **Retry selected** in Activity; Suwayomi sources can be blocked per series.
 
 ### Library
+- **Fix Match** on the series page: switch a series to the right MangaUpdates
+  or AniList entry (cover, title, chapter list), optionally relinking sources.
 - A chapter you unmonitored and don't have (a creator's note, say) no longer
   counts as missing, so the series can reach 100%.
 
