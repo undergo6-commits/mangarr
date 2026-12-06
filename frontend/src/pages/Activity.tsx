@@ -86,6 +86,22 @@ function Queue() {
     },
   });
 
+  // Fork: Retry every selected failed item from its own source
+  const [retryNote, setRetryNote] = useState("");
+  const retrySelected = useMutation({
+    mutationFn: (ids: number[]) =>
+      api.post<{ retried: number; skipped: { id: number; reason: string }[] }>("/queue/retry", { ids }),
+    onSuccess: (r) => {
+      replace([]);
+      const reasons = new Map<string, number>();
+      for (const s of r.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
+      const detail = [...reasons].map(([reason, n]) => `${n.toLocaleString()}: ${reason}`).join("; ");
+      setRetryNote(`Retrying ${r.retried.toLocaleString()}` +
+        (r.skipped.length ? `; skipped ${r.skipped.length.toLocaleString()} (${detail}).` : "."));
+      queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+  });
+
   const removeSelected = useMutation({
     mutationFn: (ids: number[]) => api.post("/queue/remove", { ids }),
     onSuccess: () => {
@@ -106,6 +122,10 @@ function Queue() {
     .filter((item) => selected.has(item.id) && item.status === "failed" && item.kind === "direct")
     .map((item) => item.id);
 
+  const selectedRetryable = data
+    .filter((item) => selected.has(item.id) && item.status === "failed")
+    .map((item) => item.id);
+
   const ids = data.map((item) => item.id);
   const toggle = (id: number, shift: boolean) => click(ids, id, shift);
 
@@ -113,7 +133,7 @@ function Queue() {
     <>
       <ErrorNotice error={error} retry={() => void refetch()} />
       <ErrorNotice error={remove.error || retry.error || removeSelected.error || removeMatching.error
-        || alternative.error || alternativeSelected.error} />
+        || alternative.error || alternativeSelected.error || retrySelected.error} />
       {confirmDialog}
       {summary && (
         <div className="queue-summary">
@@ -158,6 +178,16 @@ function Queue() {
         </button>
         <button
           className="btn"
+          title="Retry each selected failed item from the same source"
+          disabled={selectedRetryable.length === 0 || retrySelected.isPending}
+          onClick={() => retrySelected.mutate(selectedRetryable)}
+        >
+          {retrySelected.isPending
+            ? "Retrying…"
+            : `Retry selected${selectedRetryable.length ? ` (${selectedRetryable.length})` : ""}`}
+        </button>
+        <button
+          className="btn"
           title="Queue each selected failed chapter from the next linked source that has it"
           disabled={selectedFailed.length === 0 || alternativeSelected.isPending}
           onClick={() => alternativeSelected.mutate(selectedFailed)}
@@ -167,6 +197,7 @@ function Queue() {
             : `Try another source${selectedFailed.length ? ` (${selectedFailed.length})` : ""}`}
         </button>
         {altNote && <span>{altNote}</span>}
+        {retryNote && <span>{retryNote}</span>}
       </div>
       <table className="data-table card-table queue-table">
         <thead>

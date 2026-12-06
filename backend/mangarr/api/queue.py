@@ -413,6 +413,50 @@ async def retry_failed_download(
     return out
 
 
+class RetrySkipped(BaseModel):
+    id: int
+    reason: str
+
+
+class RetryOut(BaseModel):
+    retried: int
+    skipped: list[RetrySkipped]
+
+
+# Fork: a source that rejected a chapter for having another chapter's pages
+# sends the same pages again; bulk Retry leaves those to "Try another source".
+DUPLICATE_ERROR_PREFIX = "duplicate pages rejected:"
+
+
+@router.post("/queue/retry", response_model=RetryOut)
+async def retry_failed_downloads(body: AlternativeIn, session: AsyncSession = Depends(get_session)):
+    """Fork: Retry for every selected failed item, each from its own source.
+    Items that can't be retried are skipped with the reason."""
+    if not body.ids:
+        raise HTTPException(422, "No download ids given")
+    if len(body.ids) > 2000:
+        raise HTTPException(422, "Select at most 2000 items at a time")
+    out = RetryOut(retried=0, skipped=[])
+    for download_id in dict.fromkeys(body.ids):
+        dl = await session.get(Download, download_id)
+        if dl is not None and dl.status == DownloadStatus.FAILED and (dl.error or "").startswith(
+            DUPLICATE_ERROR_PREFIX
+        ):
+            out.skipped.append(RetrySkipped(
+                id=download_id,
+                reason="the source sent another chapter's pages; use Try another source",
+            ))
+            continue
+        try:
+            await retry_failed_download(download_id, session)
+        except HTTPException as exc:
+            await session.rollback()
+            out.skipped.append(RetrySkipped(id=download_id, reason=str(exc.detail)))
+            continue
+        out.retried += 1
+    return out
+
+
 @router.post("/queue/grab", response_model=QueueItemOut, status_code=201)
 async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
     values = await registry.apply_settings(session)
