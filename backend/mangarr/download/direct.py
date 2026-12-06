@@ -37,10 +37,34 @@ class DuplicateChapterPagesError(RuntimeError):
         self.chapter_number = chapter_number
         self.existing_number = existing_number
         self.existing_path = existing_path
+        # Fork: set by the caller; lets a short duplicate be learned as a placeholder
+        self.signature: PageSignature | None = None
         super().__init__(
             f"chapter {chapter_number:g} has the same ordered page images as "
             f"chapter {existing_number:g} ({existing_path})"
         )
+
+
+# Fork: sites serve a one- or two-image "not available" placeholder for
+# chapters they don't have. A chapter this short whose pages match another
+# chapter, or a placeholder seen before, is refused instead of imported.
+PLACEHOLDER_MAX_PAGES = 2
+
+
+class PlaceholderPagesError(DuplicateChapterPagesError):
+    """The pages are a placeholder image seen before, not a chapter."""
+
+    def __init__(self, chapter_number: float, page_count: int):
+        RuntimeError.__init__(
+            self,
+            f"chapter {chapter_number:g} is a placeholder ({page_count} page"
+            f"{'' if page_count == 1 else 's'} this site has served for other unavailable "
+            "chapters), not the chapter",
+        )
+        self.chapter_number = chapter_number
+        self.existing_number = None
+        self.existing_path = ""
+        self.signature = None
 
 
 class DownloadLimitError(ValueError):
@@ -130,7 +154,9 @@ async def _reject_duplicate_pages(
         return
     match = await asyncio.to_thread(_find_duplicate_pages, existing, dest_path, candidate)
     if match is not None:
-        raise DuplicateChapterPagesError(chapter.number, match[0], match[1])
+        error = DuplicateChapterPagesError(chapter.number, match[0], match[1])
+        error.signature = candidate
+        raise error
 
 
 async def download_chapter_to_cbz(
@@ -143,9 +169,11 @@ async def download_chapter_to_cbz(
     cancel_cb: CancelCallback | None = None,
     web_url: str = "",
     optimization: ImageOptimization = ImageOptimization(),
+    placeholders: frozenset[PageSignature] = frozenset(),
 ) -> None:
     """Fetches all pages of a chapter and writes the CBZ to dest_path.
-    progress_cb(done, total) is called as pages finish."""
+    progress_cb(done, total) is called as pages finish. `placeholders` are
+    page signatures known to be a site's "not available" image."""
     # Snapshot routing before the manifest request yields to other jobs.
     proxy_enabled = source.content_proxy_enabled
     proxy_url = source.content_proxy_url
@@ -281,6 +309,8 @@ async def download_chapter_to_cbz(
     await check_cancelled()
     complete_pages: list[bytes] = pages  # type: ignore[assignment]
     source_signature: PageSignature = tuple(original_identities)  # type: ignore[arg-type]
+    if len(source_signature) <= PLACEHOLDER_MAX_PAGES and source_signature in placeholders:
+        raise PlaceholderPagesError(chapter.number, len(source_signature))
     await _reject_duplicate_pages(series, chapter, Path(dest_path), source_signature)
 
     original_signature = None
