@@ -13,6 +13,7 @@ type Item = {
   reason: string;
   review_token?: string;
   folder_verified?: boolean;
+  lookup_path?: string;
   discovered_kavita_series_id?: number;
   saved_decisions?: Record<string, string>;
   details?: Record<string, { id: number; title: string; native_title: string; authors: unknown; year: number; type: string }>;
@@ -23,6 +24,7 @@ const buttonStyle = {padding:"8px 12px",border:"1px solid #414650",borderRadius:
 
 export default function Identity() {
   const stop = useRef(false);
+  const [parentPaths, setParentPaths] = useState(() => localStorage.getItem("identity-parent-paths") ?? "{}");
   const [filter, setFilter] = useState("all");
   const [items, setItems] = useState<Item[]>([]);
   const [next, setNext] = useState<number | null>(0);
@@ -45,11 +47,14 @@ export default function Identity() {
     setBusy(true);
     setError("");
     try {
+      const mappings = JSON.parse(parentPaths) as Record<string, string>;
+      if (!mappings || typeof mappings !== "object" || Array.isArray(mappings) || Object.values(mappings).some(v => typeof v !== "string")) throw new Error("Enter a JSON object mapping Linux parent paths to Kavita paths");
+      localStorage.setItem("identity-parent-paths", parentPaths);
       stop.current = false;
       let cursor: number | null = after;
       let batches = 0;
       do {
-        const result: Preview = await api.post<Preview>("/identity/preview", { after_id: cursor, limit: 5 });
+        const result: Preview = await api.post<Preview>("/identity/preview", { after_id: cursor, limit: 5, parent_paths: mappings });
         const first = cursor === 0;
         if (first) setSaved({});
         setItems(old => first ? result.items : [...old, ...result.items]);
@@ -68,6 +73,11 @@ export default function Identity() {
     <p>Read-only preview of cached Kavita relationships against MangaBaka via MangaUpdates.
       Agreement is evidence, not confirmation of the local files. Review decisions are saved separately; active identities are not changed.</p>
     <p>Metadata: <a href="https://mangabaka.org/about/data-license" target="_blank" rel="noreferrer">MangaBaka (CC BY-NC-SA 4.0)</a>. Resolved IDs may differ from original IDs. Personal/noncommercial use only unless separately licensed.</p>
+    <div style={{marginTop:16}}>
+      <label htmlFor="identity-paths">Parent folder mappings (JSON)</label>
+      <p>Map a Linux parent directory to the corresponding Kavita directory. Existing explicit root mappings take precedence.</p>
+      <textarea id="identity-paths" style={{...buttonStyle,width:"100%",maxWidth:650,minHeight:85}} value={parentPaths} disabled={busy} onChange={e => setParentPaths(e.target.value)} />
+    </div>
     <div style={{display:"flex", gap:12, margin:"16px 0", flexWrap:"wrap"}}>
     <button style={buttonStyle} disabled={busy} onClick={() => void load(0)}>Start / restart preview</button>
     <button style={buttonStyle} disabled={busy || next === null || next === 0}
@@ -83,7 +93,7 @@ export default function Identity() {
     <table style={{width:"100%", borderCollapse:"collapse", marginTop:16}}>
       <thead><tr><th>Series</th><th>Kavita MangaBaka ID</th><th>Catalog IDs</th><th>Result</th></tr></thead>
       <tbody>{items.filter(i => filter === "all" || filter === i.state || (filter === "reviewed" && Object.keys(i.saved_decisions ?? {}).length > 0) || (filter === "unreviewed" && !Object.keys(i.saved_decisions ?? {}).length)).map(i => <tr key={i.series_id} style={{borderTop:"1px solid #414650", verticalAlign:"top"}}>
-        <td style={{padding:12,width:"30%"}}>{i.title}<div style={{opacity:0.7}}>Kavita series: {i.discovered_kavita_series_id ?? "Not found"} · {i.folder_verified ? "Folder verified" : "Folder unverified"}</div></td><td>{i.kavita_id ?? "—"}</td>
+        <td style={{padding:12,width:"30%"}}>{i.title}<div style={{opacity:0.7}}>Kavita series: {i.discovered_kavita_series_id ?? "Not found"} · {i.folder_verified ? "Folder verified" : "Folder unverified"}</div>{i.lookup_path && <div style={{overflowWrap:"anywhere",opacity:0.7}}>{i.lookup_path}</div>}</td><td>{i.kavita_id ?? "—"}</td>
         <td>{i.catalog_ids.join(", ") || "—"}</td><td style={{padding:12}}><strong style={{color:i.state === "agree" ? "#79c99a" : i.state === "conflict" ? "#ff8585" : "inherit"}}>{i.state}</strong>: {i.reason}
           {Object.entries(i.details ?? {}).map(([original, d]) => <div key={original} style={{padding:12,marginTop:8,border:"1px solid #414650",borderRadius:6}}> 
             <strong>{original} → {d.id}: {d.title}</strong>
