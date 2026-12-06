@@ -70,6 +70,8 @@ from ..metadata.anilist import provider as anilist
 from ..metadata.mangaupdates import provider as mangaupdates
 from ..models import (
     Chapter,
+    CanonicalIdentity,
+    IdentitySnapshot,
     Download,
     DownloadKind,
     DownloadStatus,
@@ -465,6 +467,19 @@ async def link_sources(
     SOURCE_COOLDOWN_SECONDS)."""
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
+    canonical = await session.get(CanonicalIdentity, series.id)
+    strict = canonical is not None
+    if strict:
+        if canonical.mangaupdates_id != series.mangaupdates_id:
+            log.warning("Canonical identity stale for series %s; skipping automatic linking", series.id)
+            return
+        snapshot = await session.get(IdentitySnapshot, series.id)
+        evidence = snapshot.evidence if snapshot else {}
+        record = (evidence.get("details") or {}).get(str(canonical.catalog_id), {})
+        if record.get("id") != canonical.catalog_id:
+            log.warning("Canonical title evidence unavailable for series %s", series.id)
+            return
+        titles = list(dict.fromkeys(t for t in (record.get("title"), record.get("native_title")) if isinstance(t, str) and t.strip()))
     wanted = {key for title in titles if (key := source_title_key(title))}
     for src in registry.enabled_direct_sources(values):
         if src.name in linked:
@@ -475,6 +490,7 @@ async def link_sources(
         if _source_cooling_down(src.name):
             continue
         match = None
+        exact_matches = {}
         searched = False
         failure: Exception | None = None
         # try each known title variant until the source yields a match
@@ -493,9 +509,12 @@ async def link_sources(
             for cand in candidates:
                 cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
                 if wanted & cand_titles:
-                    match = cand
-                    break
-            if match is None and candidates:
+                    if strict:
+                        exact_matches[cand.external_id] = cand
+                    else:
+                        match = cand
+                        break
+            if not strict and match is None and candidates:
                 # fall back to the top result only when its title plausibly IS
                 # this series (spacing variants etc.) — a bare shared prefix
                 # must not link "Berserk" to "Berserk of Gluttony"
@@ -504,6 +523,11 @@ async def link_sources(
                     match = top
             if match:
                 break
+        if strict and failure is None:
+            if len(exact_matches) == 1:
+                match = next(iter(exact_matches.values()))
+            elif len(exact_matches) > 1:
+                log.warning("Ambiguous canonical source match for %r on %s", series.title, src.name)
         if failure is not None:
             # a failed search is not "no match": try again once a source that
             # was merely down has cooled off, but give a broken search the
