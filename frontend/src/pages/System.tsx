@@ -16,6 +16,7 @@ const TABS = [
   ["tasks", "Tasks"],
   ["logs", "Logs"],
   ["blocklist", "Blocklist"],
+  ["sources", "Sources"],
   ["stats", "Statistics"],
   ["cleanup", "Cleanup"],
   ["database", "Database"],
@@ -31,6 +32,11 @@ export function SystemTabs() {
       ))}
     </div>
   );
+}
+
+// fork: shared with SystemSources.tsx
+export function SystemPage({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+  return <Page actions={actions}>{children}</Page>;
 }
 
 function Page({ children, actions }: { children: ReactNode; actions?: ReactNode }) {

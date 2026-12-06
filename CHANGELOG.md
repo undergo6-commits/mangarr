@@ -32,6 +32,16 @@ repository.
   what to do (#7, #11).
 - **Test login** for the MangaDex account (#8).
 
+### Source health
+- **System → Sources**: downloads OK/failed per source, common errors,
+  timeouts, refusals, Suwayomi and FlareSolverr status, and the series each
+  source fails on; **Source health** on each series page.
+- A source that fails 5 downloads in a row for one series is blocked for that
+  series only.
+- A site refusing every request is paused for an hour; placeholder "not
+  available" pages are refused; duplicate check no longer stalls the app;
+  **Retry selected** in Activity; Suwayomi sources can be blocked per series.
+
 ### Settings
 - qBittorrent sync pauses when qBittorrent is off; torrent sources and proxy
   options stay hidden until they are set up (#6).

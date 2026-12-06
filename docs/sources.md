@@ -126,6 +126,20 @@ Sources that fail with errors (rather than timing out) sit out for a short
 cooldown; **System → Blocklist** lists them and the chapters blocked on a source
 after failed downloads, with **Unblock** and retry options.
 
+## Source health
+
+**System → Sources** shows, for the last 7 days, how many downloads each source
+finished and failed, its most common errors, refresh timeouts, and whether it
+is paused or refusing requests. Suwayomi sources also show their extension and
+version, and the top of the page shows whether Suwayomi and its FlareSolverr
+are reachable. Click a source to see the series it failed on.
+
+A source that fails 5 downloads in a row for one series (different chapters,
+nothing finished in between; network blips, a missing library and duplicate
+pages don't count) is blocked **for that series only**. Every other series
+keeps using it. The block shows in History, on System → Sources and under
+**Source health** on the series page, where **Unblock** allows it again.
+
 ## When a download fails
 
 A failed chapter can be re-queued from the next linked source that has it, per
