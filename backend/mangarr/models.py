@@ -119,6 +119,8 @@ class Series(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    identity_snapshot: Mapped[IdentitySnapshot | None] = relationship(cascade="all, delete-orphan", uselist=False)
+    canonical_identity: Mapped[CanonicalIdentity | None] = relationship(cascade="all, delete-orphan", uselist=False)
     root_folder: Mapped[RootFolder | None] = relationship(back_populates="series")
     chapters: Mapped[list[Chapter]] = relationship(
         back_populates="series", cascade="all, delete-orphan", order_by="Chapter.number"
@@ -451,3 +453,21 @@ class IdentityReview(Base):
     kavita_series_id: Mapped[int] = mapped_column(Integer)
     decision: Mapped[str] = mapped_column(String)
     reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class IdentitySnapshot(Base):
+    """Latest historical evidence; never an authorization token."""
+    __tablename__ = "identity_snapshots"
+    series_id: Mapped[int] = mapped_column(ForeignKey("series.id", ondelete="CASCADE"), primary_key=True)
+    evidence: Mapped[dict] = mapped_column(JSON)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CanonicalIdentity(Base):
+    """Explicitly activated identity, separate from acquisition source IDs."""
+    __tablename__ = "canonical_identities"
+    series_id: Mapped[int] = mapped_column(ForeignKey("series.id", ondelete="CASCADE"), primary_key=True)
+    catalog_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    mangaupdates_id: Mapped[int] = mapped_column(BigInteger)
+    kavita_series_id: Mapped[int] = mapped_column(Integer, unique=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
