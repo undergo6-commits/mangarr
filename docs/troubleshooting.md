@@ -13,12 +13,46 @@ to lower it or turn it off. See
 
 ## Downloads fail
 
-- Check **Activity** for the error. Failed items have a **Try another
-  source** button.
+- Check **Activity** for the error. Select failed items and use **Retry
+  selected** or **Try another source**.
+- Open **System → Sources** to see which source is failing and on which
+  series. A source that fails one series 5 times in a row is blocked there
+  automatically; **Unblock** allows it again. See
+  [Sources](sources.md#source-health).
+- "returned no pages": the site lists the chapter but has no pages for it.
+  Block the source for that series under **Automation**, or turn on **Settings
+  → Media Management → When a source fails a chapter → Try the next source
+  right away**.
 - HTTP 403 often comes from the site's own policy or Cloudflare. FlareSolverr
   (through Suwayomi) or a proxy can help with some sites but not all. See
   [Advanced](advanced.md#source-proxies).
 - See [Sources](sources.md#when-a-download-fails).
+
+## A source refuses every request
+
+If **System → Status** says a source "refused its last 8 requests", test from
+the server, replacing the address with one of the site's pages:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -A "Mozilla/5.0" "https://example.com/"
+```
+
+`403` means the site is blocking your server; a Cloudflare page saying "Sorry,
+you have been blocked" can't be bypassed with FlareSolverr. Turn the source off
+under **Settings → Sources** and test again later.
+
+## A chapter is a single "not available" image
+
+Delete the file, then use **Scan Disk** on the series page so the chapter shows as
+missing again. Mangarr remembers placeholder pages once it has seen them on two
+chapters and refuses them after that. See
+[Sources](sources.md#when-a-download-fails).
+
+## Suwayomi sources stop working
+
+**System → Sources** shows whether Suwayomi and its FlareSolverr are reachable
+and which extension version each source uses, with a note when an update is
+available. Update extensions under **Settings → Suwayomi**.
 
 ## Files are owned by the wrong user or can't be written
 
