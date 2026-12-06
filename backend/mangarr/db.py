@@ -93,6 +93,8 @@ _COLUMN_MIGRATIONS: list[tuple[str, str, str, str | None]] = [
     ("series", "chapter_list_mode", "VARCHAR NOT NULL DEFAULT ''", None),
     # fork: the metadata entry the user confirmed as right ("mangaupdates:123")
     ("series", "match_confirmed", "VARCHAR NOT NULL DEFAULT ''", None),
+    # fork: the source a root folder's files came from ("" = automatic)
+    ("root_folders", "origin_source", "VARCHAR NOT NULL DEFAULT ''", None),
 ]
 
 # Chapters mangarr downloaded before file provenance was tracked: the latest

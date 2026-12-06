@@ -62,9 +62,14 @@ class Suspect:
     reasons: list[str] = field(default_factory=list)
 
 
-def check(series, highest_owned: float | None, links: list[tuple[str, str]]) -> list[str]:
+def check(
+    series, highest_owned: float | None, links: list[tuple[str, str]],
+    origin_name: str = "", origin_label: str = "", origin_missing: bool = False,
+) -> list[str]:
     """Reasons this series may be matched to the wrong entry (empty if none).
-    `links` are (source_name, title on that site)."""
+    `links` are (source_name, title on that site); `origin_name` is the source
+    its folder's files came from (see origin.py), `origin_missing` that it
+    was searched by the folder name and doesn't have the series."""
     if not match_key(series):
         return []
     reasons: list[str] = []
@@ -80,16 +85,27 @@ def check(series, highest_owned: float | None, links: list[tuple[str, str]]) -> 
         shown = ", ".join(sorted({f"“{t}”" for t in other})[:3])
         reasons.append(f"{len(other)} of {len(named)} linked sites call it {shown}")
     folder = getattr(series, "folder_name", "") or ""
-    if folder and not _matches(folder, keys, titles):
+    origin_title = next((title for name, title in links if name == origin_name), None)
+    if origin_name and origin_title is None and origin_missing:
+        reasons.append(
+            f"{origin_label}, where its files came from, no longer lists “{folder}”"
+        )
+    if origin_title and not _matches(origin_title, keys, titles):
+        reasons.append(
+            f"{origin_label}, where its files came from, calls it “{origin_title}”, "
+            "which is not one of the entry's names"
+        )
+    elif folder and not _matches(folder, keys, titles):
         reasons.append(f"The folder “{folder}” is not one of the entry's names")
     return reasons
 
 
-def suspect_of(series, highest_owned, links) -> Suspect | None:
+def suspect_of(series, highest_owned, links, origin_name: str = "",
+               origin_label: str = "", origin_missing: bool = False) -> Suspect | None:
     key = match_key(series)
     if not key or (getattr(series, "match_confirmed", "") or "") == key:
         return None
-    reasons = check(series, highest_owned, links)
+    reasons = check(series, highest_owned, links, origin_name, origin_label, origin_missing)
     if not reasons:
         return None
     provider, _, provider_id = key.partition(":")
@@ -119,8 +135,43 @@ async def find_suspects(session) -> list[Suspect]:
     series_rows = (await session.scalars(
         select(Series).where(Series.deletion_pending.is_(False))
     )).all()
-    out = [
-        s for series in series_rows
-        if (s := suspect_of(series, highest.get(series.id), links.get(series.id, [])))
-    ]
+    origins = await origin_lookup(session)
+    out = []
+    for series in series_rows:
+        name, label = origins.get(series.root_folder_id, ("", ""))
+        suspect = suspect_of(series, highest.get(series.id), links.get(series.id, []),
+                             name, label, origin_missing(series.id))
+        if suspect:
+            out.append(suspect)
     return sorted(out, key=lambda s: (-len(s.reasons), s.title.lower()))
+
+
+def origin_missing(series_id: int) -> bool:
+    from .jobs.tasks import ORIGIN_MISSING
+
+    return series_id in ORIGIN_MISSING
+
+
+def origin_label(name: str) -> str:
+    from .sources import registry
+
+    return registry.display_name(name).removesuffix(" · Suwayomi")
+
+
+async def origin_lookup(session) -> dict[int, tuple[str, str]]:
+    """root folder id → (source its files came from, label); only enabled
+    sources, since a source that's off can't be checked."""
+    from sqlalchemy import select
+
+    from . import origin, settings_service
+    from .models import RootFolder
+    from .sources import registry
+
+    values = await settings_service.get_all(session)
+    enabled = {src.name for src in registry.enabled_direct_sources(values)}
+    out = {}
+    for root in (await session.scalars(select(RootFolder))).all():
+        name = origin.effective(root, values)
+        if name and name in enabled:
+            out[root.id] = (name, origin_label(name))
+    return out

@@ -86,3 +86,39 @@ async def test_list_and_confirm(session):
 
     await report_api.confirm_match(series.id, session)
     assert (await report_api.match_check_list(session))["suspects"] == []
+
+
+# ---------------------------------------------------------- folder's source
+
+def test_origin_source_title_outside_the_entry_is_flagged():
+    series = _series(folder_name="Reincarnator", total_chapters=None)
+    links = [("suwa-1", "Reincarnator")]
+    reasons = match_check.check(series, 5.0, links, "suwa-1", "Asura Scans (EN)")
+    assert reasons == [
+        "Asura Scans (EN), where its files came from, calls it “Reincarnator”, "
+        "which is not one of the entry's names"
+    ]
+
+
+def test_origin_that_dropped_the_series_is_flagged():
+    series = _series(title="Reincarnator", provider_title="Reincarnator",
+                     folder_name="Reincarnator", total_chapters=None)
+    reasons = match_check.check(series, 5.0, [], "suwa-1", "Asura Scans (EN)", origin_missing=True)
+    assert reasons == ["Asura Scans (EN), where its files came from, no longer lists “Reincarnator”"]
+    # not searched yet: no warning
+    assert match_check.check(series, 5.0, [], "suwa-1", "Asura Scans (EN)") == []
+
+
+def test_origin_suggestion_and_override():
+    from mangarr import origin
+
+    values = {"suwayomi_enabled": "true",
+              "suwayomi_sources": '[{"id": "77", "name": "Asura Scans (EN)", "lang": "en"}]'}
+    root = SimpleNamespace(path="/media/suwayomi/Asura Scans (EN)", origin_source="")
+    assert origin.effective(root, values) == "suwa-77"
+    root.origin_source = "-"
+    assert origin.effective(root, values) == ""
+    root.origin_source = "mangadex"
+    assert origin.effective(root, values) == "mangadex"
+    assert origin.effective(SimpleNamespace(path="/media/smanga", origin_source=""), values) == ""
+    assert origin.folder_title(SimpleNamespace(folder_name="Fate Apocrypha (2016)")) == "Fate Apocrypha"

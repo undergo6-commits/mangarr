@@ -43,6 +43,9 @@ repository.
   **Retry selected** in Activity; Suwayomi sources can be blocked per series.
 
 ### Library
+- Root folders record which source their files came from (automatic for
+  Suwayomi folders); series are linked there by folder name, and Match Check
+  uses it.
 - **Match Check**: series probably matched to the wrong manga are flagged on
   the series page, listed under System → Match Check and counted on Status.
 - **Fix Match** on the series page: switch a series to the right MangaUpdates

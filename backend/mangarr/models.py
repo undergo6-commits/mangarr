@@ -50,6 +50,8 @@ class RootFolder(Base):
     naming_template: Mapped[str] = mapped_column(Text, default="", server_default="")
     naming_template_no_volume: Mapped[str] = mapped_column(Text, default="", server_default="")
     content_types: Mapped[str] = mapped_column(String, default="", server_default="")
+    # fork: source the files here came from ("" = automatic, "-" = none)
+    origin_source: Mapped[str] = mapped_column(String, default="", server_default="")
 
     series: Mapped[list[Series]] = relationship(back_populates="root_folder")
 

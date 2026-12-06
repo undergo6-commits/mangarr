@@ -32,12 +32,17 @@ class RootFolderOut(BaseModel):
     naming_template: str = ""
     naming_template_no_volume: str = ""
     content_types: str = ""
+    # fork: "" = automatic, "-" = none, else a source name; effective is what
+    # applies now (the automatic pick included)
+    origin_source: str = ""
+    origin_effective: str = ""
 
 
 class RootFolderUpdateIn(BaseModel):
     naming_template: str | None = None
     naming_template_no_volume: str | None = None
     content_types: list[str] | None = None
+    origin_source: str | None = None
 
 
 class RootFolderIn(BaseModel):

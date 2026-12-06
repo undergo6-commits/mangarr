@@ -11,7 +11,7 @@ import type {
 import { ImageOptimizationPreview } from "../components/ImageOptimizationPreview";
 import { FolderBrowser } from "../components/FolderBrowser";
 import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
-import { SOURCE_LABELS } from "../sources";
+import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SuwayomiSettings } from "../components/SuwayomiSettings";
 
 function BrowserSecurity({ dirty }: { dirty: boolean }) {
@@ -87,16 +87,20 @@ function RootFolderRow({ rf, onRemove }: { rf: RootFolder; onRemove: () => void 
   const [withVolume, setWithVolume] = useState(rf.naming_template ?? "");
   const [noVolume, setNoVolume] = useState(rf.naming_template_no_volume ?? "");
   const [types, setTypes] = useState<string[]>((rf.content_types ?? "").split(",").filter(Boolean));
+  const [origin, setOrigin] = useState(rf.origin_source ?? "");
   const save = useMutation({
     mutationFn: () => api.put<RootFolder>(`/rootfolders/${rf.id}`, {
       naming_template: withVolume, naming_template_no_volume: noVolume, content_types: types,
+      origin_source: origin,
     }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rootfolders"] }),
   });
   const tags = [
     ...(rf.content_types ? rf.content_types.split(",") : []),
     ...(rf.naming_template || rf.naming_template_no_volume ? ["own naming"] : []),
+    ...(rf.origin_effective ? [`from ${sourceLabel(rf.origin_effective).replace(" · Suwayomi", "")}`] : []),
   ];
+  const originChoices = Object.keys(SOURCE_LABELS).filter((n) => !["viz", "wikipedia", "nyaa"].includes(n));
   return (
     <div className="root-folder-row">
       <div className="form-row">
@@ -125,6 +129,21 @@ function RootFolderRow({ rf, onRemove }: { rf: RootFolder; onRemove: () => void 
               ))}
             </div>
           </div>
+          <div className="form-row">
+            <label>Files here came from</label>
+            <select value={origin} onChange={(e) => setOrigin(e.target.value)}>
+              <option value="">
+                Automatic{rf.origin_source ? "" : rf.origin_effective ? ` (${sourceLabel(rf.origin_effective)})` : " (none found)"}
+              </option>
+              <option value="-">No single source</option>
+              {originChoices.map((n) => <option key={n} value={n}>{sourceLabel(n)}</option>)}
+            </select>
+          </div>
+          <p className="section-hint">
+            Suwayomi saves each site's series in a folder named after the site, so a series folder
+            here carries that site's exact title. Mangarr links the series to that site by its folder
+            name and uses it in Match Check. Automatic picks the Suwayomi source named like this folder.
+          </p>
           <div className="form-row">
             <label>Naming (with volume)</label>
             <input type="text" value={withVolume} placeholder="blank = Media Management setting" onChange={(e) => setWithVolume(e.target.value)} />
