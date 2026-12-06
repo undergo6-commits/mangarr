@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import USER_AGENT, kavita, settings_service
 from ..db import get_session
-from ..models import Series, KavitaSync, IdentityReview, utcnow
+from ..models import Series, KavitaSync, IdentityReview, RootFolder, utcnow
 from ..identity_reconciliation import MangaBakaClient, MangaBakaError, preview_cached_identity, compare_identity
 
 router = APIRouter(prefix="/identity", tags=["identity"])
@@ -36,7 +36,9 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
             raise HTTPException(409, "Kavita is not configured")
         rows = (await session.execute(
             select(Series.id, Series.title, Series.mangaupdates_id,
-                   KavitaSync.kavita_series_id)
+                   KavitaSync.kavita_series_id, Series.root_folder_id,
+                   Series.folder_name, RootFolder.path, KavitaSync.kavita_library_id)
+            .outerjoin(RootFolder, RootFolder.id == Series.root_folder_id)
             .outerjoin(KavitaSync, KavitaSync.series_id == Series.id)
             .where(Series.id > body.after_id, Series.deletion_pending == False)
             .order_by(Series.id).limit(body.limit + 1)
@@ -53,13 +55,20 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
         try:
             async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}) as http:
                 catalog = MangaBakaClient(http)
-                for sid, title, muid, kid in rows[:body.limit]:
+                for sid, title, muid, kid, root_id, folder, root_path, library_id in rows[:body.limit]:
                     item = {"series_id": sid, "title": title, "cached_kavita_series_id": kid,
                             "mangaupdates_id": muid, "saved_decisions": decisions.get((sid, muid, kid), {})}
                     try:
                         async with asyncio.timeout(40):
                             result = await preview_cached_identity(reader, catalog, kid, muid)
                             item.update(asdict(result))
+                            item["folder_verified"] = False
+                            # Only explicit root mappings qualify; no title fallback.
+                            mapped = kavita.parse_library_map(settings.get("kavita_library_map", ""))
+                            paths = kavita.parse_path_map(settings.get("kavita_path_map", ""))
+                            if kid and library_id and mapped.get(root_id) == library_id and paths.get(root_id) and folder:
+                                path = kavita.kavita_series_folder(settings, root_id, root_path or "", folder, None)
+                                item["folder_verified"] = (await reader.find_series_by_folder(library_id, path)) == kid
                             if result.kavita_id and result.catalog_ids:
                                 details = {}
                                 for candidate in dict.fromkeys((result.kavita_id, *result.catalog_ids)):
@@ -83,6 +92,7 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                         _review_tokens[token] = (time.monotonic(), sid, muid, kid,
                             set(item["catalog_ids"]) | {item["kavita_id"]})
                         item["review_token"] = token
+                        item["bulk_eligible"] = False  # no automatic approval until live verification is validated
                     items.append(item)
         finally:
             await reader.close()
