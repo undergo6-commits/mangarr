@@ -417,3 +417,37 @@ async def compile_volume(series_id: int, manifest_id: int, session: AsyncSession
                 compile_edition, m, catalog_id, owned, export_root, roots, title)
         except (ValueError, OSError) as exc:
             raise HTTPException(409, "Edition compilation failed; originals retained") from exc
+
+
+@router.get("/source-review/{series_id}")
+async def source_review(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Local evidence only: never promote a title match to verified identity."""
+    from ..models import SeriesSourceLink
+    from ..titles import source_title_key
+    series = await session.get(Series, series_id)
+    if not series or series.deletion_pending:
+        raise HTTPException(404, "Series not found")
+    identity = await session.get(CanonicalIdentity, series_id)
+    snapshot = await session.get(IdentitySnapshot, series_id)
+    record = {}
+    if identity and snapshot and identity.mangaupdates_id == series.mangaupdates_id:
+        record = (snapshot.evidence.get("details") or {}).get(str(identity.catalog_id), {})
+        if record.get("id") != identity.catalog_id:
+            record = {}
+    titles = {source_title_key(t) for t in (record.get("title"), record.get("native_title"))
+              if isinstance(t, str) and t.strip()} - {""}
+    links = (await session.scalars(select(SeriesSourceLink).where(
+        SeriesSourceLink.series_id == series_id).order_by(SeriesSourceLink.source_name))).all()
+    result = []
+    for link in links:
+        duplicate = await session.scalar(select(SeriesSourceLink.id).where(
+            SeriesSourceLink.series_id != series_id,
+            SeriesSourceLink.source_name == link.source_name,
+            SeriesSourceLink.external_id == link.external_id).limit(1))
+        state = ("duplicate" if duplicate is not None else
+                 "unverified" if not titles or not link.external_title else
+                 "title_agrees" if source_title_key(link.external_title) in titles else
+                 "review_required")
+        result.append({"source": link.source_name, "external_id": link.external_id,
+                       "title": link.external_title, "state": state})
+    return {"series_id": series_id, "canonical_titles": sorted(titles), "links": result}
