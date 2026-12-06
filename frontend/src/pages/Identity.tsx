@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { api } from "../api/client";
 import { SystemPage } from "./System";
 
@@ -12,12 +12,18 @@ type Item = {
   state: string;
   reason: string;
   review_token?: string;
+  folder_verified?: boolean;
+  discovered_kavita_series_id?: number;
   saved_decisions?: Record<string, string>;
   details?: Record<string, { id: number; title: string; native_title: string; authors: unknown; year: number; type: string }>;
 };
 type Preview = { items: Item[]; next_after_id: number | null };
 
+const buttonStyle = {padding:"8px 12px",border:"1px solid #414650",borderRadius:5,background:"#292e38",color:"inherit",marginRight:4};
+
 export default function Identity() {
+  const stop = useRef(false);
+  const [filter, setFilter] = useState("all");
   const [items, setItems] = useState<Item[]>([]);
   const [next, setNext] = useState<number | null>(0);
   const [busy, setBusy] = useState(false);
@@ -35,14 +41,22 @@ export default function Identity() {
       setError(e instanceof Error ? e.message : "Review failed");
     } finally { setBusy(false); }
   }
-  async function load(after: number) {
+  async function load(after: number, continuous = false) {
     setBusy(true);
     setError("");
     try {
-      const result = await api.post<Preview>("/identity/preview", { after_id: after, limit: 5 });
-      if (after === 0) setSaved({});
-      setItems(old => after === 0 ? result.items : [...old, ...result.items]);
-      setNext(result.next_after_id);
+      stop.current = false;
+      let cursor: number | null = after;
+      let batches = 0;
+      do {
+        const result: Preview = await api.post<Preview>("/identity/preview", { after_id: cursor, limit: 5 });
+        const first = cursor === 0;
+        if (first) setSaved({});
+        setItems(old => first ? result.items : [...old, ...result.items]);
+        setNext(result.next_after_id);
+        cursor = result.next_after_id;
+        batches++;
+      } while (continuous && !stop.current && cursor !== null && batches < 4);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Preview failed");
     } finally {
@@ -54,26 +68,31 @@ export default function Identity() {
     <p>Read-only preview of cached Kavita relationships against MangaBaka via MangaUpdates.
       Agreement is evidence, not confirmation of the local files. Review decisions are saved separately; active identities are not changed.</p>
     <p>Metadata: <a href="https://mangabaka.org/about/data-license" target="_blank" rel="noreferrer">MangaBaka (CC BY-NC-SA 4.0)</a>. Resolved IDs may differ from original IDs. Personal/noncommercial use only unless separately licensed.</p>
-    <button disabled={busy} onClick={() => void load(0)}>Start / restart preview</button>
-    <button disabled={busy || next === null || next === 0}
+    <div style={{display:"flex", gap:12, margin:"16px 0", flexWrap:"wrap"}}>
+    <button style={buttonStyle} disabled={busy} onClick={() => void load(0)}>Start / restart preview</button>
+    <button style={buttonStyle} disabled={busy || next === null || next === 0}
       onClick={() => { if (next !== null) void load(next); }}>Check next five</button>
+    <button style={buttonStyle} disabled={busy || next === null} onClick={() => void load(next ?? 0, true)}>Check up to 20</button>
+    <button style={buttonStyle} disabled={!busy} onClick={() => {stop.current = true;}}>Stop after batch</button>
+    <select style={buttonStyle} value={filter} onChange={e => setFilter(e.target.value)}>{["all","agree","conflict","ambiguous","unavailable","reviewed","unreviewed"].map(f => <option key={f}>{f}</option>)}</select>
+    </div>
     {busy && <p role="status">Checking identities…</p>}
     {error && <p role="alert">{error}</p>}
     <p>{items.length} checked · {items.filter(i => i.state === "agree").length} agree ·
       {" "}{items.filter(i => i.state === "conflict").length} conflicts</p>
-    <table>
+    <table style={{width:"100%", borderCollapse:"collapse", marginTop:16}}>
       <thead><tr><th>Series</th><th>Kavita MangaBaka ID</th><th>Catalog IDs</th><th>Result</th></tr></thead>
-      <tbody>{items.map(i => <tr key={i.series_id}>
-        <td>{i.title}</td><td>{i.kavita_id ?? "—"}</td>
-        <td>{i.catalog_ids.join(", ") || "—"}</td><td>{i.state}: {i.reason}
-          {Object.entries(i.details ?? {}).map(([original, d]) => <div key={original}>
+      <tbody>{items.filter(i => filter === "all" || filter === i.state || (filter === "reviewed" && Object.keys(i.saved_decisions ?? {}).length > 0) || (filter === "unreviewed" && !Object.keys(i.saved_decisions ?? {}).length)).map(i => <tr key={i.series_id} style={{borderTop:"1px solid #414650", verticalAlign:"top"}}>
+        <td style={{padding:12,width:"30%"}}>{i.title}<div style={{opacity:0.7}}>Kavita series: {i.discovered_kavita_series_id ?? "Not found"} · {i.folder_verified ? "Folder verified" : "Folder unverified"}</div></td><td>{i.kavita_id ?? "—"}</td>
+        <td>{i.catalog_ids.join(", ") || "—"}</td><td style={{padding:12}}><strong style={{color:i.state === "agree" ? "#79c99a" : i.state === "conflict" ? "#ff8585" : "inherit"}}>{i.state}</strong>: {i.reason}
+          {Object.entries(i.details ?? {}).map(([original, d]) => <div key={original} style={{padding:12,marginTop:8,border:"1px solid #414650",borderRadius:6}}> 
             <strong>{original} → {d.id}: {d.title}</strong>
             <div>{d.native_title} · {d.year ?? "Unknown year"} · {d.type}</div>
             <div>Authors: {JSON.stringify(d.authors ?? [])}</div>
             <div>Saved decision: {saved[i.series_id + ":" + d.id] ?? i.saved_decisions?.[d.id] ?? "Not reviewed"}</div>
             {i.review_token && <div>
-              <button disabled={busy} onClick={() => void review(i, d.id, "approved")}>Approve candidate</button>
-              <button disabled={busy} onClick={() => void review(i, d.id, "rejected")}>Reject candidate</button>
+              <button style={buttonStyle} disabled={busy} onClick={() => void review(i, d.id, "approved")}>Approve candidate</button>
+              <button style={buttonStyle} disabled={busy} onClick={() => void review(i, d.id, "rejected")}>Reject candidate</button>
               
             </div>}
           </div>)}
