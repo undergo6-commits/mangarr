@@ -704,6 +704,48 @@ class SeriesMatchIn(BaseModel):
     remove_missing_chapters: bool = True
 
 
+# Fork: MangaUpdates search records carry no chapter count or full list of
+# other names; Fix Match fetches the full entry for this many top results.
+MATCH_DETAIL_RESULTS = 10
+
+
+@router.get("/{series_id}/match-candidates")
+async def match_candidates(
+    series_id: int, q: str, provider: str = "mangaupdates",
+    session: AsyncSession = Depends(get_session),
+):
+    """Fork: Fix Match search results with chapter counts, next to the
+    highest chapter you have, so a too-short entry is easy to rule out."""
+    from ..api.search import metadata_results
+    from ..metadata.mangaupdates import provider as mangaupdates
+
+    if provider not in {"mangaupdates", "anilist"}:
+        raise HTTPException(422, "provider must be mangaupdates or anilist")
+    highest = await session.scalar(
+        select(func.max(Chapter.number)).where(
+            Chapter.series_id == series_id,
+            Chapter.downloaded == True,  # noqa: E712
+            Chapter.excluded == False,  # noqa: E712
+        )
+    )
+    results = await metadata_results(session, provider, q)
+    if provider == "mangaupdates" and results:
+        top = results[:MATCH_DETAIL_RESULTS]
+        details = await asyncio.gather(
+            *(mangaupdates.get_series(r.provider_id) for r in top), return_exceptions=True,
+        )
+        for result, meta in zip(top, details, strict=True):
+            if isinstance(meta, BaseException) or meta is None:
+                continue
+            result.total_chapters = meta.total_chapters
+            result.total_volumes = meta.total_volumes or result.total_volumes
+            result.status = meta.status or result.status
+            result.alt_titles = meta.alt_titles or result.alt_titles
+            if not result.year:
+                result.year = meta.year
+    return {"highest_owned": highest, "results": [r.model_dump() for r in results]}
+
+
 @router.post("/{series_id}/match", status_code=202)
 async def fix_series_match(
     series_id: int, body: SeriesMatchIn, session: AsyncSession = Depends(get_session)

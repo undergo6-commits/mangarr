@@ -27,13 +27,20 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
   const [picked, setPicked] = useState<MetadataResult | null>(null);
 
   const current = provider === "mangaupdates" ? mangaupdatesId : anilistId;
-  const results = useQuery({
-    queryKey: ["fix-match", provider, query],
+  const search = useQuery({
+    queryKey: ["fix-match", seriesId, provider, query],
     queryFn: () =>
-      api.get<MetadataResult[]>(`/search/metadata?provider=${provider}&q=${encodeURIComponent(query)}`),
+      api.get<{ highest_owned: number | null; results: MetadataResult[] }>(
+        `/series/${seriesId}/match-candidates?provider=${provider}&q=${encodeURIComponent(query)}`,
+      ),
     enabled: query.trim().length > 0,
     staleTime: 5 * 60_000,
   });
+  const list = search.data?.results;
+  const highest = search.data?.highest_owned ?? null;
+  // same slack as the match check: an ongoing entry can lag a few chapters
+  const tooShort = (r: MetadataResult) =>
+    highest != null && r.total_chapters != null && highest > r.total_chapters + Math.max(10, r.total_chapters * 0.25);
   const apply = useMutation({
     mutationFn: (r: MetadataResult) =>
       api.post<{ removed_links: number; removed_chapters: number }>(`/series/${seriesId}/match`, {
@@ -68,11 +75,17 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
           placeholder="Title, or another name for it" />
         <button className="btn" type="submit">Search</button>
       </form>
-      <ErrorNotice error={results.error || apply.error} />
-      {results.isFetching && <Spinner />}
-      {results.data && results.data.length === 0 && <p className="section-hint">No results. Try another name.</p>}
+      <ErrorNotice error={search.error || apply.error} />
+      {highest != null && (
+        <p className="section-hint" style={{ marginBottom: 4 }}>
+          You have files up to <strong>chapter {highest}</strong>. The right entry should have at least
+          about that many chapters.
+        </p>
+      )}
+      {search.isFetching && <Spinner />}
+      {list && list.length === 0 && <p className="section-hint">No results. Try another name.</p>}
       <div style={{ maxHeight: 420, overflowY: "auto", marginTop: 8 }}>
-        {results.data?.map((r) => {
+        {list?.map((r) => {
           const isCurrent = current != null && String(current) === r.provider_id;
           const isPicked = picked?.provider_id === r.provider_id;
           return (
@@ -95,10 +108,13 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
                   {isCurrent && <span className="pill blue" style={{ marginLeft: 6 }}>Current match</span>}
                   {r.in_library && !isCurrent && <span className="pill" style={{ marginLeft: 6 }}>In library</span>}
                 </div>
+                <div style={{ fontWeight: 600, color: tooShort(r) ? "var(--danger)" : undefined }}>
+                  {r.total_chapters != null ? `${r.total_chapters} chapters` : "Chapter count unknown"}
+                  {r.total_volumes ? ` · ${r.total_volumes} volumes` : ""}
+                  {tooShort(r) && " — fewer than you have"}
+                </div>
                 <div className="health-help">
-                  {[r.kind, r.status,
-                    r.total_chapters ? `${r.total_chapters} chapters` : "",
-                    r.total_volumes ? `${r.total_volumes} volumes` : ""].filter(Boolean).join(" · ")}
+                  {[r.kind, r.status].filter(Boolean).join(" · ")}
                 </div>
                 {r.alt_titles.length > 0 && (
                   <div className="health-help" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
