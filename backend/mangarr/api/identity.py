@@ -390,6 +390,19 @@ async def compile_volume(series_id: int, manifest_id: int, session: AsyncSession
         if not manifest or manifest.series_id != series_id:
             raise HTTPException(404, "Edition not found")
         chapters = (await session.scalars(select(Chapter).where(Chapter.series_id == series_id))).all()
+        # Reject archives referenced by another series, even if its chapter
+        # is excluded or no longer marked downloaded.
+        from ..edition_policy import chapter_key
+        expected = {chapter_key(n) for n in manifest.expected_chapters}
+        paths = {ch.file_path for ch in chapters if ch.downloaded
+                 and not ch.excluded and ch.file_path
+                 and chapter_key(ch.number) in expected}
+        if paths:
+            shared = await session.scalar(select(Chapter.id).where(
+                Chapter.series_id != series_id,
+                Chapter.file_path.in_(paths)).limit(1))
+            if shared is not None:
+                raise HTTPException(409, "Archive is referenced by another series")
         roots = (await session.scalars(select(RootFolder.path))).all()
         # Detach plain values before releasing the database transaction.
         m = SimpleNamespace(**{k:getattr(manifest,k) for k in (
