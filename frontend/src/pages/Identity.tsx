@@ -12,6 +12,7 @@ type Item = {
   state: string;
   reason: string;
   review_token?: string;
+  saved_decisions?: Record<string, string>;
   details?: Record<string, { id: number; title: string; native_title: string; authors: unknown; year: number; type: string }>;
 };
 type Preview = { items: Item[]; next_after_id: number | null };
@@ -29,6 +30,7 @@ export default function Identity() {
     try {
       await api.post("/identity/review", { token: item.review_token, catalog_id: id, decision });
       setSaved(old => ({ ...old, [item.series_id + ":" + id]: decision }));
+      setItems(old => old.map(i => i.series_id === item.series_id ? { ...i, review_token: undefined, saved_decisions: { ...i.saved_decisions, [id]: decision } } : i));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Review failed");
     } finally { setBusy(false); }
@@ -38,6 +40,7 @@ export default function Identity() {
     setError("");
     try {
       const result = await api.post<Preview>("/identity/preview", { after_id: after, limit: 5 });
+      if (after === 0) setSaved({});
       setItems(old => after === 0 ? result.items : [...old, ...result.items]);
       setNext(result.next_after_id);
     } catch (e) {
@@ -67,10 +70,11 @@ export default function Identity() {
             <strong>{original} → {d.id}: {d.title}</strong>
             <div>{d.native_title} · {d.year ?? "Unknown year"} · {d.type}</div>
             <div>Authors: {JSON.stringify(d.authors ?? [])}</div>
+            <div>Saved decision: {saved[i.series_id + ":" + d.id] ?? i.saved_decisions?.[d.id] ?? "Not reviewed"}</div>
             {i.review_token && <div>
               <button disabled={busy} onClick={() => void review(i, d.id, "approved")}>Approve candidate</button>
               <button disabled={busy} onClick={() => void review(i, d.id, "rejected")}>Reject candidate</button>
-              {saved[i.series_id + ":" + d.id]}
+              
             </div>}
           </div>)}
         </td>
