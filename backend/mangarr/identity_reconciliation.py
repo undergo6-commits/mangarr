@@ -110,6 +110,21 @@ class MangaBakaClient:
             raise MangaBakaError("Catalog identity changed; review required")
         return data
 
+    async def resolve(self, series_id: int) -> dict:
+        """Follow explicit catalog merges only; never infer from titles."""
+        seen = set()
+        for _ in range(5):
+            if series_id in seen:
+                raise MangaBakaError("Catalog merge cycle")
+            seen.add(series_id)
+            data = await self.series(series_id)
+            if data.get("state") == "active":
+                return data
+            if data.get("state") != "merged" or not positive_id(data.get("merged_with")):
+                raise MangaBakaError("Catalog record inactive or unknown")
+            series_id = data["merged_with"]
+        raise MangaBakaError("Catalog merge chain too long")
+
 
 async def preview_cached_identity(kavita, catalog, kavita_series_id, mangaupdates_id):
     """Preview one cached relationship using existing Kavita client.
