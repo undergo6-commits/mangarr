@@ -465,6 +465,14 @@ async def link_sources(
     yielded no match; user-driven refreshes pass False to always retry. A
     source that just failed transiently is skipped either way (see
     SOURCE_COOLDOWN_SECONDS)."""
+    # Initialize pending collections before the identity lookup can autoflush.
+    # Explicit async loading also supports persistent, unloaded relationships.
+    from sqlalchemy import inspect
+    state = inspect(series)
+    if state.pending and "source_links" in state.unloaded:
+        series.source_links = []
+    elif state.persistent and "source_links" in state.unloaded:
+        await session.refresh(series, ["source_links"])
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     canonical = await session.get(CanonicalIdentity, series.id)
