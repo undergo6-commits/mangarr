@@ -102,6 +102,7 @@ DEFAULTS: dict[str, str] = {
     # Fork: which sources may add chapters ("main" = MangaUpdates + the top
     # source, "all" = every linked source); see chapter_authority
     "chapter_list_mode": "all",
+    "acquisition_profile": "legacy",
     # Fork: when a download fails because of its source, queue the chapter
     # from the next linked source right away (duplicate pages always did)
     "auto_source_fallback": "false",
@@ -213,8 +214,10 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("direct_parallel_downloads must be at most 10")
     if values.get("auto_source_fallback", "false") not in {"true", "false"}:
         raise ValueError("auto_source_fallback must be true or false")
-    if values.get("chapter_list_mode", "all") not in {"main", "all"}:
-        raise ValueError("chapter_list_mode must be main or all")
+    if values.get("chapter_list_mode", "all") not in {"main", "all", "catalog"}:
+        raise ValueError("chapter_list_mode must be main, all or catalog")
+    if values.get("acquisition_profile", "legacy") not in {"legacy", "suwayomi_first", "suwayomi_only"}:
+        raise ValueError("Invalid acquisition profile")
     if values.get("backup_enabled", "true") not in {"true", "false"}:
         raise ValueError("backup_enabled must be true or false")
 
