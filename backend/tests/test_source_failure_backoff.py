@@ -336,3 +336,48 @@ async def test_source_failing_after_its_listing_is_not_grabbed_from(
     grabbed = (await db_session.execute(select(Download.source_name))).scalars().all()
     assert grabbed == ["backup"]
     assert primary.list_calls == 1
+
+
+# Fork: a site refusing every series (HTTP 403) is paused after a streak.
+
+async def test_refusals_in_a_row_pause_the_source(db_session, monkeypatch, clock):
+    source = FailingSource(_http_error(403))
+    _use_source(monkeypatch, source)
+    series = [await _make_series(db_session, f"S{i}", f"id{i}") for i in range(12)]
+
+    for s in series:
+        await tasks.update_chapters(db_session, s, {}, {})
+
+    # list, volume and metadata refusals all count; then the source is skipped
+    assert tasks.refusing_sources() == {"fake": (403, tasks.REFUSAL_STREAK)}
+    asked = source.list_calls
+    assert asked < len(series)
+    await tasks.update_chapters(db_session, series[-1], {}, {})
+    assert source.list_calls == asked
+
+    clock.now += tasks.REFUSAL_COOLDOWN_SECONDS + 1
+    assert tasks.refusing_sources() == {}
+    await tasks.update_chapters(db_session, series[0], {}, {})
+    assert source.list_calls == asked + 1  # asked again after the pause
+
+
+def test_a_success_resets_the_refusal_streak(clock):
+    error = _http_error(403)
+    for _ in range(tasks.REFUSAL_STREAK - 1):
+        tasks._note_source_failure("fake", error)
+    tasks._note_source_success("fake")
+    for _ in range(tasks.REFUSAL_STREAK - 1):
+        tasks._note_source_failure("fake", error)
+    assert tasks.refusing_sources() == {}
+    tasks._note_source_failure("fake", error)
+    assert tasks.refusing_sources() == {"fake": (403, tasks.REFUSAL_STREAK)}
+
+
+async def test_not_found_is_not_a_refusal(db_session, monkeypatch, clock):
+    source = FailingSource(_http_error(404))
+    _use_source(monkeypatch, source)
+    series = await _make_series(db_session, "S", "id")
+    for _ in range(tasks.REFUSAL_STREAK + 2):
+        await tasks.update_chapters(db_session, series, {}, {})
+    assert source.list_calls == tasks.REFUSAL_STREAK + 2
+    assert tasks.refusing_sources() == {}
