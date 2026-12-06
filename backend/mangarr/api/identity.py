@@ -19,6 +19,7 @@ from ..identity_reconciliation import MangaBakaClient, MangaBakaError, preview_c
 
 router = APIRouter(prefix="/identity", tags=["identity"])
 _preview_lock = asyncio.Lock()
+_bulk_tokens = {}
 _review_tokens = {}  # bounded, short-lived evidence; never persisted
 
 
@@ -163,7 +164,13 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                         _review_tokens[token] = (time.monotonic(), sid, muid, kid,
                             set(item["catalog_ids"]) | {item["kavita_id"]}, discovered, root_id, folder, root_path, item.get("lookup_path"))
                         item["review_token"] = token
-                        item["bulk_eligible"] = False  # no automatic approval until live verification is validated
+                        item["bulk_eligible"] = bool(item.get("folder_verified") and item["state"] == "agree"
+                            and len(item["catalog_ids"]) == 1 and not item["saved_decisions"])
+                        if item["bulk_eligible"]:
+                            _bulk_tokens[token] = item["catalog_ids"][0]
+                        for old in list(_bulk_tokens):
+                            if old not in _review_tokens:
+                                _bulk_tokens.pop(old, None)
                     items.append(item)
         finally:
             await reader.close()
@@ -175,6 +182,7 @@ class ReviewIn(BaseModel):
     token: str = Field(max_length=64)
     catalog_id: int = Field(gt=0)
     decision: Literal["approved", "rejected"]
+    bulk: bool = False
 
 
 @router.post("/review")
@@ -185,6 +193,8 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
             raise HTTPException(409, "Preview expired; check the series again")
         _, sid, muid, kid, candidates, *extra = evidence
         discovered = extra[0] if extra else kid
+        if body.bulk and (body.decision != "approved" or _bulk_tokens.get(body.token) != body.catalog_id):
+            raise HTTPException(409, "Not eligible for bulk approval")
         if body.catalog_id not in candidates:
             raise HTTPException(422, "Candidate was not in the preview")
         current = (await session.execute(
@@ -200,7 +210,7 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
                 .where(Series.id == sid))).one_or_none()
             if location is None or tuple(location) != tuple(extra[1:4]):
                 raise HTTPException(409, "Series folder changed; preview again")
-            if discovered != kid:
+            if discovered != kid or body.token in _bulk_tokens:
                 settings = await settings_service.get_all(session)
                 await session.rollback()
                 reader = kavita.KavitaClient(settings["kavita_url"], settings["kavita_api_key"])
@@ -219,6 +229,10 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
                 if current is None or tuple(current) != (muid, kid, *extra[1:4]):
                     raise HTTPException(409, "Series relationship changed; preview again")
         if body.decision == "approved":
+            if body.token in _bulk_tokens and getattr(body, "bulk", False):
+                existing = await session.scalar(select(IdentityReview.id).where(IdentityReview.series_id == sid))
+                if existing is not None:
+                    raise HTTPException(409, "Already reviewed; use individual review")
             other = await session.scalar(select(IdentityReview.id).where(
                 IdentityReview.series_id == sid, IdentityReview.catalog_id != body.catalog_id,
                 IdentityReview.decision == "approved"))
@@ -234,6 +248,7 @@ async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
                   "mangaupdates_id": muid, "kavita_series_id": discovered}))
         await session.commit()
         _review_tokens.pop(body.token, None)
+        _bulk_tokens.pop(body.token, None)
         return {"saved": True, "decision": body.decision}
 
 
