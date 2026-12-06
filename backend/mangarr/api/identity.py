@@ -1,5 +1,8 @@
 """Explicit, bounded, read-only identity preview. No scheduled work."""
 import asyncio
+import time
+from uuid import uuid4
+from typing import Literal
 from dataclasses import asdict
 
 import httpx
@@ -10,11 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import USER_AGENT, kavita, settings_service
 from ..db import get_session
-from ..models import Series, KavitaSync
+from ..models import Series, KavitaSync, IdentityReview, utcnow
 from ..identity_reconciliation import MangaBakaClient, MangaBakaError, preview_cached_identity, compare_identity
 
 router = APIRouter(prefix="/identity", tags=["identity"])
 _preview_lock = asyncio.Lock()
+_review_tokens = {}  # bounded, short-lived evidence; never persisted
 
 
 class PreviewIn(BaseModel):
@@ -66,8 +70,58 @@ async def preview(body: PreviewIn, session: AsyncSession = Depends(get_session))
                     except (MangaBakaError, kavita.KavitaError, ValueError, TimeoutError):
                         item.update(state="unavailable", reason="Identity lookup unavailable",
                                     kavita_id=None, catalog_ids=[])
+                    if item["state"] in ("agree", "conflict", "ambiguous"):
+                        token = uuid4().hex
+                        if len(_review_tokens) >= 256:
+                            _review_tokens.pop(next(iter(_review_tokens)))
+                        _review_tokens[token] = (time.monotonic(), sid, muid, kid,
+                            set(item["catalog_ids"]) | {item["kavita_id"]})
+                        item["review_token"] = token
                     items.append(item)
         finally:
             await reader.close()
         return {"items": items, "next_after_id": items[-1]["series_id"] if len(rows) > body.limit else None,
                 "read_only": True}
+
+
+class ReviewIn(BaseModel):
+    token: str = Field(max_length=64)
+    catalog_id: int = Field(gt=0)
+    decision: Literal["approved", "rejected"]
+
+
+@router.post("/review")
+async def review(body: ReviewIn, session: AsyncSession = Depends(get_session)):
+    async with _preview_lock:
+        evidence = _review_tokens.get(body.token)
+        if not evidence or time.monotonic() - evidence[0] > 900:
+            raise HTTPException(409, "Preview expired; check the series again")
+        _, sid, muid, kid, candidates = evidence
+        if body.catalog_id not in candidates:
+            raise HTTPException(422, "Candidate was not in the preview")
+        current = (await session.execute(
+            select(Series.mangaupdates_id, KavitaSync.kavita_series_id)
+            .join(KavitaSync, KavitaSync.series_id == Series.id)
+            .where(Series.id == sid, Series.deletion_pending == False)
+        )).one_or_none()
+        if current is None or tuple(current) != (muid, kid):
+            raise HTTPException(409, "Series relationship changed; preview again")
+        from sqlalchemy.dialects.sqlite import insert
+        stmt = insert(IdentityReview).values(series_id=sid, catalog_id=body.catalog_id,
+            mangaupdates_id=muid, kavita_series_id=kid, decision=body.decision,
+            reviewed_at=utcnow())
+        await session.execute(stmt.on_conflict_do_update(
+            index_elements=["series_id", "catalog_id"],
+            set_={"decision": body.decision, "reviewed_at": utcnow(),
+                  "mangaupdates_id": muid, "kavita_series_id": kid}))
+        await session.commit()
+        return {"saved": True, "decision": body.decision}
+
+
+@router.get("/reviews")
+async def reviews(after_id: int = 0, session: AsyncSession = Depends(get_session)):
+    rows = (await session.scalars(select(IdentityReview)
+        .where(IdentityReview.id > after_id).order_by(IdentityReview.id).limit(100))).all()
+    return [{"id": r.id, "series_id": r.series_id, "catalog_id": r.catalog_id,
+             "decision": r.decision, "mangaupdates_id": r.mangaupdates_id,
+             "kavita_series_id": r.kavita_series_id} for r in rows]
