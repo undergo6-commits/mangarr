@@ -119,6 +119,7 @@ class Series(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    identity_reviews: Mapped[list[IdentityReview]] = relationship(cascade="all, delete-orphan")
     edition_manifests: Mapped[list[EditionManifest]] = relationship(cascade="all, delete-orphan")
     identity_snapshot: Mapped[IdentitySnapshot | None] = relationship(cascade="all, delete-orphan", uselist=False)
     canonical_identity: Mapped[CanonicalIdentity | None] = relationship(cascade="all, delete-orphan", uselist=False)
