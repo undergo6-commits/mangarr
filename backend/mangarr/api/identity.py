@@ -522,3 +522,50 @@ async def release_mappings(series_id: int, after_id: int = 0,
                         and identity.catalog_id == r.catalog_id
                         and links.get(r.source_name) == r.source_series_id)}
         for r in rows]
+
+
+@router.get("/provider-releases/{series_id}")
+async def provider_releases(series_id: int, source_name: str, offset: int = 0,
+                            session: AsyncSession = Depends(get_session)):
+    """Inspect one linked provider on demand; never change inventory."""
+    from ..models import SeriesSourceLink
+    from ..sources import registry
+    from ..chapter_mapping import assess_release
+    if offset < 0:
+        raise HTTPException(422, "Invalid offset")
+    series = await session.get(Series, series_id)
+    if not series or series.deletion_pending:
+        raise HTTPException(404, "Series not found")
+    link = await session.scalar(select(SeriesSourceLink).where(
+        SeriesSourceLink.series_id == series_id,
+        SeriesSourceLink.source_name == source_name))
+    if not link:
+        raise HTTPException(404, "Source link not found")
+    values = await registry.apply_settings(session)
+    source = next((s for s in registry.enabled_direct_sources(values)
+                   if s.name == source_name), None)
+    if source is None:
+        raise HTTPException(409, "Source is disabled")
+    external_id = link.external_id
+    expected = (await session.scalars(select(Chapter.number).where(
+        Chapter.series_id == series_id, Chapter.excluded == False))).all()
+    await session.rollback()
+    if _preview_lock.locked():
+        raise HTTPException(409, "Another identity operation is running")
+    async with _preview_lock:
+        try:
+            releases = await asyncio.wait_for(source.list_chapters(external_id), timeout=30)
+        except Exception as exc:
+            raise HTTPException(502, "Provider release discovery failed") from exc
+    items = []
+    for release in releases[offset:offset+100]:
+        try:
+            mapping = assess_release(release.number, expected)
+        except ValueError:
+            mapping = None
+        items.append({"release_id": release.external_id, "provider_number": str(release.number),
+                      "title": release.title, "language": release.language,
+                      "group": release.group, "state": mapping.state if mapping else "unmapped",
+                      "canonical_numbers": [str(n) for n in mapping.canonical_numbers] if mapping else []})
+    return {"source_name": source_name, "source_series_id": external_id,
+            "items": items, "next_offset": offset+100 if len(releases)>offset+100 else None}
