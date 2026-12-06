@@ -120,6 +120,7 @@ class Series(Base):
     )
 
     identity_reviews: Mapped[list[IdentityReview]] = relationship(cascade="all, delete-orphan")
+    release_mappings: Mapped[list[ChapterReleaseMapping]] = relationship(cascade="all, delete-orphan")
     edition_manifests: Mapped[list[EditionManifest]] = relationship(cascade="all, delete-orphan")
     identity_snapshot: Mapped[IdentitySnapshot | None] = relationship(cascade="all, delete-orphan", uselist=False)
     canonical_identity: Mapped[CanonicalIdentity | None] = relationship(cascade="all, delete-orphan", uselist=False)
@@ -490,3 +491,19 @@ class EditionManifest(Base):
     expected_chapters: Mapped[list] = mapped_column(JSON)
     state: Mapped[str] = mapped_column(String, default="provisional")
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ChapterReleaseMapping(Base):
+    """Reviewed release evidence; not an automatic downloader instruction."""
+    __tablename__ = "chapter_release_mappings"
+    __table_args__ = (UniqueConstraint("series_id", "source_name", "source_series_id", "release_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    series_id: Mapped[int] = mapped_column(ForeignKey("series.id", ondelete="CASCADE"))
+    catalog_id: Mapped[int] = mapped_column(BigInteger)
+    source_name: Mapped[str] = mapped_column(String)
+    source_series_id: Mapped[str] = mapped_column(String)
+    release_id: Mapped[str] = mapped_column(String)
+    provider_number: Mapped[str] = mapped_column(String)
+    canonical_numbers: Mapped[list] = mapped_column(JSON)
+    state: Mapped[str] = mapped_column(String)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
