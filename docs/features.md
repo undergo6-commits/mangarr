@@ -17,7 +17,8 @@ A full list of what Mangarr does. For setup, see [Installation](installation.md)
 - Monitor series and download new chapters automatically from linked sources in your priority order.
 - Search for releases manually, per chapter or per series.
 - Package direct downloads as CBZ archives with embedded `ComicInfo.xml`; original image quality is kept unless you opt in to [image optimization](advanced.md#chapter-image-optimization).
-- Pause and resume the queue, run several sources' downloads in parallel, select queue items with shift-click, and re-queue a failed chapter from another linked source (manually or automatically).
+- Pause and resume the queue, run several sources' downloads in parallel, select queue items with shift-click, retry selected failures, and re-queue a failed chapter from another linked source (manually or automatically).
+- Refuse a site's "chapter not available" placeholder pages instead of importing them.
 - Optional torrent downloads through an existing qBittorrent installation.
 
 ## Chapter numbering and volumes
@@ -44,6 +45,7 @@ A full list of what Mangarr does. For setup, see [Installation](installation.md)
 
 - **Status**: health checks for root folders and network shares, disk space, integrations, overdue backups, stuck downloads, Kavita scans waiting or failing, and sources that keep timing out.
 - **Tasks**, **Logs**, **Blocklist** and **Statistics** pages, in the style of Sonarr and Radarr.
+- **Sources**: per-source downloads OK and failed, common errors, timeouts and refusals, Suwayomi and FlareSolverr status, and the series each source fails on. A source that keeps failing one series is blocked for that series only.
 - **Database**: scheduled and on-demand backups, restore, compacting, integrity checks and cleanup of old history.
 - **Issues**: find ComicInfo metadata problems and apply recommended fixes in bulk.
 - **Cleanup**: find chapters created by inconsistent source numbering and remove them.

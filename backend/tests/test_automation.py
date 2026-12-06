@@ -253,6 +253,17 @@ async def test_update_series_validates_source_names(db_session):
     assert "weebcentral" not in out.effective_source_order
 
 
+async def test_series_can_block_a_suwayomi_source(db_session):
+    """Fork: Suwayomi sources (suwa-<id>) can be blocked or ordered per series."""
+    series = await _series(db_session)
+    out = await update_series(
+        series.id, SeriesUpdateIn(blocked_sources=["suwa-6484561431658238800"]), db_session,
+    )
+    assert out.blocked_sources == ["suwa-6484561431658238800"]
+    with pytest.raises(HTTPException):
+        await update_series(series.id, SeriesUpdateIn(blocked_sources=["suwa-abc"]), db_session)
+
+
 # ---------------------------------------------------------- source order
 
 def test_series_source_override_and_blocking():

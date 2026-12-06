@@ -14,6 +14,7 @@ import Settings from "./pages/Settings";
 import Issues from "./pages/Issues";
 import Database from "./pages/Database";
 import { SystemBlocklist, SystemCleanup, SystemLogs, SystemStatus, SystemStats, SystemTasks } from "./pages/System";
+import { SystemSources } from "./pages/SystemSources";
 import { SuwayomiUpdateBanner, useSuwayomiLabels } from "./components/SuwayomiSettings";
 
 export default function App() {
@@ -43,6 +44,7 @@ export default function App() {
           <Route path="/system/blocklist" element={<SystemBlocklist />} />
           <Route path="/system/stats" element={<SystemStats />} />
           <Route path="/system/cleanup" element={<SystemCleanup />} />
+          <Route path="/system/sources" element={<SystemSources />} />
           <Route path="/system/database" element={<Database />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

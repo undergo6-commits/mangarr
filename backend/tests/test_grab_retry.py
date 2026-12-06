@@ -858,3 +858,26 @@ async def test_imported_chapter_hides_its_old_failure(db_session, duplicate_rele
 
     assert await queue.get_queue(db_session) == []
     assert (await queue.queue_summary(db_session)).failed == 0
+
+
+async def test_short_duplicate_is_learned_as_a_placeholder(db_session, duplicate_release):
+    from mangarr import placeholders as placeholder_store
+    from mangarr.library.matcher import page_bytes_signature
+
+    _, _, dl, primary, _, _ = duplicate_release
+    assert await placeholder_store.load(db_session) == frozenset()
+
+    await tasks._run_direct_download(db_session, dl)
+
+    assert page_bytes_signature([primary.page]) in await placeholder_store.load(db_session)
+
+
+async def test_placeholder_store_round_trip_and_cap(db_session, monkeypatch):
+    from mangarr import placeholders as placeholder_store
+
+    monkeypatch.setattr(placeholder_store, "MAX_KEPT", 2)
+    sigs = [((i, 100),) for i in range(3)]
+    for sig in sigs:
+        assert await placeholder_store.learn(db_session, sig)
+    assert not await placeholder_store.learn(db_session, sigs[2])
+    assert await placeholder_store.load(db_session) == frozenset(sigs[1:])

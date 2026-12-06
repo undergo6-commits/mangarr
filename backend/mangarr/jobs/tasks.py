@@ -17,11 +17,14 @@ from tempfile import mkdtemp
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import httpx
 from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kavita_sync, notifications, settings_service
+from .. import placeholders as placeholder_store
+from .. import source_report
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -43,7 +46,12 @@ from ..chapter_metadata import (
     reconcile_decimal_volumes,
 )
 from ..db import session_scope
-from ..download.direct import DuplicateChapterPagesError, download_chapter_to_cbz
+from ..download.direct import (
+    PLACEHOLDER_MAX_PAGES,
+    DuplicateChapterPagesError,
+    PlaceholderPagesError,
+    download_chapter_to_cbz,
+)
 from ..download.images import ImageOptimization
 from ..download.qbittorrent import QbtClient
 from ..download.torrent import magnet_btih_hex
@@ -199,6 +207,41 @@ def _note_download_failure(name: str, exc: BaseException) -> None:
     _note_source_failure(name, exc)
 
 
+# Fork: a site that refuses one series (HTTP 401/403) is normal; a site that
+# refuses every series is blocking this server, and asking it again for each
+# of hundreds of series floods the log (and can keep a block in place).
+# REFUSAL_STREAK refusals in a row with no success in between pause it for
+# REFUSAL_COOLDOWN_SECONDS. In-memory; System → Status shows paused sources.
+REFUSAL_STATUS = frozenset({401, 403})
+REFUSAL_STREAK = 8
+REFUSAL_COOLDOWN_SECONDS = 60 * 60.0
+_refusal_streak: dict[str, int] = {}
+# name → (HTTP status, refusals in the streak) while paused for refusals
+_refusing: dict[str, tuple[int, int]] = {}
+
+
+def _refusal_status(exc: BaseException) -> int | None:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.HTTPStatusError):
+            status = current.response.status_code
+            return status if status in REFUSAL_STATUS else None
+        current = current.__cause__
+    return None
+
+
+def _note_source_success(name: str) -> None:
+    _refusal_streak.pop(name, None)
+    _refusing.pop(name, None)
+
+
+def refusing_sources() -> dict[str, tuple[int, int]]:
+    """Sources currently paused because they refused many requests in a row."""
+    return {name: info for name, info in _refusing.items() if _source_cooling_down(name)}
+
+
 def _note_source_failure(name: str, exc: BaseException) -> None:
     if is_transient_error(exc):
         if not _source_cooling_down(name):
@@ -206,6 +249,22 @@ def _note_source_failure(name: str, exc: BaseException) -> None:
             log.warning("source %s is failing (%s); skipping it for %d min",
                         name, exc, SOURCE_COOLDOWN_SECONDS // 60)
         _source_retry_at[name] = time.monotonic() + SOURCE_COOLDOWN_SECONDS
+        return
+    status = _refusal_status(exc)
+    if status is None:
+        return
+    streak = _refusal_streak.get(name, 0) + 1
+    _refusal_streak[name] = streak
+    if streak < REFUSAL_STREAK:
+        return
+    if not _source_cooling_down(name):
+        log.warning(
+            "source %s refused its last %d requests (HTTP %d); pausing it for %d min. "
+            "If this keeps happening the site is blocking this server: turn it off "
+            "in Settings → Sources", name, streak, status, REFUSAL_COOLDOWN_SECONDS // 60,
+        )
+    _refusing[name] = (status, streak)
+    _source_retry_at[name] = time.monotonic() + REFUSAL_COOLDOWN_SECONDS
 
 
 class DownloadCancelled(RuntimeError):
@@ -278,6 +337,7 @@ async def _list_chapters_cached(
         except Exception as exc:
             _note_source_failure(src.name, exc)
             raise
+        _note_source_success(src.name)
         if cache is not None:
             cache[key] = chapters
     return select_for_series(chapters, series)
@@ -428,6 +488,7 @@ async def link_sources(
                 _note_source_failure(src.name, exc)
                 failure = exc
                 break
+            _note_source_success(src.name)
             searched = True
             for cand in candidates:
                 cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
@@ -1434,6 +1495,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         await session.commit()
         return
     series_id = series.id
+    series_title = series.title  # fork: still readable after a rollback
     chapter_id = chapter.id
 
     root = series.root_folder.path if series.root_folder else None
@@ -1597,12 +1659,17 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         # Name it for the download so a retry overwrites what a crash left.
         staged = dest.with_name(f".mangarr-direct-{download_id}.staged")
         started_at = time.monotonic()  # fork: timing log
+        # Fork: passed only when some are known, so stand-ins for the
+        # downloader that predate the argument keep working
+        known_placeholders = await placeholder_store.load(session)
+        extra = {"placeholders": known_placeholders} if known_placeholders else {}
         download_task = asyncio.create_task(download_chapter_to_cbz(
             source, dl.payload, series, chapter, staged,
             progress_cb=on_progress,
             cancel_cb=check_still_wanted,
             web_url="",
             optimization=ImageOptimization.from_settings(values),
+            **extra,
         ))
         stall_seconds = DIRECT_STALL_TIMEOUT.total_seconds()
         while True:
@@ -1676,6 +1743,26 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         ))
         await session.commit()
         log.warning("direct download %d rejected: %s", download_id, duplicate)
+        # Fork: a very short chapter with another chapter's exact pages is a
+        # site's "not available" image. Remember it, and point at the file it
+        # matched, which is most likely the same placeholder imported earlier.
+        if (
+            not isinstance(duplicate, PlaceholderPagesError)
+            and duplicate.signature is not None
+            and len(duplicate.signature) <= PLACEHOLDER_MAX_PAGES
+        ):
+            try:
+                if await placeholder_store.learn(session, duplicate.signature):
+                    log.warning(
+                        "chapter %g and chapter %g of %r have the same %d page(s): treating "
+                        "them as a placeholder image from now on. %s is probably that "
+                        "placeholder too; delete it and rescan the series to download the "
+                        "real chapter.", duplicate.chapter_number, duplicate.existing_number,
+                        series_title, len(duplicate.signature), duplicate.existing_path,
+                    )
+            except Exception:
+                await session.rollback()
+                log.exception("could not save the placeholder signature")
         await _queue_duplicate_fallback(session, series_id, download_id, error)
         return
     except Exception as exc:
@@ -1732,6 +1819,14 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             source_name=source_name, detail=dl.error,
         ))
         await session.commit()
+        # Fork: a source that keeps failing this series (lists chapters but
+        # sends no pages, say) is blocked for this series only
+        if not unavailable and not dl.transient_error and series_id is not None:
+            try:
+                await source_report.maybe_block_for_series(session, series_id, source_name)
+            except Exception:
+                await session.rollback()
+                log.exception("could not check %s's failures for this series", source_name)
         # Fork: the chapter is now blocked on this source; try the next
         # source right away instead of waiting for the next monitor run
         if (not unavailable and not dl.transient_error and chapter_id is not None

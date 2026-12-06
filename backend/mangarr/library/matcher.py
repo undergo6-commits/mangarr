@@ -252,8 +252,11 @@ class _ArchiveCache:
 _comicinfo_title_cache = _ArchiveCache()
 _comicinfo_number_cache = _ArchiveCache()
 _chapter_numbers_cache = _ArchiveCache(256)
-_page_signature_cache = _ArchiveCache(1024)
-_source_page_signature_cache = _ArchiveCache(1024)
+# Fork: 8192 (was 1024); a long series alone could exceed 1024 chapters, so
+# every download re-read archives over the network share. Entries are small
+# (one CRC/size pair per page).
+_page_signature_cache = _ArchiveCache(8192)
+_source_page_signature_cache = _ArchiveCache(8192)
 
 
 def comicinfo_title(path: Path) -> str:

@@ -126,14 +126,49 @@ Sources that fail with errors (rather than timing out) sit out for a short
 cooldown; **System → Blocklist** lists them and the chapters blocked on a source
 after failed downloads, with **Unblock** and retry options.
 
+A site that refuses requests (HTTP 401 or 403) for one series is normal. If a
+source refuses 8 requests in a row with no success in between, the site is
+probably blocking your server: Mangarr pauses it for an hour, logs "refused its
+last 8 requests" once, and **System → Status** suggests turning it off. A
+successful request resets the count.
+
+## Source health
+
+**System → Sources** shows, for the last 7 days, how many downloads each source
+finished and failed, its most common errors, refresh timeouts, and whether it
+is paused or refusing requests. Suwayomi sources also show their extension and
+version, and the top of the page shows whether Suwayomi and its FlareSolverr
+are reachable. Click a source to see the series it failed on.
+
+A source that fails 5 downloads in a row for one series (different chapters,
+nothing finished in between; network blips, a missing library and duplicate
+pages don't count) is blocked **for that series only**. Every other series
+keeps using it. The block shows in History, on System → Sources and under
+**Source health** on the series page, where **Unblock** allows it again.
+
 ## When a download fails
 
-A failed chapter can be re-queued from the next linked source that has it, per
-item or for every selected failure in **Activity**, or automatically (**Settings
-→ Media Management → When a source fails a chapter**). Once a newer download of
-the same chapter exists or the chapter is imported, the old failure is hidden
-from the queue but still keeps the monitor away from that source for that
-chapter.
+In **Activity**, **Retry selected** tries every selected failed item again from
+its own source, and **Try another source** re-queues each one from the next
+linked source that has the chapter. Retry selected skips items rejected for
+having another chapter's pages, since the same source would send the same pages
+again; use Try another source for those. Failures can also move to the next
+source automatically (**Settings → Media Management → When a source fails a
+chapter**).
+
+Some sites serve the same one- or two-image "not available" page for chapters
+they don't have. When a chapter that short has exactly the pages of another
+chapter, Mangarr remembers those pages as a placeholder and refuses them from
+then on, in every series. The log line ("treating them as a placeholder image")
+names the earlier file that is probably the same placeholder: delete it and
+use **Scan Disk** on the series page so the real chapter is downloaded.
+
+To stop one series using a source, including a Suwayomi source, block it under
+the series' **Automation** button; other series keep using it.
+
+Once a newer download of the same chapter exists or the chapter is imported,
+the old failure is hidden from the queue but still keeps the monitor away from
+that source for that chapter.
 
 ## How grabbing works
 

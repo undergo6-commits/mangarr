@@ -132,3 +132,34 @@ async def test_queue_summary_and_remove_matching(maker):
         assert removed.removed == 1
         listed = await queue_api.get_queue(session, limit=10, series_id=None)
         assert [item.source_name for item in listed] == ["b", "a"]   # queued first, then failures
+
+
+async def test_bulk_retry_requeues_failed_items_and_skips_the_rest(maker):
+    async with maker() as session:
+        rows = [
+            Download(kind=DownloadKind.DIRECT, status=DownloadStatus.FAILED,
+                     source_name="a", payload="c0", title="failed", error="page 3 failed"),
+            Download(kind=DownloadKind.DIRECT, status=DownloadStatus.FAILED,
+                     source_name="a", payload="c1", title="duplicate",
+                     error="duplicate pages rejected: chapter 2 has the same ordered page images"),
+            Download(kind=DownloadKind.DIRECT, status=DownloadStatus.QUEUED,
+                     source_name="a", payload="c2", title="queued"),
+        ]
+        session.add_all(rows)
+        await session.commit()
+        ids = [row.id for row in rows]
+
+        out = await queue_api.retry_failed_downloads(
+            queue_api.AlternativeIn(ids=[*ids, 999_999]), session
+        )
+
+        assert out.retried == 1
+        skipped = {item.id: item.reason for item in out.skipped}
+        assert set(skipped) == {ids[1], ids[2], 999_999}
+        assert "Try another source" in skipped[ids[1]]
+        statuses = {
+            row.id: row.status
+            for row in (await session.scalars(select(Download))).all()
+        }
+        assert statuses[ids[0]] == DownloadStatus.QUEUED
+        assert statuses[ids[1]] == DownloadStatus.FAILED

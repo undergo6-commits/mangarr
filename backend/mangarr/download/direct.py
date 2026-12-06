@@ -37,10 +37,34 @@ class DuplicateChapterPagesError(RuntimeError):
         self.chapter_number = chapter_number
         self.existing_number = existing_number
         self.existing_path = existing_path
+        # Fork: set by the caller; lets a short duplicate be learned as a placeholder
+        self.signature: PageSignature | None = None
         super().__init__(
             f"chapter {chapter_number:g} has the same ordered page images as "
             f"chapter {existing_number:g} ({existing_path})"
         )
+
+
+# Fork: sites serve a one- or two-image "not available" placeholder for
+# chapters they don't have. A chapter this short whose pages match another
+# chapter, or a placeholder seen before, is refused instead of imported.
+PLACEHOLDER_MAX_PAGES = 2
+
+
+class PlaceholderPagesError(DuplicateChapterPagesError):
+    """The pages are a placeholder image seen before, not a chapter."""
+
+    def __init__(self, chapter_number: float, page_count: int):
+        RuntimeError.__init__(
+            self,
+            f"chapter {chapter_number:g} is a placeholder ({page_count} page"
+            f"{'' if page_count == 1 else 's'} this site has served for other unavailable "
+            "chapters), not the chapter",
+        )
+        self.chapter_number = chapter_number
+        self.existing_number = None
+        self.existing_path = ""
+        self.signature = None
 
 
 class DownloadLimitError(ValueError):
@@ -83,27 +107,56 @@ async def _bound_page_response(response: httpx.Response, *, account_bytes: Calla
     response.stream = _BoundedPageStream(response.stream, discard=discard, account_bytes=account_bytes)
 
 
-def _reject_duplicate_pages(
-    series: Series, chapter: Chapter, dest_path: Path, candidate: PageSignature
-) -> None:
-    checked: set[str] = set()
+def _existing_archives(series: Series, chapter: Chapter) -> list[tuple[float, str]]:
+    """(number, file_path) of the series' other downloaded chapters. Reads
+    only loaded attributes, so it runs on the event loop before any disk I/O."""
+    found: list[tuple[float, str]] = []
     for existing in getattr(series, "chapters", []):
         if existing is chapter or (chapter.id is not None and existing.id == chapter.id):
             continue
         if not existing.downloaded or not existing.file_path:
             continue
-        path = Path(existing.file_path)
+        found.append((existing.number, existing.file_path))
+    return found
+
+
+def _find_duplicate_pages(
+    existing: list[tuple[float, str]], dest_path: Path, candidate: PageSignature
+) -> tuple[float, str] | None:
+    """Blocking: stats (and on a cache miss reads) each archive, which on a
+    network share can take seconds for a long series."""
+    checked: set[str] = set()
+    try:
+        dest_key = str(dest_path.resolve(strict=False))
+    except OSError:
+        dest_key = str(dest_path.absolute())
+    for number, file_path in existing:
+        path = Path(file_path)
         try:
             key = str(path.resolve(strict=False))
-            if key == str(dest_path.resolve(strict=False)) or key in checked:
-                continue
         except OSError:
             key = str(path.absolute())
+        if key == dest_key or key in checked:
+            continue
         checked.add(key)
         if archive_source_page_signature(path) == candidate:
-            raise DuplicateChapterPagesError(
-                chapter.number, existing.number, existing.file_path
-            )
+            return number, file_path
+    return None
+
+
+async def _reject_duplicate_pages(
+    series: Series, chapter: Chapter, dest_path: Path, candidate: PageSignature
+) -> None:
+    # Fork: the archive reads run in a worker thread; on the event loop they
+    # stalled the web UI and scheduled jobs for seconds after each download.
+    existing = _existing_archives(series, chapter)
+    if not existing:
+        return
+    match = await asyncio.to_thread(_find_duplicate_pages, existing, dest_path, candidate)
+    if match is not None:
+        error = DuplicateChapterPagesError(chapter.number, match[0], match[1])
+        error.signature = candidate
+        raise error
 
 
 async def download_chapter_to_cbz(
@@ -116,9 +169,11 @@ async def download_chapter_to_cbz(
     cancel_cb: CancelCallback | None = None,
     web_url: str = "",
     optimization: ImageOptimization = ImageOptimization(),
+    placeholders: frozenset[PageSignature] = frozenset(),
 ) -> None:
     """Fetches all pages of a chapter and writes the CBZ to dest_path.
-    progress_cb(done, total) is called as pages finish."""
+    progress_cb(done, total) is called as pages finish. `placeholders` are
+    page signatures known to be a site's "not available" image."""
     # Snapshot routing before the manifest request yields to other jobs.
     proxy_enabled = source.content_proxy_enabled
     proxy_url = source.content_proxy_url
@@ -254,7 +309,9 @@ async def download_chapter_to_cbz(
     await check_cancelled()
     complete_pages: list[bytes] = pages  # type: ignore[assignment]
     source_signature: PageSignature = tuple(original_identities)  # type: ignore[arg-type]
-    _reject_duplicate_pages(series, chapter, Path(dest_path), source_signature)
+    if len(source_signature) <= PLACEHOLDER_MAX_PAGES and source_signature in placeholders:
+        raise PlaceholderPagesError(chapter.number, len(source_signature))
+    await _reject_duplicate_pages(series, chapter, Path(dest_path), source_signature)
 
     original_signature = None
     if optimization.enabled:
