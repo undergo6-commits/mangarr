@@ -2656,6 +2656,29 @@ async def grab_missing_chapters(
         except Exception as exc:
             log.warning("monitor: %s list failed for %r: %s", src.name, series.title, exc)
             continue
+        # Until the queue carries provider and canonical numbers separately,
+        # never acquire a reviewed release under a contradictory number.
+        from ..models import ChapterReleaseMapping
+        from ..edition_policy import chapter_key
+        mappings = (await session.scalars(select(ChapterReleaseMapping).where(
+            ChapterReleaseMapping.series_id == series.id,
+            ChapterReleaseMapping.source_name == src.name,
+            ChapterReleaseMapping.source_series_id == link.external_id,
+        ))).all()
+        reviewed = {m.release_id: m for m in mappings}
+        def safe_number(release):
+            mapping = reviewed.get(release.external_id)
+            if mapping is None:
+                return True
+            try:
+                return (mapping.state == "confirmed"
+                        and len(mapping.canonical_numbers) == 1
+                        and chapter_key(mapping.provider_number)
+                        == chapter_key(release.number)
+                        == chapter_key(mapping.canonical_numbers[0]))
+            except (ValueError, TypeError):
+                return False
+        source_chapters = [sc for sc in source_chapters if safe_number(sc)]
         if getattr(src, "requires_chapter_verification", False):
             candidates = []
             for sc in reversed(source_chapters):
