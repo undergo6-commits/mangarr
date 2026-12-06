@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kavita_sync, notifications, settings_service
 from .. import placeholders as placeholder_store
+from .. import source_report
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -1818,6 +1819,14 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             source_name=source_name, detail=dl.error,
         ))
         await session.commit()
+        # Fork: a source that keeps failing this series (lists chapters but
+        # sends no pages, say) is blocked for this series only
+        if not unavailable and not dl.transient_error and series_id is not None:
+            try:
+                await source_report.maybe_block_for_series(session, series_id, source_name)
+            except Exception:
+                await session.rollback()
+                log.exception("could not check %s's failures for this series", source_name)
         # Fork: the chapter is now blocked on this source; try the next
         # source right away instead of waiting for the next monitor run
         if (not unavailable and not dl.transient_error and chapter_id is not None

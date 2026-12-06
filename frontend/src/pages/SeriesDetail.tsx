@@ -36,6 +36,7 @@ import { RelatedTitles } from "../components/RelatedTitles";
 import { SeriesIssues } from "../components/MetadataIssues";
 import { sanitizeDescription } from "../sanitize";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
+import { SeriesSourceHealth } from "./SystemSources";
 
 function InteractiveSearch({
   seriesId,
@@ -1611,6 +1612,7 @@ export default function SeriesDetail() {
                 {series.source_links.length ? "Edit sources" : "Add sources"}
               </button>
             </div>
+            <SeriesSourceHealth seriesId={seriesId} onChanged={invalidate} />
             <FoldersPanel seriesId={seriesId} onChanged={invalidate} />
           </div>
         </div>

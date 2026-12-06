@@ -25,6 +25,7 @@ from .api import (
     system,
     sysinfo,
 )
+from .api import source_report as source_report_api
 from .api.deps import get_api_key, require_api_access
 from .browser_setup import load_browser_login, prepare_environment_login
 from .config import config
@@ -88,6 +89,7 @@ api.include_router(database.router)
 api.include_router(sysinfo.router)
 api.include_router(suwayomi.router)
 api.include_router(kavita_status.router)
+api.include_router(source_report_api.router)
 app.mount("/api/v1", api)
 
 
