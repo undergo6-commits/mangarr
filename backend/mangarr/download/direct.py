@@ -170,6 +170,7 @@ async def download_chapter_to_cbz(
     web_url: str = "",
     optimization: ImageOptimization = ImageOptimization(),
     placeholders: frozenset[PageSignature] = frozenset(),
+    reject_duplicates: bool = True,
 ) -> None:
     """Fetches all pages of a chapter and writes the CBZ to dest_path.
     progress_cb(done, total) is called as pages finish. `placeholders` are
@@ -311,7 +312,8 @@ async def download_chapter_to_cbz(
     source_signature: PageSignature = tuple(original_identities)  # type: ignore[arg-type]
     if len(source_signature) <= PLACEHOLDER_MAX_PAGES and source_signature in placeholders:
         raise PlaceholderPagesError(chapter.number, len(source_signature))
-    await _reject_duplicate_pages(series, chapter, Path(dest_path), source_signature)
+    if reject_duplicates:
+        await _reject_duplicate_pages(series, chapter, Path(dest_path), source_signature)
 
     original_signature = None
     if optimization.enabled:

@@ -24,6 +24,10 @@ DEFAULTS: dict[str, str] = {
     "preferred_title_language": "provider",
     "naming_template": "{series} - Ch. {chapter:04.1f}",
     "naming_template_no_volume": "{series} - Ch. {chapter:04.1f}",
+    # Fork: refuse a download whose pages are byte-for-byte identical to
+    # another chapter already in the series (a source listing one chapter
+    # under several numbers). Off = every download is kept.
+    "reject_duplicate_chapters": "true",
     # Optional lossy optimization of new direct-download pages only.
     "image_optimization_enabled": "false",
     "image_optimization_format": "webp",
@@ -176,6 +180,8 @@ def validate(values: dict[str, str]) -> None:
         validate_templates(values["torrent_query_templates"], required=True)
     if values.get("torrent_monitor_enabled", "false") not in {"true", "false"}:
         raise ValueError("torrent_monitor_enabled must be true or false")
+    if values.get("reject_duplicate_chapters", "true") not in {"true", "false"}:
+        raise ValueError("reject_duplicate_chapters must be true or false")
     ImageOptimization.from_settings(values)
 
     for key in ("naming_template", "naming_template_no_volume"):

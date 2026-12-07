@@ -1772,6 +1772,8 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         # downloader that predate the argument keep working
         known_placeholders = await placeholder_store.load(session, source_name)
         extra = {"placeholders": known_placeholders} if known_placeholders else {}
+        if values.get("reject_duplicate_chapters", "true") == "false":
+            extra["reject_duplicates"] = False  # fork: keep every download
         download_task = asyncio.create_task(download_chapter_to_cbz(
             source, dl.payload, series, chapter, staged,
             progress_cb=on_progress,

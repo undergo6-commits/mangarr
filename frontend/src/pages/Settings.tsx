@@ -1045,6 +1045,18 @@ export default function Settings() {
             </p>
           )}
           <div className="form-row">
+            <label>Reject duplicate chapters</label>
+            <Toggle on={form.reject_duplicate_chapters !== "false"}
+              onChange={(value) => setForm({ ...form, reject_duplicate_chapters: value ? "true" : "false" })}
+              label="Reject duplicate chapters" />
+          </div>
+          <p className="section-hint">
+            On: a download whose pages exactly match another chapter in the series is refused,
+            which stops a source that lists one chapter under several numbers from filling the
+            library with copies. Off: every download is kept. Off is also faster, because each
+            download no longer compares against the series' other files.
+          </p>
+          <div className="form-row">
             <label>Chapter naming (with volume)</label>
             {text("naming_template")}
           </div>

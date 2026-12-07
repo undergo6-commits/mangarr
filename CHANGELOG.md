@@ -31,6 +31,9 @@ repository.
 - **System → Status** warns about a source that keeps timing out and suggests
   what to do (#7, #11).
 - **Test login** for the MangaDex account (#8).
+- **Settings → Reject duplicate chapters** (on by default): turn it off to keep a
+  download whose pages exactly match another chapter, and to skip the
+  comparison against the series' other files on every download.
 
 ### Source health
 - **System → Sources**: downloads OK/failed per source, common errors,
