@@ -117,6 +117,11 @@ class Suspect:
     kavita_match: dict | None = None
 
 
+# an entry listing this few chapters is a one-shot or a stub, so the names
+# agreeing says little about whether it is the series in the folder
+SMALL_ENTRY = 5
+
+
 def check(
     series, highest_owned: float | None, links: list[tuple[str, str]],
     origin_name: str = "", origin_label: str = "", origin_missing: bool = False,
@@ -126,36 +131,54 @@ def check(
     `links` are (source_name, title on that site); `origin_name` is the source
     its folder's files came from (see origin.py), `origin_missing` that it
     was searched by the folder name and doesn't have the series."""
+    return check_with_notes(series, highest_owned, links, origin_name, origin_label,
+                            origin_missing, include_identity)[0]
+
+
+def check_with_notes(
+    series, highest_owned: float | None, links: list[tuple[str, str]],
+    origin_name: str = "", origin_label: str = "", origin_missing: bool = False,
+    include_identity: bool = True,
+) -> tuple[list[str], list[str]]:
+    """(reasons, notes). More chapters than the entry lists is only a note when
+    the names agree (the folder or the site the files came from is one of the
+    entry's names, and no linked site disagrees) and the entry isn't tiny:
+    entry counts are often stale or count something else, such as volumes."""
     if not match_key(series):
-        return []
-    reasons: list[str] = identity_reasons(series) if include_identity else []
+        return [], []
+    identity: list[str] = identity_reasons(series) if include_identity else []
     keys, titles = _known(series)
     total = entry_chapters(series)
+    overshoot = ""
     if total and highest_owned and highest_owned > total + max(10, total * 0.25):
-        reasons.append(
-            f"You have chapter {highest_owned:g}, but this entry lists only {total:g} chapters"
-        )
+        overshoot = f"You have chapter {highest_owned:g}, but this entry lists only {total:g} chapters"
+    names: list[str] = []
     named = [(name, title) for name, title in links if name not in NOT_TITLES and title]
     other = [title for _, title in named if not _matches(title, keys, titles)]
     if len(named) >= 2 and len(other) * 2 > len(named):
         shown = ", ".join(sorted({f"“{t}”" for t in other})[:3])
-        reasons.append(
+        names.append(
             f"{len(other)} of {len(named)} linked sites call it {shown}, names this entry doesn't list"
         )
     folder = folder_leaf(getattr(series, "folder_name", "") or "")
     origin_title = next((title for name, title in links if name == origin_name), None)
     if origin_name and origin_title is None and origin_missing:
-        reasons.append(
-            f"{origin_label}, where your files came from, no longer lists “{folder}”"
-        )
+        names.append(f"{origin_label}, where your files came from, no longer lists “{folder}”")
     if origin_title and not _matches(origin_title, keys, titles):
-        reasons.append(
+        names.append(
             f"{origin_label}, where your files came from, calls it “{origin_title}”, "
             "a name this entry doesn't list"
         )
     elif folder and not _matches(folder, keys, titles):
-        reasons.append(f"Your folder “{folder}” is not one of this entry's names")
-    return reasons
+        names.append(f"Your folder “{folder}” is not one of this entry's names")
+    notes: list[str] = []
+    if overshoot and not names and total > SMALL_ENTRY and (
+        (origin_title and _matches(origin_title, keys, titles))
+        or (folder and _matches(folder, keys, titles))
+    ):
+        notes.append(f"Names match; {overshoot[0].lower()}{overshoot[1:]}")
+        overshoot = ""
+    return [*identity, *([overshoot] if overshoot else []), *names], notes
 
 
 def suspect_of(series, highest_owned, links, origin_name: str = "",

@@ -47,7 +47,7 @@ REQUEST_INTERVAL = 0.7
 RECHECK_AFTER = timedelta(days=30)
 # bumped when the rules or evidence change, so earlier results are redone
 # (2: Kavita series found inside per-source root folders)
-RULES_VERSION = 3  # 3: current chapter count, folder leaf name, problems saved
+RULES_VERSION = 4  # 4: chapter overshoot with matching names is a note; 3: current count, folder leaf, problems saved
 BATCH_LIMIT = 300  # series per scheduled run
 
 CONFIRMED, CONFLICT, REVIEW, UNVERIFIED = "confirmed", "conflict", "review", "unverified"
@@ -245,8 +245,9 @@ def detail_of(series) -> dict:
 def identity_reason_text(detail: dict) -> str:
     """The reason, with the specific problems when there are any."""
     reason = detail.get("reason", "") or ""
-    problems = [p for p in detail.get("problems") or [] if isinstance(p, str) and p]
-    return f"{reason}: {'; '.join(problems)}" if reason and problems else reason
+    found = [p for key in ("problems", "notes") for p in detail.get(key) or []
+             if isinstance(p, str) and p]
+    return f"{reason}: {'; '.join(found)}" if reason and found else reason
 
 
 def extra_titles(series) -> list[str]:
@@ -264,8 +265,12 @@ def needs_check(series, now: datetime | None = None) -> bool:
         return False
     if series.identity_key != key or not series.identity_state:
         return True
-    if detail_of(series).get("v") != RULES_VERSION:
-        return True
+    version = detail_of(series).get("v")
+    if version != RULES_VERSION:
+        # v4 only turns unverified series into confirmed ones, so series
+        # already confirmed under v3 stay as they are
+        if not (version == 3 and series.identity_state == CONFIRMED):
+            return True
     checked = series.identity_checked_at
     if checked is None:
         return True
@@ -398,7 +403,7 @@ async def check_series(session, series, catalog: MangaBaka, kavita=None,
     }
     # Match Check with MangaBaka's names for the entry counted as its names
     series.identity_detail = json.dumps(detail)
-    problems = await _match_problems(session, series)
+    problems, notes = await _match_problems(session, series)
     state, reason = decide(
         catalog_ids=catalog_ids, kavita_catalog_id=kavita_catalog_id,
         user_confirmed=match_check.user_confirmed(series),
@@ -409,11 +414,11 @@ async def check_series(session, series, catalog: MangaBaka, kavita=None,
     series.identity_checked_at = datetime.now(timezone.utc)
     series.mangabaka_id = (ours or {}).get("id") if state == CONFIRMED else None
     series.identity_detail = json.dumps({"v": RULES_VERSION, "reason": reason,
-                                         "problems": problems, **detail})
+                                         "problems": problems, "notes": notes, **detail})
     return state
 
 
-async def _match_problems(session, series) -> list[str]:
+async def _match_problems(session, series) -> tuple[list[str], list[str]]:
     from sqlalchemy import func, select
 
     from . import match_check
@@ -429,8 +434,9 @@ async def _match_problems(session, series) -> list[str]:
         .where(SeriesSourceLink.series_id == series.id)
     )).all()
     name, label = (await match_check.origin_lookup(session)).get(series.root_folder_id, ("", ""))
-    return match_check.check(series, highest, [tuple(row) for row in links],
-                             name, label, series.id in ORIGIN_MISSING, include_identity=False)
+    return match_check.check_with_notes(
+        series, highest, [tuple(row) for row in links],
+        name, label, series.id in ORIGIN_MISSING, include_identity=False)
 
 
 _progress: dict = {"running": False, "checked": 0, "total": 0, "error": ""}

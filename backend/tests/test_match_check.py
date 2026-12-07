@@ -71,7 +71,7 @@ async def session():
 
 async def test_list_and_confirm(session):
     series = Series(title="Parasite", sort_title="parasite", mangaupdates_id=51616751314,
-                    total_chapters=7, folder_name="Parasite")
+                    total_chapters=7, folder_name="Kiseijuu")  # not one of the entry's names
     for n in (1, 2, 64):
         series.chapters.append(Chapter(number=float(n), downloaded=True, file_path=f"/m/{n}"))
     series.source_links.append(SeriesSourceLink(source_name="atsumaru", external_id="a",
@@ -185,3 +185,31 @@ def test_confirmation_does_not_carry_to_another_anilist_entry():
     series = _series(folder_name="Reincarnator", anilist_id=78, match_confirmed="anilist:77")
     assert not match_check.user_confirmed(series)
     assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is not None
+
+
+# --- chapter overshoot is only a note when the names agree
+
+def test_overshoot_with_matching_folder_is_a_note_not_a_problem():
+    series = _with_catalog(_series(title="I Obtained a Mythic Item", folder_name="Mythic Item Obtained",
+                                   alt_titles="Mythic Item Obtained", total_chapters=191, mangaupdates_id=5), "191")
+    reasons, notes = match_check.check_with_notes(series, 397.0, [])
+    assert reasons == []
+    assert len(notes) == 1 and notes[0].startswith("Names match; you have chapter 397")
+
+
+def test_overshoot_without_name_evidence_is_still_a_problem():
+    series = _with_catalog(_series(folder_name="", total_chapters=40), "40")
+    reasons, notes = match_check.check_with_notes(series, 71.0, [])
+    assert len(reasons) == 1 and notes == []
+
+
+def test_overshoot_with_a_disagreeing_name_stays_flagged():
+    reasons, notes = match_check.check_with_notes(
+        _series(folder_name="Reincarnator"), 162.0, REINCARNATOR_LINKS)
+    assert len(reasons) == 3 and "chapter 162" in reasons[0] and notes == []
+
+
+def test_overshoot_on_a_tiny_entry_stays_flagged_even_with_matching_name():
+    series = _with_catalog(_series(folder_name="Past Life Regressor", total_chapters=1), "1")
+    reasons, notes = match_check.check_with_notes(series, 72.0, [])
+    assert len(reasons) == 1 and notes == []

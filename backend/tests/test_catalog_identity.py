@@ -265,3 +265,19 @@ def test_reason_text_includes_saved_problems():
               "problems": ["You have chapter 71, but this entry lists only 40 chapters"]}
     assert identity_reason_text(detail).endswith(": You have chapter 71, but this entry lists only 40 chapters")
     assert identity_reason_text({"reason": "MangaBaka and Kavita agree"}) == "MangaBaka and Kavita agree"
+
+
+def test_reason_text_includes_notes():
+    from mangarr.catalog_identity import identity_reason_text
+
+    detail = {"reason": "Found in MangaBaka by its MangaUpdates ID; the files fit",
+              "problems": [], "notes": ["Names match; you have chapter 397, but this entry lists only 191 chapters"]}
+    assert identity_reason_text(detail).endswith("Names match; you have chapter 397, but this entry lists only 191 chapters")
+
+
+def test_v3_confirmed_series_are_not_rechecked_but_v3_unverified_are():
+    now = datetime.now(timezone.utc)
+    base = dict(mangaupdates_id=5, anilist_id=None, identity_key="mangaupdates:5",
+                identity_checked_at=now, identity_detail=json.dumps({"v": 3}))
+    assert not ci.needs_check(SimpleNamespace(**base, identity_state="confirmed"), now)
+    assert ci.needs_check(SimpleNamespace(**base, identity_state="unverified"), now)

@@ -51,6 +51,10 @@ repository.
 - A series you matched to an AniList entry stays confirmed when the refresh
   afterwards adds a MangaUpdates ID found by title; before, it came back to
   Needs Attention.
+- More chapters than the entry lists no longer flags a series whose folder or
+  source name matches the entry (shown as a note); entries listing 5 chapters or
+  fewer are still flagged. Series without a MangaUpdates ID are counted as such
+  instead of "not checked yet". Fix Match shows its error next to the button.
 - Needs Attention rows now say what is matched and what is on disk ("Matched to"
   the entry, "Your folder"), with an **Open entry** link, plainer problem
   wording, and the buttons **Choose a different entry** and **Keep this match**.

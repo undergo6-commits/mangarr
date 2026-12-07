@@ -189,11 +189,17 @@ async def identity_status(session: AsyncSession = Depends(get_session)):
     from .. import catalog_identity
 
     rows = (await session.execute(
-        select(Series.identity_state, func.count()).where(Series.deletion_pending.is_(False))
-        .group_by(Series.identity_state)
+        select(Series.identity_state, Series.mangaupdates_id.is_(None), func.count())
+        .where(Series.deletion_pending.is_(False))
+        .group_by(Series.identity_state, Series.mangaupdates_id.is_(None))
     )).all()
-    return {"progress": catalog_identity.progress(),
-            "counts": {state or "unchecked": count for state, count in rows}}
+    counts: dict[str, int] = {}
+    for state, no_mangaupdates, count in rows:
+        # the check works from the MangaUpdates ID, so a series without one
+        # can't be checked; counting it as "not checked yet" never clears
+        key = state or ("no_mangaupdates" if no_mangaupdates else "unchecked")
+        counts[key] = counts.get(key, 0) + count
+    return {"progress": catalog_identity.progress(), "counts": counts}
 
 
 @router.post("/system/identity/check", status_code=202)
