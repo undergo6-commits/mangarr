@@ -20,8 +20,9 @@ from ..comicinfo import (
 from ..db import get_session
 from ..jobs.tasks import series_lock
 from ..metadata_issues import (
-    ArchiveIneligible, chapter_paths, current_candidates, detect_series_issues, file_candidates,
-    filename_conflicts_with_mapping, filter_paths_for, inspect_chapter_archive, load_archive_ownership,
+    ArchiveIneligible, ArchiveOwnership, chapter_paths, current_candidates, detect_series_issues,
+    file_candidates, filename_conflicts_with_mapping, filter_paths_for, inspect_chapter_archive,
+    inspect_series_archive, load_archive_ownership, load_series_archive_ownership,
     manual_archive_lock,
     metadata_identifies_volume, preserves_chapter_number_mapping, reconcile_candidates,
 )
@@ -55,17 +56,25 @@ async def _series(session: AsyncSession, series_id: int) -> Series | None:
 
 
 async def _inspect(
-    session: AsyncSession, series: Series, chapter_id: int
+    session: AsyncSession, series: Series, chapter_id: int,
+    ownership: ArchiveOwnership | None = None,
 ) -> tuple[Chapter, Path, ComicInfoMetadata]:
+    """`ownership` (fork): reuse one series-wide ownership index across the
+    archives of one fix or batch instead of rebuilding it for each archive."""
     chapter = next((item for item in series.chapters if item.id == chapter_id), None)
     if chapter is None:
         raise HTTPException(404, "Chapter not found")
     try:
-        paths = await chapter_paths(session)
-        # fork: only the paths that can share an archive with this series
-        path, info = await run_in_threadpool(
-            lambda: inspect_chapter_archive(series, chapter, filter_paths_for(series, paths)),
-        )
+        if ownership is not None:
+            path, info = await run_in_threadpool(
+                lambda: inspect_series_archive(series, chapter, ownership),
+            )
+        else:
+            paths = await chapter_paths(session)
+            # fork: only the paths that can share an archive with this series
+            path, info = await run_in_threadpool(
+                lambda: inspect_chapter_archive(series, chapter, filter_paths_for(series, paths)),
+            )
         return chapter, path, info
     except ArchiveIneligible as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -129,15 +138,36 @@ async def _write_archive(
         raise HTTPException(422, str(exc)) from exc
 
 
-async def _recheck(session: AsyncSession, series: Series, paths: set[str] | None) -> None:
+async def _recheck(
+    session: AsyncSession, series: Series, paths: set[str] | None,
+    ownership: ArchiveOwnership | None = None,
+) -> None:
     """Fork: after a fix, recheck just the archives that changed when the
     rules allow it (Chapters only), else the whole series."""
     if paths is not None:
-        after = await file_candidates(session, series, paths)
+        after = await file_candidates(session, series, paths, ownership)
         if after is not None:
             await reconcile_candidates(session, series.id, after, only_paths=paths)
             return
     await detect_series_issues(session, series)
+
+
+def _same_file(path: Path, before: tuple[int, int] | None) -> bool:
+    """The archive is still the physical file the ownership index saw (an
+    in-place edit keeps it; the full-copy fallback replaces it)."""
+    try:
+        current = path.stat()
+    except OSError:
+        return False
+    return before == (current.st_dev, current.st_ino)
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        current = path.stat()
+    except OSError:
+        return None
+    return current.st_dev, current.st_ino
 
 
 async def _notify_reader(session: AsyncSession, series: Series) -> None:
@@ -332,7 +362,8 @@ async def resolve_issue(
         # Fork: with Chapters only, every rule is per file, so check just this
         # archive instead of every archive in the series
         scope = {issue.file_path}
-        candidates = await file_candidates(session, series, scope)
+        ownership = await load_series_archive_ownership(session, series)
+        candidates = await file_candidates(session, series, scope, ownership)
         scoped = candidates is not None
         if not scoped:
             scope = None
@@ -347,15 +378,18 @@ async def resolve_issue(
             await reconcile_candidates(session, series.id, candidates, only_paths=scope)
             await session.commit()
             raise HTTPException(409, "The issue changed; review the current recommendation")
-        chapter, path, info = await _inspect(session, series, candidate.chapter_id)
+        chapter, path, info = await _inspect(session, series, candidate.chapter_id, ownership)
         if info.revision != candidate.archive_revision:
             raise HTTPException(409, "The chapter archive changed; scan issues again")
+        before = _file_id(path)
         await _write_archive(series, chapter, path, info, {candidate.field: candidate.suggested_value})
+        if not _same_file(path, before):
+            ownership = None  # replaced by the full copy: index it again
         await session.delete(issue)
         # Fork: save first; re-detection reads every archive in the series
         # and must not hold SQLite's write lock while it does
         await session.commit()
-        await _recheck(session, series, {candidate.file_path} if scoped else None)
+        await _recheck(session, series, {candidate.file_path} if scoped else None, ownership)
         await session.commit()
         await _notify_reader(session, series)
         log.info("metadata fix applied to %r: waited %.1fs for locks, took %.1fs",
@@ -398,7 +432,9 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
                 select(LibraryIssue).where(LibraryIssue.public_id.in_(public_ids))
             )).all()
             scope = {issue.file_path for issue in issues}
-            candidates = await file_candidates(session, series, scope)
+            # fork: one ownership index for the whole series in this batch
+            ownership = await load_series_archive_ownership(session, series)
+            candidates = await file_candidates(session, series, scope, ownership)
             scoped = candidates is not None
             if not scoped:
                 candidates = await current_candidates(session, series)
@@ -420,13 +456,18 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
                 per_chapter.setdefault(candidate.chapter_id, []).append((issue, candidate))
             for chapter_id, pairs in per_chapter.items():
                 try:
-                    chapter, path, info = await _inspect(session, series, chapter_id)
+                    if ownership is None:
+                        ownership = await load_series_archive_ownership(session, series)
+                    chapter, path, info = await _inspect(session, series, chapter_id, ownership)
                     if any(info.revision != candidate.archive_revision for _, candidate in pairs):
                         skipped += len(pairs)
                         continue
+                    before = _file_id(path)
                     await _write_archive(series, chapter, path, info, {
                         candidate.field: candidate.suggested_value for _, candidate in pairs
                     })
+                    if not _same_file(path, before):
+                        ownership = None  # replaced by the full copy: index it again
                 except HTTPException as exc:
                     skipped += len(pairs)
                     errors.append(f"{series.title}: {exc.detail}")
@@ -442,7 +483,7 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
                 touched.add(pairs[0][1].file_path)
             await session.commit()
             if touched:
-                await _recheck(session, series, touched if scoped else None)
+                await _recheck(session, series, touched if scoped else None, ownership)
                 await session.commit()
                 if series.root_folder_id is not None:
                     rescan.append(series.id)

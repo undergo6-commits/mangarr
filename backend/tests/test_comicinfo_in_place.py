@@ -276,3 +276,90 @@ async def test_without_chapters_only_the_whole_series_is_rechecked(library, monk
     await settings_service.set_many(session, {"chapters_only": "false"})
     await session.commit()
     assert await metadata_issues.file_candidates(session, alpha, {alpha.chapters[0].file_path}) is None
+
+
+# ------------------------------------------- ownership: narrower and reused
+
+def _series_with(paths):
+    root = RootFolder(path=str(Path(paths[0]).parent.parent))
+    series = Series(id=1, title="Tracked", folder_name=Path(paths[0]).parent.name, root_folder=root,
+                    extra_folders=[])
+    series.chapters = [Chapter(id=index + 1, number=index + 1, downloaded=True, file_path=str(path))
+                       for index, path in enumerate(paths)]
+    return series
+
+
+def test_same_name_in_an_unrelated_folder_is_not_checked(tmp_path):
+    mine, theirs = tmp_path / "Mine", tmp_path / "Theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    archive(mine / "Chapter 001.cbz", TAGGED, pages=1, page_bytes=10)
+    archive(theirs / "Chapter 001.cbz", TAGGED, pages=1, page_bytes=10)
+    series = _series_with([mine / "Chapter 001.cbz"])
+    paths = [(1, str(mine / "Chapter 001.cbz")), (99, str(theirs / "Chapter 001.cbz"))]
+
+    assert metadata_issues.filter_paths_for(series, paths) == [(1, str(mine / "Chapter 001.cbz"))]
+
+
+def test_a_hardlinked_archive_still_checks_same_names_everywhere(tmp_path):
+    mine, theirs = tmp_path / "Mine", tmp_path / "Theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    archive(mine / "Chapter 001.cbz", TAGGED, pages=1, page_bytes=10)
+    os.link(mine / "Chapter 001.cbz", theirs / "Chapter 001.cbz")
+    series = _series_with([mine / "Chapter 001.cbz"])
+    paths = [(1, str(mine / "Chapter 001.cbz")), (99, str(theirs / "Chapter 001.cbz"))]
+
+    kept = metadata_issues.filter_paths_for(series, paths)
+    assert (99, str(theirs / "Chapter 001.cbz")) in kept
+    owners = metadata_issues.ArchiveOwnership(kept).owners
+    stat_ = (mine / "Chapter 001.cbz").stat()
+    assert owners[(stat_.st_dev, stat_.st_ino)] == {1, 99}  # still seen as shared
+
+
+def test_another_spelling_of_the_series_folder_is_still_checked(tmp_path):
+    mine = tmp_path / "Mine"
+    mine.mkdir()
+    archive(mine / "Chapter 001.cbz", TAGGED, pages=1, page_bytes=10)
+    alias = tmp_path / "Alias"
+    alias.symlink_to(mine, target_is_directory=True)
+    series = _series_with([mine / "Chapter 001.cbz"])
+    paths = [(1, str(mine / "Chapter 001.cbz")), (99, str(alias / "Chapter 001.cbz"))]
+
+    assert (99, str(alias / "Chapter 001.cbz")) in metadata_issues.filter_paths_for(series, paths)
+
+
+async def test_a_batch_builds_the_ownership_index_once_per_series(library, monkeypatch):
+    session, (alpha, beta), _ = library
+    builds = []
+    real = issues_api.load_series_archive_ownership
+
+    async def counting(session, series):
+        builds.append(series.id)
+        return await real(session, series)
+
+    monkeypatch.setattr(issues_api, "load_series_archive_ownership", counting)
+    monkeypatch.setattr(metadata_issues, "load_series_archive_ownership", counting)
+    ids = [issue.public_id for issue in await _issues(session)]
+    result = await issues_api.bulk_resolve_issues(IssueBulkResolveIn(ids=ids), session)
+
+    assert result["applied"] == 6
+    assert sorted(builds) == sorted([alpha.id, beta.id])  # not once per archive
+
+
+async def test_a_shared_archive_is_still_refused_with_the_reused_index(library, monkeypatch):
+    session, (alpha, beta), _ = library
+    # make one of Alpha's archives the same physical file as one of Beta's
+    # (same file name in Beta's folder, which is how a hardlinked import looks)
+    a_path = Path(alpha.chapters[0].file_path)
+    b_path = Path(beta.chapters[0].file_path).with_name(a_path.name)
+    Path(beta.chapters[0].file_path).unlink()
+    os.link(a_path, b_path)
+    beta.chapters[0].file_path = str(b_path)
+    await session.commit()
+    issue = next(item for item in await _issues(session) if item.file_path == str(a_path))
+
+    result = await issues_api.bulk_resolve_issues(IssueBulkResolveIn(ids=[issue.public_id]), session)
+
+    assert result["applied"] == 0 and result["skipped"] == 1
+    assert read_comicinfo(a_path).volume == "1"

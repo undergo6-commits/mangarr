@@ -6,6 +6,13 @@ repository.
 ## December 2026
 
 ### Faster metadata fixes
+- The check that no other chapter shares an archive no longer looks at every
+  same-named file in the library (generic names like "Chapter 001.cbz" matched
+  tens of thousands of files, about 40 s over SMB per fix). Same-named files in
+  other folders are checked only when the series' file is hardlinked or a
+  symlink, or the folder is the series' folder under another path.
+- That check is built once per series for a fix or a batch and reused for
+  each archive, instead of once per archive.
 - ComicInfo fixes edit the archive in place: only the new ComicInfo.xml and the
   ZIP directory are written at the end of the file (a few KB) instead of copying
   every page. The overwritten bytes are journaled locally and put back if the
