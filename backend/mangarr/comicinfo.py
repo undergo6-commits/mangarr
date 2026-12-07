@@ -218,6 +218,14 @@ _READ_CACHE: dict[tuple[str, tuple], ComicInfoMetadata] = {}
 _READ_CACHE_MAX = 50_000
 
 
+def forget_cached(path: Path) -> None:
+    """Drop cached reads of one archive (fork: after an in-place edit the
+    share can report the old size and mtime for a moment)."""
+    key_path = str(path)
+    for key in [key for key in _READ_CACHE if key[0] == key_path]:
+        _READ_CACHE.pop(key, None)
+
+
 def read_comicinfo(path: Path) -> ComicInfoMetadata:
     try:
         current = os.stat(path, follow_symlinks=False)
@@ -272,6 +280,151 @@ def _update_field(root: ElementTree.Element, tag: str, raw: str | int | None) ->
     root.append(element)
 
 
+# Fork: edit ComicInfo in place (see _patch_in_place). Tests of the full-copy
+# fallback turn this off.
+PATCH_IN_PLACE = True
+
+
+class _CannotPatch(Exception):
+    """The archive can't be edited in place; use the full copy instead."""
+
+
+# Anything at or after this many bytes of directory (plus the largest ZIP
+# comment) is copied instead of patched, so the saved tail stays small.
+_PATCH_TAIL_MAX = MAX_ZIP_DIRECTORY_BYTES + 65_557
+
+
+def journal_dir() -> Path:
+    from .config import config
+
+    return config.data_dir / "comicinfo-journal"
+
+
+def _write_journal(path: Path, start: int, size: int, tail: bytes) -> Path:
+    """Save the bytes an in-place patch overwrites, on local storage, so a
+    crash mid-write can be undone at the next start."""
+    folder = journal_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(str(path).encode()).hexdigest()
+    entry = folder / f"{name}.journal"
+    header = f"{start} {size} {len(str(path).encode())}\n".encode()
+    temp = folder / f"{name}.tmp"
+    with open(temp, "wb") as handle:
+        handle.write(header + str(path).encode() + tail)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, entry)
+    return entry
+
+
+def _restore_tail(fd: int, start: int, size: int, tail: bytes) -> None:
+    os.pwrite(fd, tail, start)
+    os.ftruncate(fd, size)
+    os.fsync(fd)
+
+
+def _archive_is_readable(path: Path) -> bool:
+    try:
+        with _archive_reader(path, check_suffix=False) as handle, zipfile.ZipFile(handle) as archive:
+            _members(archive)
+        return True
+    except (ComicInfoError, *_ARCHIVE_ERRORS):
+        return False
+
+
+def recover_journals() -> int:
+    """Undo in-place ComicInfo patches that were interrupted (crash or power
+    loss). An archive that still opens kept the finished patch; one that
+    doesn't gets its original directory back. Returns how many were undone."""
+    folder = journal_dir()
+    if not folder.is_dir():
+        return 0
+    undone = 0
+    for entry in folder.glob("*.journal"):
+        try:
+            data = entry.read_bytes()
+            header, _, rest = data.partition(b"\n")
+            start, size, path_len = (int(part) for part in header.split())
+            path = Path(rest[:path_len].decode())
+            tail = rest[path_len:]
+            if path.is_file() and not _archive_is_readable(path):
+                fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+                try:
+                    _restore_tail(fd, start, size, tail)
+                finally:
+                    os.close(fd)
+                undone += 1
+        except (OSError, ValueError):
+            continue  # leave it for a later start or for a person to inspect
+        entry.unlink(missing_ok=True)
+    return undone
+
+
+def _patch_in_place(path: Path, member_name: str | None, payload: bytes, revision: str) -> str:
+    """Replace (or add) ComicInfo.xml by appending it and a new ZIP directory
+    in place of the old directory. The old entry's few bytes stay as unused
+    space. Returns the archive's new revision.
+
+    The overwritten tail is journaled first and written back if anything
+    fails, so the archive is never left unreadable."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise _CannotPatch from exc
+    with os.fdopen(fd, "r+b", buffering=0) as handle:
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode):
+            raise _CannotPatch
+        if _revision(current) != revision:
+            raise ArchiveChanged("The chapter archive changed; reopen it and review the metadata")
+        # the name must still lead to the file this handle has open
+        _require_revision(path, revision)
+        size = current.st_size
+        try:
+            with zipfile.ZipFile(handle) as probe:
+                start = probe.start_dir
+                if len(probe.infolist()) + (member_name is None) > 65_535 or size > 0xFFFF_FFFF:
+                    raise _CannotPatch  # ZIP64 archives are copied instead
+        except zipfile.BadZipFile as exc:
+            raise _CannotPatch from exc
+        if not 0 <= start <= size or size - start > _PATCH_TAIL_MAX:
+            raise _CannotPatch
+        tail = os.pread(fd, size - start, start)
+        entry = _write_journal(path, start, size, tail)
+        try:
+            handle.seek(0)
+            with zipfile.ZipFile(handle, "a") as target:
+                old = target.NameToInfo.pop(member_name, None) if member_name else None
+                if old is not None:
+                    target.filelist.remove(old)
+                info = zipfile.ZipInfo(member_name or "ComicInfo.xml", date_time=_now_date_time())
+                if old is not None:
+                    info.external_attr = old.external_attr
+                info.compress_type = zipfile.ZIP_DEFLATED
+                target.writestr(info, payload)
+            handle.flush()
+            os.fsync(fd)
+            # read it back with the same strict reader every other path uses
+            with _archive_reader(path, check_suffix=False) as check, zipfile.ZipFile(check) as archive:
+                written, _ = _members(archive)
+                if written is None or _read_root(archive, written) is None:
+                    raise ComicInfoError("Patched archive has no ComicInfo.xml")
+                if archive.read(written) != payload:
+                    raise ComicInfoError("Patched ComicInfo.xml does not match")
+        except BaseException:
+            _restore_tail(fd, start, size, tail)
+            entry.unlink(missing_ok=True)
+            raise
+        entry.unlink(missing_ok=True)
+        return _revision(os.fstat(fd))
+
+
+def _now_date_time() -> tuple[int, int, int, int, int, int]:
+    import time
+
+    return time.localtime()[:6]
+
+
 def update_comicinfo(
     path: Path, updates: dict[str, str | int | None], *, expected_revision: str | None = None
 ) -> ComicInfoMetadata:
@@ -300,6 +453,22 @@ def update_comicinfo(
                 raise ComicInfoError("Updated archive exceeds the total expanded size limit")
             if member is None and len(source.infolist()) == MAX_ZIP_ENTRIES:
                 raise ComicInfoError("Updated archive exceeds the ZIP entry count limit")
+
+            # Fork: write only the new ComicInfo entry and directory at the end
+            # of the archive instead of copying every page (KB instead of the
+            # whole file over a network share). Falls back to the full copy
+            # below when the archive can't be patched safely.
+            try:
+                if not PATCH_IN_PLACE:
+                    raise _CannotPatch
+                new_revision = _patch_in_place(
+                    path, member.filename if member is not None else None, payload, revision,
+                )
+            except _CannotPatch:
+                pass
+            else:
+                forget_cached(path)
+                return _metadata(validated, pages, new_revision)
 
             with tempfile.NamedTemporaryFile(
                 dir=path.parent, prefix=".mangarr-comicinfo-", suffix=".tmp", delete=False

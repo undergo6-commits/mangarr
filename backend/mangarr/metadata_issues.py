@@ -533,6 +533,33 @@ async def current_candidates(
     return await asyncio.to_thread(find_candidates, series, ownership, expect_content, only)
 
 
+async def file_candidates(
+    session: AsyncSession, series: Series, file_paths: set[str],
+) -> list[Candidate] | None:
+    """Fork: candidates for just these archives, without checking the rest of
+    the series. Only exact when every rule is per file, which is the case with
+    Chapters only on; returns None otherwise, or when a path isn't a tracked
+    archive, so callers fall back to the whole-series check."""
+    from . import settings_service
+
+    if not settings_service.chapters_only(await settings_service.get_all(session)):
+        return None
+    await session.flush()
+    unloaded = inspect(series).unloaded & {"chapters", "root_folder", "extra_folders"}
+    if unloaded:
+        await session.refresh(series, list(unloaded))
+    if series.root_folder is None:
+        return None
+    from .jobs.tasks import root_expects_content
+
+    expect_content = await root_expects_content(session, series)
+    paths = [item for item in filter_paths_for(series, await chapter_paths(session)) if item[1] in file_paths]
+    if {path for _, path in paths} != set(file_paths):
+        return None
+    ownership = await asyncio.to_thread(ArchiveOwnership, paths)
+    return await asyncio.to_thread(find_candidates, series, ownership, expect_content, True)
+
+
 async def detect_series_issues(
     session: AsyncSession, series: Series, ownership: ArchiveOwnership | None = None,
 ) -> list[LibraryIssue]:
@@ -576,11 +603,16 @@ async def relocate_archive_issues(
 
 
 async def reconcile_candidates(
-    session: AsyncSession, series_id: int, candidates: list[Candidate]
+    session: AsyncSession, series_id: int, candidates: list[Candidate],
+    only_paths: set[str] | None = None,
 ) -> list[LibraryIssue]:
-    existing = list((await session.execute(
-        select(LibraryIssue).where(LibraryIssue.series_id == series_id)
-    )).scalars())
+    """`only_paths` (fork): update just the issues of these archives and leave
+    the rest of the series' issues alone."""
+    query = select(LibraryIssue).where(LibraryIssue.series_id == series_id)
+    if only_paths is not None:
+        query = query.where(LibraryIssue.file_path.in_(only_paths))
+        candidates = [item for item in candidates if item.file_path in only_paths]
+    existing = list((await session.execute(query)).scalars())
     by_key = {issue.key: issue for issue in existing}
     active_keys: set[str] = set()
     now = datetime.now(timezone.utc)

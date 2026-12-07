@@ -87,14 +87,20 @@ template with `{volume}` and **Rename**, or write missing volume tags from
 **Issues**. With **Chapters only** turned on, volumes are intentionally left
 out. See [Library Management](library-management.md#volumes).
 
-## "Apply recommended fixes" takes hours
+## "Apply recommended fixes" takes a long time
 
-Each fix rewrites the whole CBZ over the share, then the series' archives are
-read again to recheck them, so thousands of fixes take a long time. Nothing is
-logged while it runs; count the remaining issues to see progress. Issues whose
+Each fix edits ComicInfo.xml in place, writing only a few KB at the end of the
+archive, so most of the time goes to checking files. With **Chapters only** on,
+only the changed archives are rechecked; otherwise the whole series is. The log
+shows progress (`bulk metadata fix: 25 of 300 series …`) and a summary when it
+ends, and Kavita is asked to rescan once the batch is done. Issues whose
 recommendation changed since they were listed (for example old volume issues
 after turning on **Chapters only**) are skipped, not applied. Restarting
 Mangarr stops the job; the remaining issues stay listed.
+
+If Mangarr stops in the middle of an edit (crash or power loss), the next start
+puts that archive's original bytes back and logs "restored N archive(s) whose
+ComicInfo edit was interrupted".
 
 ## "has the same ordered page images as chapter …"
 

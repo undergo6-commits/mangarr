@@ -20,7 +20,7 @@ from ..comicinfo import (
 from ..db import get_session
 from ..jobs.tasks import series_lock
 from ..metadata_issues import (
-    ArchiveIneligible, chapter_paths, current_candidates, detect_series_issues,
+    ArchiveIneligible, chapter_paths, current_candidates, detect_series_issues, file_candidates,
     filename_conflicts_with_mapping, filter_paths_for, inspect_chapter_archive, load_archive_ownership,
     manual_archive_lock,
     metadata_identifies_volume, preserves_chapter_number_mapping, reconcile_candidates,
@@ -127,6 +127,17 @@ async def _write_archive(
         raise HTTPException(409, str(exc)) from exc
     except ComicInfoError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+async def _recheck(session: AsyncSession, series: Series, paths: set[str] | None) -> None:
+    """Fork: after a fix, recheck just the archives that changed when the
+    rules allow it (Chapters only), else the whole series."""
+    if paths is not None:
+        after = await file_candidates(session, series, paths)
+        if after is not None:
+            await reconcile_candidates(session, series.id, after, only_paths=paths)
+            return
+    await detect_series_issues(session, series)
 
 
 async def _notify_reader(session: AsyncSession, series: Series) -> None:
@@ -318,7 +329,14 @@ async def resolve_issue(
         series = await _series(session, issue.series_id)
         if series is None:
             raise HTTPException(409, "The affected series no longer exists")
-        candidates = await current_candidates(session, series)
+        # Fork: with Chapters only, every rule is per file, so check just this
+        # archive instead of every archive in the series
+        scope = {issue.file_path}
+        candidates = await file_candidates(session, series, scope)
+        scoped = candidates is not None
+        if not scoped:
+            scope = None
+            candidates = await current_candidates(session, series)
         if candidates is None:
             raise HTTPException(409, "The library files are unavailable; try again when they are accessible")
         candidate = next((
@@ -326,7 +344,7 @@ async def resolve_issue(
             and item.file_path == issue.file_path and item.field == issue.field
         ), None)
         if candidate is None or candidate.revision != body.revision:
-            await reconcile_candidates(session, series.id, candidates)
+            await reconcile_candidates(session, series.id, candidates, only_paths=scope)
             await session.commit()
             raise HTTPException(409, "The issue changed; review the current recommendation")
         chapter, path, info = await _inspect(session, series, candidate.chapter_id)
@@ -337,7 +355,7 @@ async def resolve_issue(
         # Fork: save first; re-detection reads every archive in the series
         # and must not hold SQLite's write lock while it does
         await session.commit()
-        await detect_series_issues(session, series)
+        await _recheck(session, series, {candidate.file_path} if scoped else None)
         await session.commit()
         await _notify_reader(session, series)
         log.info("metadata fix applied to %r: waited %.1fs for locks, took %.1fs",
@@ -363,7 +381,14 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
         by_series.setdefault(series_id, []).append(public_id)
     applied = skipped = 0
     errors: list[str] = []
-    for series_id, public_ids in by_series.items():
+    started = time.monotonic()
+    # Fork: ask Kavita to rescan once the whole batch is written, so it isn't
+    # reading the share while the fixes are still writing to it
+    rescan: list[int] = []
+    for done, (series_id, public_ids) in enumerate(by_series.items(), 1):
+        if done % 25 == 0:
+            log.info("bulk metadata fix: %d of %d series, %d applied, %d skipped (%.0fs)",
+                     done, len(by_series), applied, skipped, time.monotonic() - started)
         async with series_lock(series_id), manual_archive_lock:
             series = await _series(session, series_id)
             if series is None:
@@ -372,12 +397,16 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
             issues = (await session.scalars(
                 select(LibraryIssue).where(LibraryIssue.public_id.in_(public_ids))
             )).all()
-            candidates = await current_candidates(session, series)
+            scope = {issue.file_path for issue in issues}
+            candidates = await file_candidates(session, series, scope)
+            scoped = candidates is not None
+            if not scoped:
+                candidates = await current_candidates(session, series)
             if candidates is None:
                 skipped += len(issues)
                 errors.append(f"{series.title}: library files are unavailable")
                 continue
-            touched = False
+            touched: set[str] = set()
             # one archive write per chapter, with every accepted field
             per_chapter: dict[int, list] = {}
             for issue in issues:
@@ -410,10 +439,19 @@ async def bulk_resolve_issues(body: IssueBulkResolveIn, session: AsyncSession = 
                 # over the network share.
                 await session.commit()
                 applied += len(pairs)
-                touched = True
+                touched.add(pairs[0][1].file_path)
             await session.commit()
             if touched:
-                await detect_series_issues(session, series)
+                await _recheck(session, series, touched if scoped else None)
                 await session.commit()
-                await _notify_reader(session, series)
+                if series.root_folder_id is not None:
+                    rescan.append(series.id)
+    if rescan:
+        from .. import kavita_sync
+
+        values = await settings_service.get_all(session)
+        for series_id in rescan:
+            kavita_sync.notify(values, series_id, "metadata fix")
+    log.info("bulk metadata fix finished: %d applied, %d skipped, %d series in %.0fs",
+             applied, skipped, len(by_series), time.monotonic() - started)
     return {"applied": applied, "skipped": skipped, "errors": errors[:20]}
