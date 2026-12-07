@@ -153,9 +153,19 @@ def filter_paths_for(series: Series, paths: list[tuple[int, str]]) -> list[tuple
     an alias) or the same folder, so only those are kept, plus the real
     name of any symlinked file's target. A hardlink with a different name in an
     unrelated folder is the one case this does not see.
+
+    Fork: generic names ("Chapter 001.cbz") appear in thousands of folders, so
+    a same-name match elsewhere is kept only when it can be this series' file:
+    when the series' archive of that name is a symlink or has other hardlinks,
+    or when that folder is one of the series' folders under another spelling.
+    Otherwise two different files are two different files, and stat-ing every
+    one of them (83,000 over SMB for one series) proves nothing.
     """
     names: set[str] = set()
     dirs: set[str] = set()
+    # names of the series' archives that can have another path: symlinks and
+    # files with more than one hardlink (the default import mode makes these)
+    linked: set[str] = set()
     for chapter in series.chapters:
         if not chapter.file_path:
             continue
@@ -163,18 +173,51 @@ def filter_paths_for(series: Series, paths: list[tuple[int, str]]) -> list[tuple
         names.add(raw.name)
         dirs.add(str(raw.parent))
         try:
-            if raw.is_symlink():
-                names.add(Path(os.path.realpath(raw)).name)
+            file_stat = os.lstat(raw)
         except OSError:
             continue
+        if stat.S_ISLNK(file_stat.st_mode):
+            linked.add(raw.name)
+            try:
+                target = Path(os.path.realpath(raw)).name
+                names.add(target)
+                linked.add(target)
+            except OSError:
+                pass
+        elif file_stat.st_nlink > 1:
+            linked.add(raw.name)
     try:
         dirs.update(str(folder) for folder in _archive_folders(series))
     except OSError:
         pass
-    return [
-        (chapter_id, raw) for chapter_id, raw in paths
-        if Path(raw).name in names or str(Path(raw).parent) in dirs
-    ]
+
+    dir_ids: set[tuple[int, int]] = set()
+    for folder in dirs:
+        try:
+            folder_stat = os.stat(folder)
+        except OSError:
+            continue
+        dir_ids.add((folder_stat.st_dev, folder_stat.st_ino))
+    same_folder: dict[str, bool] = {}
+
+    def series_folder(parent: str) -> bool:
+        if parent not in same_folder:
+            try:
+                folder_stat = os.stat(parent)
+                same_folder[parent] = (folder_stat.st_dev, folder_stat.st_ino) in dir_ids
+            except OSError:
+                same_folder[parent] = True  # can't tell: keep it, as before
+        return same_folder[parent]
+
+    kept = []
+    for chapter_id, raw in paths:
+        path = Path(raw)
+        parent = str(path.parent)
+        if parent in dirs:
+            kept.append((chapter_id, raw))
+        elif path.name in names and (path.name in linked or series_folder(parent)):
+            kept.append((chapter_id, raw))
+    return kept
 
 
 async def load_archive_ownership(session: AsyncSession) -> ArchiveOwnership:
@@ -233,6 +276,14 @@ def _inspect_chapter_archive(
     if info.labels_multiple_chapters or metadata_identifies_volume(chapter, path, info.number, info.volume):
         raise ArchiveIneligible("Whole-volume or multi-chapter archives need volume-level editing")
     return path, info
+
+
+def inspect_series_archive(
+    series: Series, chapter: Chapter, ownership: ArchiveOwnership,
+) -> tuple[Path, ComicInfoMetadata]:
+    """Fork: inspect one archive against an ownership index the caller built
+    once for the series (see load_series_archive_ownership)."""
+    return _inspect_chapter_archive(series, chapter, _archive_folders(series), ownership)
 
 
 def inspect_chapter_archive(
@@ -537,6 +588,7 @@ async def current_candidates(
 
 async def file_candidates(
     session: AsyncSession, series: Series, file_paths: set[str],
+    ownership: ArchiveOwnership | None = None,
 ) -> list[Candidate] | None:
     """Fork: candidates for just these archives, without checking the rest of
     the series. Only exact when every rule is per file, which is the case with
@@ -555,11 +607,13 @@ async def file_candidates(
     from .jobs.tasks import root_expects_content
 
     expect_content = await root_expects_content(session, series)
-    paths = [item for item in filter_paths_for(series, await chapter_paths(session)) if item[1] in file_paths]
-    if {path for _, path in paths} != set(file_paths):
-        return None
     chapter_ids = {chapter.id for chapter in series.chapters if chapter.file_path in file_paths}
-    ownership = await asyncio.to_thread(ArchiveOwnership, paths)
+    if {chapter.file_path for chapter in series.chapters if chapter.id in chapter_ids} != set(file_paths):
+        return None
+    if ownership is None:
+        # the same series-wide ownership a full check uses, so a shared
+        # archive is still seen as shared
+        ownership = await load_series_archive_ownership(session, series)
     return await asyncio.to_thread(find_candidates, series, ownership, expect_content, True, chapter_ids)
 
 
