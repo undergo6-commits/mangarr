@@ -71,7 +71,7 @@ async def session():
 
 async def test_list_and_confirm(session):
     series = Series(title="Parasite", sort_title="parasite", mangaupdates_id=51616751314,
-                    total_chapters=7, folder_name="Parasite")
+                    total_chapters=7, folder_name="Kiseijuu")  # not one of the entry's names
     for n in (1, 2, 64):
         series.chapters.append(Chapter(number=float(n), downloaded=True, file_path=f"/m/{n}"))
     series.source_links.append(SeriesSourceLink(source_name="atsumaru", external_id="a",
