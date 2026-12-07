@@ -67,7 +67,9 @@ names are used when linking download sources. If Kavita matched the folder to
 a different series, it's a **conflict** and appears under **System → Needs
 Attention** with **Use Kavita's match** (it asks you to confirm before switching)
 next to Fix Match and Match is right. Series that MangaBaka doesn't know stay
-**unverified** and are left as they are.
+**unverified** and are left as they are. Series matched only to AniList (no
+MangaUpdates ID) can't be looked up and are counted separately as **without a
+MangaUpdates ID**.
 
 The check runs in the background (a batch every 6 hours, starting 10 minutes
 after startup; the first pass over a large library takes a while because

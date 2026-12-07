@@ -9,6 +9,8 @@ A full list of what Mangarr does. For setup, see [Installation](installation.md)
 - See missing chapters on the Wanted page.
 - Adopt an existing library in place, without downloading it again.
 - Name files with configurable templates, set globally or per root folder, with separate patterns for chapters with and without a known volume.
+- Or manage the library by chapter alone: **Chapters only** leaves volumes out of names, ComicInfo and source data, and offers to strip existing Volume tags.
+- Check each series' identity automatically against MangaBaka and Kavita, and review doubtful matches under **Needs Attention**.
 - Mark root folders as the default for manga, manhwa or manhua; Add Series preselects the matching folder from the series type.
 - Recognize existing CBZ, CBR and PDF files and folders of loose images; preview renames and map unmatched files by hand.
 
@@ -18,7 +20,8 @@ A full list of what Mangarr does. For setup, see [Installation](installation.md)
 - Search for releases manually, per chapter or per series.
 - Package direct downloads as CBZ archives with embedded `ComicInfo.xml`; original image quality is kept unless you opt in to [image optimization](advanced.md#chapter-image-optimization).
 - Pause and resume the queue, run several sources' downloads in parallel, select queue items with shift-click, retry selected failures, and re-queue a failed chapter from another linked source (manually or automatically).
-- Refuse a site's "chapter not available" placeholder pages instead of importing them.
+- Refuse a site's "chapter not available" placeholder pages instead of importing them, and (optionally) downloads that duplicate another chapter's pages.
+- Keep scheduled checks quick by asking each series' preferred source first; run on-demand checks for series released in the last week, month or year.
 - Optional torrent downloads through an existing qBittorrent installation.
 
 ## Chapter numbering and volumes

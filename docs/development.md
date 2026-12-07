@@ -106,3 +106,8 @@ docker build -f docker/Dockerfile -t mangarr-dev .
 
 Point your Compose file's `image:` at the local tag to run it.
 
+The Dockerfile installs the locked, hash-checked dependencies in their own layer
+before copying the source, so a rebuild after a code change reuses that layer
+and takes seconds. Old layers pile up as build cache; clear it now and then with
+`docker builder prune -f --keep-storage 2GB`.
+
