@@ -111,6 +111,9 @@ async def start() -> None:
     from .chapter_cleanup import scan as chapter_cleanup_scan
     tracking.register_manual("chapter_cleanup", chapter_cleanup_scan)
     tracking.register_manual("identity_check", check_identities)
+    from .tasks import RECENT_WINDOWS, recent_check
+    for task_id in RECENT_WINDOWS:
+        tracking.register_manual(task_id, recent_check(task_id))
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
 

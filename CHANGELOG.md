@@ -5,6 +5,12 @@ repository.
 
 ## December 2026
 
+### Quicker new-chapter checks
+- **System → Tasks** has three on-demand checks for series released (MangaUpdates
+  date) or imported in the last week, month or year. They run the same check as
+  **Check for new chapters**, on those series only, and refuse to start while
+  the full check is running.
+
 ### Chapters only
 - **Settings → Chapters only (no volumes)** turns volumes off: no volume in file
   names or new ComicInfo, source volume data ignored, no volume mapping review,
