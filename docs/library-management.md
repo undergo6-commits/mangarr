@@ -172,6 +172,26 @@ chapter-by-chapter changes:
 
 Volumes marked with **These volumes are correct** are locked against later refreshes. When you edit a single chapter, you choose whether to lock its volume.
 
+### Chapters only (no volumes)
+
+If volumes cause more trouble than they are worth, turn on **Settings → Media
+management → Chapters only (no volumes)**. Then:
+
+- File names never include a volume, whatever the naming templates say.
+- New downloads get no `Volume` tag in `ComicInfo.xml`.
+- Volume data from sources (MangaDex, MangaUpdates, VIZ, Wikipedia) is ignored,
+  and a refresh no longer opens **Volume mappings**.
+- **Issues** lists every archive that still has a Volume tag as *ComicInfo has a
+  Volume tag, but volumes are turned off*. Review the list, then use **Apply
+  recommended fixes** to remove just that tag. Whole-volume archives (files
+  that name no chapter) keep their tag.
+- To drop volumes from existing **file names**, use **Rename** on a series
+  (or the library rename in System → Cleanup): the preview shows each new name
+  before anything is changed.
+
+Nothing is deleted: the volume numbers already stored stay in the database,
+unused, so turning the setting off again brings the old behaviour back.
+
 ## Issues
 
 **Issues** lists metadata problems in your archives, such as a `ComicInfo.xml`

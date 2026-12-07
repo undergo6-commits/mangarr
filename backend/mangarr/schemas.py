@@ -681,6 +681,8 @@ class VolumeResyncPreviewOut(BaseModel):
     # ranked like the resync itself ranks maps: most complete first, so the
     # first candidate is what an unqualified resync would apply
     candidates: list[VolumeCandidateOut]
+    # fork: true when volumes are turned off, so there is nothing to review
+    chapters_only: bool = False
 
 
 class SeriesFolderOut(BaseModel):

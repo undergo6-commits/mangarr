@@ -1045,6 +1045,19 @@ export default function Settings() {
             </p>
           )}
           <div className="form-row">
+            <label>Chapters only (no volumes)</label>
+            <Toggle on={form.chapters_only === "true"}
+              onChange={(value) => setForm({ ...form, chapters_only: value ? "true" : "false" })}
+              label="Chapters only (no volumes)" />
+          </div>
+          <p className="section-hint">
+            Manage the library by chapter number alone. Volumes are left out of file names and new
+            ComicInfo, ignored from every source, and the volume mapping review no longer appears.
+            Archives that already carry a Volume tag show up under Issues as "ComicInfo has a Volume
+            tag" so you can remove them in bulk; use Rename on a series (or System → Cleanup) to
+            drop the volume from existing file names.
+          </p>
+          <div className="form-row">
             <label>Reject duplicate chapters</label>
             <Toggle on={form.reject_duplicate_chapters !== "false"}
               onChange={(value) => setForm({ ...form, reject_duplicate_chapters: value ? "true" : "false" })}

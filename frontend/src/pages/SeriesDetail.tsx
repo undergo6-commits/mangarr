@@ -1032,6 +1032,8 @@ export default function SeriesDetail() {
       if (preview.candidates.length > 0) {
         setResyncSource(preview.candidates[0].source);
         setResyncPreview(preview);
+      } else if (preview.chapters_only) {
+        showWorkNotice("Refresh complete.");
       } else {
         showWorkNotice("Refresh complete — no linked source provides volume data.");
       }

@@ -429,6 +429,8 @@ export interface VolumeCandidate {
 
 export interface VolumeResyncPreview {
   candidates: VolumeCandidate[];
+  /** true when volumes are turned off, so there is nothing to review */
+  chapters_only?: boolean;
 }
 
 export interface RenameItem {

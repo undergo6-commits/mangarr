@@ -627,6 +627,7 @@ async def update_chapters(
     existing = {c.number: c for c in series.chapters}
     added = 0
     links = {sl.source_name: sl for sl in series.source_links}
+    volumes_off = settings_service.chapters_only(values)  # fork: chapters-only library
     enabled_sources = registry.enabled_direct_sources(values)
     # a source this series blocks still contributes chapter numbers and
     # metadata, but it never serves a grab, so it claims no availability
@@ -718,7 +719,7 @@ async def update_chapters(
                     number=sc.number,
                     monitored=chapter_is_wanted(series, sc.number),
                 )
-                apply_volume(ch, sc.volume, sc.source_name)
+                apply_volume(ch, None if volumes_off else sc.volume, sc.source_name)
                 apply_title(ch, sc.title, sc.source_name, series.title)
                 # append via the relationship so series.chapters is current for
                 # the scan/backfill later in this same pass
@@ -729,7 +730,7 @@ async def update_chapters(
             else:
                 if ch.excluded:
                     continue
-                apply_volume(ch, sc.volume, sc.source_name)
+                apply_volume(ch, None if volumes_off else sc.volume, sc.source_name)
                 apply_title(ch, sc.title, sc.source_name, series.title)
             if src.name in claimable_sources:
                 availability.setdefault(sc.number, set()).add(src.name)
@@ -766,7 +767,7 @@ async def update_chapters(
         or any(c.volume is None for c in existing.values() if not c.excluded)
         or _has_internal_number_gap(existing)
     )
-    if needs_volume_map:
+    if needs_volume_map and not volumes_off:
         _, volume_map, map_sources = await fetch_volume_map(
             series, values, skip_cooling_sources=True
         )
@@ -802,6 +803,7 @@ async def update_chapters(
             (chapter for chapter in existing.values() if not chapter.excluded),
             rows,
             series.title,
+            volumes=not volumes_off,
         )
 
     for number, chapter in existing.items():
@@ -1772,6 +1774,8 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         # downloader that predate the argument keep working
         known_placeholders = await placeholder_store.load(session, source_name)
         extra = {"placeholders": known_placeholders} if known_placeholders else {}
+        if settings_service.chapters_only(values):
+            extra["include_volume"] = False  # fork: chapters-only library
         if values.get("reject_duplicate_chapters", "true") == "false":
             extra["reject_duplicates"] = False  # fork: keep every download
         download_task = asyncio.create_task(download_chapter_to_cbz(
