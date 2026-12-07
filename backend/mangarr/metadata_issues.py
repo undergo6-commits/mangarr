@@ -284,7 +284,7 @@ def _archive_volume_offset(path: Path, folder_offsets: dict[Path, int]) -> int |
 
 def find_candidates(
     series: Series, ownership: ArchiveOwnership, expect_content: bool = True,
-    chapters_only: bool = False,
+    chapters_only: bool = False, only_chapters: set[int] | None = None,
 ) -> list[Candidate] | None:
     """Return None when an unavailable archive prevents a trustworthy scan.
 
@@ -307,6 +307,8 @@ def find_candidates(
         for chapter in series.chapters:
             if chapter.excluded or not chapter.downloaded or not chapter.file_path:
                 continue
+            if only_chapters is not None and chapter.id not in only_chapters:
+                continue  # fork: a per-file recheck (see file_candidates)
             try:
                 if chapter.file_path in ownership.unavailable:
                     raise ownership.unavailable[chapter.file_path]
@@ -556,8 +558,9 @@ async def file_candidates(
     paths = [item for item in filter_paths_for(series, await chapter_paths(session)) if item[1] in file_paths]
     if {path for _, path in paths} != set(file_paths):
         return None
+    chapter_ids = {chapter.id for chapter in series.chapters if chapter.file_path in file_paths}
     ownership = await asyncio.to_thread(ArchiveOwnership, paths)
-    return await asyncio.to_thread(find_candidates, series, ownership, expect_content, True)
+    return await asyncio.to_thread(find_candidates, series, ownership, expect_content, True, chapter_ids)
 
 
 async def detect_series_issues(
