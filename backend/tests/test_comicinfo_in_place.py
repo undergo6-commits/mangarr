@@ -206,10 +206,11 @@ async def library(tmp_path, monkeypatch):
     made = []
     async with maker() as session:
         await settings_service.set_many(session, {"chapters_only": "true"})
+        shared_root = RootFolder(path=str(root))
         for name in ("Alpha", "Beta"):
             folder = root / name
             folder.mkdir(parents=True)
-            series = Series(title=name, folder_name=name, root_folder=RootFolder(path=str(root)))
+            series = Series(title=name, folder_name=name, root_folder=shared_root)
             for number in (1, 2, 3):
                 path = folder / f"{name} Ch. {number}.cbz"
                 archive(path, f"<ComicInfo><Series>{name}</Series><Number>{number}</Number>"
