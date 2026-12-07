@@ -2993,13 +2993,53 @@ def _finished_series_policy(values: dict[str, str]) -> tuple[str, int]:
     return mode, days
 
 
-async def monitor_all() -> None:
-    """Refresh monitored series and grab missing monitored chapters."""
+RECENT_WINDOWS = {"check_recent_week": 7, "check_recent_month": 30, "check_recent_year": 365}
+
+
+async def recent_series_ids(session: AsyncSession, days: int) -> list[int]:
+    """Fork: monitored series with a chapter released (MangaUpdates date) or
+    imported within the last `days` days — the ones likely to have more."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    released = select(Chapter.series_id).where(Chapter.released_at >= cutoff)
+    imported = select(HistoryEvent.series_id).where(
+        HistoryEvent.event == "imported", HistoryEvent.created_at >= cutoff,
+        HistoryEvent.series_id.is_not(None),
+    )
+    result = await session.execute(select(Series.id).where(
+        Series.monitored.is_(True), Series.deletion_pending.is_(False),
+        Series.id.in_(released.union(imported)),
+    ))
+    return [row[0] for row in result.all()]
+
+
+def recent_check(task_id: str):
+    """A System → Tasks entry that runs the new-chapter check for recently
+    active series only."""
+    days = RECENT_WINDOWS[task_id]
+
+    async def run() -> None:
+        from . import tracking
+
+        monitor = tracking.runs.get("monitor")
+        if monitor is not None and monitor.running:
+            raise RuntimeError("Check for new chapters is already running; it covers these series")
+        await monitor_all(released_within_days=days)
+
+    return run
+
+
+async def monitor_all(released_within_days: int | None = None) -> None:
+    """Refresh monitored series and grab missing monitored chapters.
+    `released_within_days` (fork, manual task) limits the pass to series
+    with a release or import in that window."""
     async with session_scope() as session:
-        result = await session.execute(select(Series.id).where(
-            Series.monitored.is_(True), Series.deletion_pending.is_(False),
-        ))
-        series_ids = [row[0] for row in result.all()]
+        if released_within_days is not None:
+            series_ids = await recent_series_ids(session, released_within_days)
+        else:
+            result = await session.execute(select(Series.id).where(
+                Series.monitored.is_(True), Series.deletion_pending.is_(False),
+            ))
+            series_ids = [row[0] for row in result.all()]
 
     scanned_ids = []
     pass_started = time.monotonic()
@@ -3078,8 +3118,9 @@ async def monitor_all() -> None:
         finally:
             lock.release()
     log.info(
-        "monitor pass: %d series in %.0fs; %d checked their preferred source only "
+        "monitor pass%s: %d series in %.0fs; %d checked their preferred source only "
         "(%d source list requests skipped), %d checked every source, %d folder scans skipped",
+        f" (released within {released_within_days} days)" if released_within_days else "",
         len(series_ids), time.monotonic() - pass_started, PASS_STATS["series_partial"],
         PASS_STATS["queries_skipped"], PASS_STATS["series_full"], PASS_STATS["scans_skipped"],
     )
