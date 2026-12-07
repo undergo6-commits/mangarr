@@ -283,9 +283,13 @@ def _archive_volume_offset(path: Path, folder_offsets: dict[Path, int]) -> int |
 
 
 def find_candidates(
-    series: Series, ownership: ArchiveOwnership, expect_content: bool = True
+    series: Series, ownership: ArchiveOwnership, expect_content: bool = True,
+    chapters_only: bool = False,
 ) -> list[Candidate] | None:
-    """Return None when an unavailable archive prevents a trustworthy scan."""
+    """Return None when an unavailable archive prevents a trustworthy scan.
+
+    `chapters_only` (fork): volumes are turned off, so every Volume tag in a
+    chapter archive is unwanted and no volume is ever recommended."""
     if series.root_folder is None:
         return None
     root = Path(series.root_folder.path)
@@ -377,7 +381,24 @@ def find_candidates(
                 info.revision,
             ))
 
-        if info.volume is not None:
+        if chapters_only:
+            # one rule replaces all the volume checks: remove the tag. A file
+            # whose identity is disputed is left alone, as for every volume fix.
+            # A file that names no chapter is a whole-volume archive; its
+            # Volume tag is what identifies it, so it stays.
+            if (
+                info.volume is not None and not mapping_conflict
+                and not metadata_identifies_volume(chapter, path, info.number, info.volume)
+            ):
+                candidates.append(Candidate(
+                    chapter.id, "comicinfo_volume_unwanted", str(path), "volume",
+                    info.volume, None,
+                    "ComicInfo has a Volume tag, but volumes are turned off",
+                    "This library is managed by chapter only. The recommended change "
+                    "removes just the Volume tag so readers stop grouping files by volume.",
+                    info.revision,
+                ))
+        elif info.volume is not None:
             volume = parse_comicinfo_int(info.volume)
             reliable = chapter.volume_source not in uncertain_volume_sources
             expected_volume = None
@@ -463,7 +484,7 @@ def find_candidates(
             continue
         by_volume.setdefault(chapter.volume, []).append((chapter, path, info))
     for volume, peers in by_volume.items():
-        if volume in uncertain_volumes:
+        if chapters_only or volume in uncertain_volumes:
             continue
         declared = [item for item in peers if item[2].volume is not None]
         if len(peers) < 2 or len(declared) != 1:
@@ -506,7 +527,10 @@ async def current_candidates(
     expect_content = await root_expects_content(session, series)
     if ownership is None:
         ownership = await load_series_archive_ownership(session, series)
-    return await asyncio.to_thread(find_candidates, series, ownership, expect_content)
+    from . import settings_service
+
+    only = settings_service.chapters_only(await settings_service.get_all(session))
+    return await asyncio.to_thread(find_candidates, series, ownership, expect_content, only)
 
 
 async def detect_series_issues(

@@ -5,6 +5,12 @@ repository.
 
 ## December 2026
 
+### Chapters only
+- **Settings → Chapters only (no volumes)** turns volumes off: no volume in file
+  names or new ComicInfo, source volume data ignored, no volume mapping review,
+  and no volume-map fetch on every refresh. Issues offers to remove existing
+  Volume tags in bulk; whole-volume archives are left alone.
+
 ### Kavita
 - Scan requests are stored in the database and retried with growing waits,
   so they survive restarts and Kavita outages (#3).

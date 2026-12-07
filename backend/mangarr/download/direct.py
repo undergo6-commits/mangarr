@@ -170,6 +170,7 @@ async def download_chapter_to_cbz(
     web_url: str = "",
     optimization: ImageOptimization = ImageOptimization(),
     placeholders: frozenset[PageSignature] = frozenset(),
+    include_volume: bool = True,
 ) -> None:
     """Fetches all pages of a chapter and writes the CBZ to dest_path.
     progress_cb(done, total) is called as pages finish. `placeholders` are
@@ -330,7 +331,7 @@ async def download_chapter_to_cbz(
     comicinfo = build_comicinfo(
         series=series.title,
         number=chapter.number,
-        volume=chapter.volume,
+        volume=chapter.volume if include_volume else None,
         title=chapter.title,
         summary=series.description if chapter.number in (0, 1) else "",
         web=web_url,

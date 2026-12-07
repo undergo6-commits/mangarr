@@ -810,6 +810,9 @@ async def resync_volumes_preview(series_id: int, session: AsyncSession = Depends
     series = await _load(session, series_id)
     await _require_root_available(session, series)
     values = await registry.apply_settings(session)
+    if settings_service.chapters_only(values):
+        # fork: chapters-only library — there is no volume mapping to review
+        return VolumeResyncPreviewOut(candidates=[], chapters_only=True)
     labeled = await collect_volume_maps(series, values)
     ranked = rank_labeled_volume_maps(labeled)
     _, selected, selected_sources = select_ranked_volume_maps(ranked)
@@ -868,6 +871,8 @@ async def resync_volumes(
         # re-pointing clears volume files and relies on a rescan to re-adopt
         await _require_root_available(session, series)
         values = await registry.apply_settings(session)
+        if settings_service.chapters_only(values):
+            raise HTTPException(409, "Volumes are turned off (Settings → chapters only)")
         labeled = await collect_volume_maps(series, values)
         if body is not None and body.source and body.source != "auto":
             chosen = next((m for name, m in labeled if name == body.source), None)

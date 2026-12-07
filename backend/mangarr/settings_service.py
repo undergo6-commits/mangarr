@@ -24,6 +24,10 @@ DEFAULTS: dict[str, str] = {
     "preferred_title_language": "provider",
     "naming_template": "{series} - Ch. {chapter:04.1f}",
     "naming_template_no_volume": "{series} - Ch. {chapter:04.1f}",
+    # Fork: "chapters only" — volumes are ignored everywhere: no volume in file
+    # names or ComicInfo, no source volume data, no volume mapping review, and
+    # the Issues page offers to strip Volume tags from existing archives.
+    "chapters_only": "false",
     # Optional lossy optimization of new direct-download pages only.
     "image_optimization_enabled": "false",
     "image_optimization_format": "webp",
@@ -147,6 +151,11 @@ SECRET_KEYS = {
 }
 
 
+def chapters_only(values: dict[str, str]) -> bool:
+    """True when the library is managed by chapter number alone."""
+    return values.get("chapters_only", "false") == "true"
+
+
 def validate_template(key: str, template: str) -> None:
     from .library.naming import chapter_filename
 
@@ -176,6 +185,8 @@ def validate(values: dict[str, str]) -> None:
         validate_templates(values["torrent_query_templates"], required=True)
     if values.get("torrent_monitor_enabled", "false") not in {"true", "false"}:
         raise ValueError("torrent_monitor_enabled must be true or false")
+    if values.get("chapters_only", "false") not in {"true", "false"}:
+        raise ValueError("chapters_only must be true or false")
     ImageOptimization.from_settings(values)
 
     for key in ("naming_template", "naming_template_no_volume"):
