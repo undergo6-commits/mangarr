@@ -173,7 +173,26 @@ chapter is downloaded. Existing files are never deleted automatically. **System
 to stop refusing them.
 
 To stop one series using a source, including a Suwayomi source, block it under
-the series' **Automation** button; other series keep using it.
+the series' **Automation** button; other series keep using it. Turning a source
+off in **Settings** stops it everywhere at once: refreshes and grabs skip it,
+items already queued from it fail with "source is disabled" (use **Try another
+source**), and its links stay on each series, unused, in case you turn it back
+on. Files it already downloaded are not touched.
+
+### Duplicate chapters
+
+A download whose pages are exactly the pages of another chapter in the series is
+refused ("has the same ordered page images as chapter …"). This stops a site
+that lists one chapter under several numbers (159.01, 159.02 …) from filling the
+library with copies. **Settings → Media Management → Reject duplicate chapters**
+(on by default) turns the check off: every download is then kept, and downloads
+no longer read the series' other files to compare. Leave it on unless you have a
+reason to keep exact copies.
+
+If one source keeps producing these, block it for that series, or turn it off.
+Its leftover fractional chapters (split parts, whole volumes filed as "8.1",
+other translations) show up in **System → Cleanup**; review each series there
+before **Delete files**, which deletes permanently.
 
 Once a newer download of the same chapter exists or the chapter is imported,
 the old failure is hidden from the queue but still keeps the monitor away from
@@ -187,6 +206,24 @@ that source for that chapter.
 2. The monitor job (default: every 60 minutes) diffs source chapter lists against
    the library. New monitored, missing chapters are grabbed from the highest
    priority source that has them (`Settings → Sources → priority`).
+3. To keep that pass quick, each series asks its **preferred source** (the
+   first linked source that isn't cooling down) first. The other sources are
+   asked only when the preferred one has something new, when a wanted chapter
+   is still missing, or when the series hasn't had a full check in 3 days. The
+   folder is rescanned only when something changed or after a day. The first
+   pass after a restart checks everything. Each pass ends with a log line such
+   as `monitor pass: 970 series in 1840s; 900 checked their preferred source
+   only …`.
+
+### Checking only recently active series
+
+**System → Tasks** has three on-demand tasks that run the same check on fewer
+series: series with a chapter **released in the last week, month or year**
+(MangaUpdates release dates), or with a chapter imported in that window. Use
+them when you want new chapters for active series now, without waiting for, or
+running, the full check. They don't start while **Check for new chapters** is
+running, since that pass already covers those series. The log line names the
+window: `monitor pass (released within 7 days): …`.
 3. Direct grabs download pages with per-source rate limits and pack them into
    a CBZ. Add-time torrent searches inspect the small `.torrent` metadata
    first and rank releases by exact file coverage, special-chapter coverage,

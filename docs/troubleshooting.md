@@ -3,6 +3,14 @@
 Start with **System → Status** (health checks, disk space, Kavita scans) and
 **System → Logs**. Most problems below show up there first.
 
+## The disk on the Mangarr host fills up
+
+Each local image build leaves Docker build cache behind. Check with
+`docker system df` and clear it with
+`docker builder prune -f --keep-storage 2GB`. A Suwayomi container keeps a page
+cache per source under its `cache` folder; a source you no longer use can have
+its folder removed.
+
 ## A refresh or search takes a long time
 
 Each source call is limited to about 90 seconds, and sources are asked in
@@ -76,7 +84,22 @@ See [Integrations](integrations.md#kavita).
 
 Kavita needs a volume in the filename or in `ComicInfo.xml`. Use a naming
 template with `{volume}` and **Rename**, or write missing volume tags from
-**Issues**. See [Library Management](library-management.md#volumes).
+**Issues**. With **Chapters only** turned on, volumes are intentionally left
+out. See [Library Management](library-management.md#volumes).
+
+## "Apply recommended fixes" takes hours
+
+Each fix rewrites the whole CBZ over the share, then the series' archives are
+read again to recheck them, so thousands of fixes take a long time. Nothing is
+logged while it runs; count the remaining issues to see progress. Issues whose
+recommendation changed since they were listed (for example old volume issues
+after turning on **Chapters only**) are skipped, not applied. Restarting
+Mangarr stops the job; the remaining issues stay listed.
+
+## "has the same ordered page images as chapter …"
+
+A source sent a chapter that is an exact copy of one you already have. See
+[Sources](sources.md#duplicate-chapters).
 
 ## MangaDex login fails
 
