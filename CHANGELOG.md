@@ -51,6 +51,9 @@ repository.
 - A series you matched to an AniList entry stays confirmed when the refresh
   afterwards adds a MangaUpdates ID found by title; before, it came back to
   Needs Attention.
+- Needs Attention rows now say what is matched and what is on disk ("Matched to"
+  the entry, "Your folder"), with an **Open entry** link, plainer problem
+  wording, and the buttons **Choose a different entry** and **Keep this match**.
 - Match Check uses MangaBaka's current chapter count when the saved one is
   stale, compares only the folder's own name (not a full path), and no longer
   lists series the identity check confirmed. Unverified series show the

@@ -95,8 +95,8 @@ def test_origin_source_title_outside_the_entry_is_flagged():
     links = [("suwa-1", "Reincarnator")]
     reasons = match_check.check(series, 5.0, links, "suwa-1", "Asura Scans (EN)")
     assert reasons == [
-        "Asura Scans (EN), where its files came from, calls it “Reincarnator”, "
-        "which is not one of the entry's names"
+        "Asura Scans (EN), where your files came from, calls it “Reincarnator”, "
+        "a name this entry doesn't list"
     ]
 
 
@@ -104,7 +104,7 @@ def test_origin_that_dropped_the_series_is_flagged():
     series = _series(title="Reincarnator", provider_title="Reincarnator",
                      folder_name="Reincarnator", total_chapters=None)
     reasons = match_check.check(series, 5.0, [], "suwa-1", "Asura Scans (EN)", origin_missing=True)
-    assert reasons == ["Asura Scans (EN), where its files came from, no longer lists “Reincarnator”"]
+    assert reasons == ["Asura Scans (EN), where your files came from, no longer lists “Reincarnator”"]
     # not searched yet: no warning
     assert match_check.check(series, 5.0, [], "suwa-1", "Asura Scans (EN)") == []
 
@@ -145,7 +145,7 @@ def test_current_catalog_count_replaces_stale_saved_count():
 def test_stale_count_still_flags_a_real_overshoot():
     series = _with_catalog(_series(total_chapters=40), "40")
     reasons = match_check.check(series, 71.0, [])
-    assert len(reasons) == 1 and "chapter 71" in reasons[0] and "40 chapters" in reasons[0]
+    assert len(reasons) == 1 and "chapter 71" in reasons[0] and "40 chapters" in reasons[0] and "this entry" in reasons[0]
 
 
 def test_catalog_count_for_another_entry_is_ignored():
