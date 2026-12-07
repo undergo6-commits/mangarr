@@ -32,6 +32,20 @@ def match_key(series) -> str:
     return ""
 
 
+def user_confirmed(series) -> bool:
+    """The user picked or confirmed this series' entry. A hand-picked AniList
+    entry stays confirmed even though the refresh that follows may add a
+    MangaUpdates ID found by title, which changes match_key but not the entry
+    the user chose."""
+    confirmed = getattr(series, "match_confirmed", "") or ""
+    if not confirmed:
+        return False
+    if confirmed == match_key(series):
+        return True
+    anilist = getattr(series, "anilist_id", None)
+    return bool(anilist) and confirmed == f"anilist:{anilist}"
+
+
 def _known(series) -> tuple[set[str], list[str]]:
     from .catalog_identity import detail_of
 
@@ -145,7 +159,7 @@ def check(
 def suspect_of(series, highest_owned, links, origin_name: str = "",
                origin_label: str = "", origin_missing: bool = False) -> Suspect | None:
     key = match_key(series)
-    if not key or (getattr(series, "match_confirmed", "") or "") == key:
+    if not key or user_confirmed(series):
         return None
     if is_identity_confirmed(series):
         return None

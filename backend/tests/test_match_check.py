@@ -167,3 +167,21 @@ def test_identity_confirmed_series_is_not_a_suspect():
     assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is None
     series.identity_key = "mangaupdates:1"  # confirmed for another entry: listed again
     assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is not None
+
+
+# --- a hand-picked AniList entry stays confirmed when the refresh adds a MangaUpdates ID
+
+def test_picked_anilist_entry_stays_confirmed_after_mangaupdates_is_linked():
+    series = _series(folder_name="Reincarnator", anilist_id=77, mangaupdates_id=None,
+                     match_confirmed="anilist:77", total_chapters=None)
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is None
+    series.mangaupdates_id = 59619220568  # found by title on the refresh: key changes
+    assert match_check.match_key(series) == "mangaupdates:59619220568"
+    assert match_check.user_confirmed(series)
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is None
+
+
+def test_confirmation_does_not_carry_to_another_anilist_entry():
+    series = _series(folder_name="Reincarnator", anilist_id=78, match_confirmed="anilist:77")
+    assert not match_check.user_confirmed(series)
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is not None
