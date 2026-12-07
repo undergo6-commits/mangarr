@@ -177,7 +177,8 @@ def reconcile_decimal_volumes(
 
 
 def apply_metadata_rows(
-    chapters: Iterable[Chapter], rows: Iterable[ChapterMetadata], series_title: str
+    chapters: Iterable[Chapter], rows: Iterable[ChapterMetadata], series_title: str,
+    volumes: bool = True,
 ) -> int:
     """Merge exact metadata and safely pair unnumbered printed extras.
 
@@ -186,6 +187,7 @@ def apply_metadata_rows(
     decimals inside that volume's own numbered chapter span — an unplaced
     decimal from elsewhere in the series must not inherit a printed
     identity; ambiguity stays unresolved rather than fabricated.
+    `volumes=False` (chapters-only library) applies titles only.
     """
     chapter_list = sorted(chapters, key=lambda c: c.number)
     by_number = {c.number: c for c in chapter_list}
@@ -203,8 +205,13 @@ def apply_metadata_rows(
         if chapter is None:
             continue
         changed += int(apply_title(chapter, row.title, row.source_name, series_title))
-        changed += int(apply_volume(chapter, row.volume, row.source_name))
+        if volumes:
+            changed += int(apply_volume(chapter, row.volume, row.source_name))
 
+    if not volumes:
+        # fork: chapters-only — pairing unnumbered extras works from volume
+        # spans, which this library does not use
+        return changed
     for volume, extras in extras_by_volume.items():
         numbered = numbers_by_volume.get(volume)
         if numbered:
