@@ -371,6 +371,7 @@ async def check_series(session, series, catalog: MangaBaka, kavita=None,
     """Check one series and store the result (caller commits). Returns the
     state; raises CatalogUnavailable when MangaBaka can't be asked, leaving
     the series as it was so it's tried again later."""
+    from . import match_check
     from .match_check import match_key
 
     key = match_key(series)
@@ -400,7 +401,7 @@ async def check_series(session, series, catalog: MangaBaka, kavita=None,
     problems = await _match_problems(session, series)
     state, reason = decide(
         catalog_ids=catalog_ids, kavita_catalog_id=kavita_catalog_id,
-        user_confirmed=bool(series.match_confirmed) and series.match_confirmed == key,
+        user_confirmed=match_check.user_confirmed(series),
         problems=problems,
     )
     series.identity_state = state
