@@ -84,7 +84,10 @@ Mangarr flags a series that is probably matched to the wrong entry when:
 - you have chapters well beyond the entry's chapter count (more than 10, or a
   quarter, past it). The count is the higher of the one saved when the series
   was added and MangaBaka's current count, since the saved one goes stale for
-  ongoing series;
+  ongoing series. When the folder (or the site the files came from) is one of
+  the entry's names and no linked site disagrees, this alone doesn't flag the
+  series (entry counts are often stale or count volumes); it is shown as a
+  note. Entries listing 5 chapters or fewer are still flagged;
 - most of its linked sites call it a name the entry doesn't list;
 - its folder name isn't one of the entry's names (only the folder's own name
   counts, even when the series folder is stored as a full path);

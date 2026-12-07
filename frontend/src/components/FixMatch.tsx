@@ -79,7 +79,7 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
           placeholder="Title, or another name for it" />
         <button className="btn" type="submit">Search</button>
       </form>
-      <ErrorNotice error={search.error || apply.error} />
+      <ErrorNotice error={search.error} />
       {search.data?.origin && (
         <p className="section-hint" style={{ marginBottom: 4 }}>
           These files came from <strong>{search.data.origin.source}</strong>, which calls it{" "}
@@ -167,6 +167,7 @@ export function FixMatchModal({ seriesId, title, mangaupdatesId, anilistId, link
           Remove chapters that have no file (they came from the old entry)
         </label>
       </div>
+      <ErrorNotice error={apply.error} />
       <div className="modal-actions">
         <button className="btn" onClick={onClose}>Cancel</button>
         <button

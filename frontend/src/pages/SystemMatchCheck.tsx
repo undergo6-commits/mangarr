@@ -31,6 +31,7 @@ interface IdentityStatus {
 const STATE_LABEL: Record<string, string> = {
   confirmed: "confirmed", conflict: "conflict", review: "need review",
   unverified: "unverified", unchecked: "not checked yet",
+  no_mangaupdates: "without a MangaUpdates ID (can't be checked)",
 };
 
 // MangaUpdates series pages use the ID in base 36
@@ -122,7 +123,7 @@ export function SystemMatchCheck() {
             <thead>
               <tr>
                 <th style={{ width: 52 }}></th>
-                <th>Matched entry and your folder</th>
+                <th style={{ width: "36%" }}>Matched entry and your folder</th>
                 <th>Why it may be wrong</th>
                 <th style={{ width: 260 }}></th>
               </tr>
@@ -134,7 +135,7 @@ export function SystemMatchCheck() {
                   <td>
                     <div className="health-help">Matched to</div>
                     <Link to={`/series/${s.series_id}`}>{s.title}</Link>
-                    <div className="health-help">
+                    <div className="health-help" style={{ whiteSpace: "nowrap" }}>
                       {s.provider === "mangaupdates" ? "MangaUpdates" : "AniList"} {s.provider_id}
                       {" · "}
                       <a href={entryUrl(s.provider, s.provider_id)} target="_blank" rel="noreferrer">
