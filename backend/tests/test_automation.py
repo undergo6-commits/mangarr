@@ -778,7 +778,7 @@ async def _run_monitor(db_session, monkeypatch, settings, *, scan_files=False):
 
     calls = []
 
-    async def fake_update(session, series, values, cache=None):
+    async def fake_update(session, series, values, cache=None, **kwargs):
         calls.append(series.id)
         return 0
 

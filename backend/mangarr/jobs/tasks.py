@@ -561,11 +561,67 @@ async def link_sources(
 
 # ------------------------------------------------------------- chapter sync
 
+# Fork: the scheduled pass asks a series' preferred source first and the other
+# linked sources only when something calls for it (see _needs_other_sources),
+# with a full check every FULL_SOURCE_CHECK_SECONDS and a folder scan when
+# something changed or every FOLDER_SCAN_SECONDS. In memory, so the first pass
+# after a restart checks everything, as before.
+FULL_SOURCE_CHECK_SECONDS = 72 * 3600.0
+FOLDER_SCAN_SECONDS = 24 * 3600.0
+_full_check_at: dict[int, float] = {}
+_other_sources_memo: dict[int, tuple[frozenset, frozenset]] = {}
+_folder_scan_at: dict[int, float] = {}
+PASS_STATS = {"series_partial": 0, "series_full": 0, "queries_skipped": 0, "scans_skipped": 0}
+
+
+def _full_check_due(series_id: int) -> bool:
+    return time.monotonic() - _full_check_at.get(series_id, -1e18) >= FULL_SOURCE_CHECK_SECONDS
+
+
+def _needs_other_sources(series: Series, existing: dict[float, Chapter],
+                         preferred_chapters: list[SourceChapter]) -> bool:
+    """Whether the other linked sources must be asked now, given what the
+    preferred source lists: it lists chapters the series doesn't have (so the
+    numbering rules need every list), or the series wants chapters it doesn't
+    list. The same answer isn't asked again until it changes (a chapter no
+    source has would otherwise ask every source every pass)."""
+    numbers = {float(sc.number) for sc in preferred_chapters}
+    new = frozenset(n for n in numbers if n not in existing)
+    missing = frozenset(
+        n for n, c in existing.items()
+        if not c.excluded and c.monitored and not (c.downloaded and c.file_path)
+        and n not in numbers
+    )
+    if not new and not missing:
+        _other_sources_memo.pop(series.id, None)
+        return False
+    if _other_sources_memo.get(series.id) == (new, missing):
+        return False
+    _other_sources_memo[series.id] = (new, missing)
+    return True
+
+
+def _folder_scan_needed(series: Series, added: int) -> bool:
+    """A scan adopts files that appeared on disk before the monitor decides
+    what to download. Needed when chapters changed, when something wanted is
+    available to download (so nothing already on disk is fetched again), or
+    when the last scan is old."""
+    if added or time.monotonic() - _folder_scan_at.get(series.id, -1e18) >= FOLDER_SCAN_SECONDS:
+        return True
+    return any(
+        c.monitored and not c.excluded and not (c.downloaded and c.file_path) and c.available_sources
+        for c in series.chapters
+    )
+
+
 async def update_chapters(
     session: AsyncSession, series: Series, values: dict[str, str],
     chapter_cache: ChapterListCache | None = None,
+    *, preferred_first: bool = False,
 ) -> int:
-    """Union chapter lists from linked sources into the DB. Returns # new."""
+    """Union chapter lists from linked sources into the DB. Returns # new.
+    `preferred_first` (the scheduled pass) asks the series' preferred source
+    first and skips the others when nothing calls for them."""
     # Keep excluded rows in this lookup as tombstones: sources may continue to
     # advertise them, but refreshes must neither recreate nor mutate them.
     existing = {c.number: c for c in series.chapters}
@@ -593,12 +649,38 @@ async def update_chapters(
     # Fork: fetch every list first, then decide which sources may add
     # chapters (chapter_authority) before applying them
     fetched: dict[str, list[SourceChapter]] = {}
-    results = await asyncio.gather(*(
-        _bounded(src.name, _list_chapters_cached(
-            src, links[src.name].external_id, chapter_cache, series,
-        ), series.title)
-        for src in enabled_sources if src.name in links
-    ))
+    attempted = [src for src in enabled_sources if src.name in links]
+
+    async def _fetch(sources):
+        return list(await asyncio.gather(*(
+            _bounded(src.name, _list_chapters_cached(
+                src, links[src.name].external_id, chapter_cache, series,
+            ), series.title)
+            for src in sources
+        )))
+
+    preferred = None
+    if preferred_first and not _full_check_due(series.id):
+        preferred = next((src for src in registry.series_direct_sources(values, series)
+                          if src.name in links and not _source_cooling_down(src.name)), None)
+    results = []
+    skipped = 0
+    if preferred is not None:
+        results = await _fetch([preferred])
+        _, first_chapters, first_error = results[0]
+        rest = [src for src in attempted if src.name != preferred.name]
+        if first_error is None and rest and not _needs_other_sources(series, existing, first_chapters):
+            skipped = len(rest)
+        else:
+            results += await _fetch(rest)
+    else:
+        results = await _fetch(attempted)
+    if skipped:
+        PASS_STATS["series_partial"] += 1
+        PASS_STATS["queries_skipped"] += skipped
+    else:
+        PASS_STATS["series_full"] += 1
+        _full_check_at[series.id] = time.monotonic()
     for name, chapters, exc in results:
         if exc is None:
             fetched[name] = chapters
@@ -2914,6 +2996,9 @@ async def monitor_all() -> None:
         series_ids = [row[0] for row in result.all()]
 
     scanned_ids = []
+    pass_started = time.monotonic()
+    for key in PASS_STATS:
+        PASS_STATS[key] = 0
     for series_id in series_ids:
         lock = await try_acquire_series_lock(series_id)
         if lock is None:
@@ -2943,14 +3028,19 @@ async def monitor_all() -> None:
                             await session.rollback()
                     chapter_cache: ChapterListCache = {}
                     await link_sources(session, series, values, respect_backoff=True)
-                    await update_chapters(session, series, values, chapter_cache)
+                    added = await update_chapters(
+                        session, series, values, chapter_cache, preferred_first=True)
                     # adopt whatever is on disk before deciding what's missing, so
                     # files that appeared since the last pass aren't re-downloaded
-                    try:
-                        if await scan_series_folder(session, series, scan_issues=False):
-                            scanned_ids.append(series_id)
-                    except Exception as exc:
-                        log.warning("library scan failed for series %d: %s", series_id, exc)
+                    if _folder_scan_needed(series, added):
+                        try:
+                            if await scan_series_folder(session, series, scan_issues=False):
+                                scanned_ids.append(series_id)
+                            _folder_scan_at[series_id] = time.monotonic()
+                        except Exception as exc:
+                            log.warning("library scan failed for series %d: %s", series_id, exc)
+                    else:
+                        PASS_STATS["scans_skipped"] += 1
                     await grab_missing_chapters(session, series, values,
                                                 chapter_cache=chapter_cache)
                     if values.get("torrent_monitor_enabled") == "true":
@@ -2981,4 +3071,10 @@ async def monitor_all() -> None:
                 log.exception("monitor pass failed for series %d", series_id)
         finally:
             lock.release()
+    log.info(
+        "monitor pass: %d series in %.0fs; %d checked their preferred source only "
+        "(%d source list requests skipped), %d checked every source, %d folder scans skipped",
+        len(series_ids), time.monotonic() - pass_started, PASS_STATS["series_partial"],
+        PASS_STATS["queries_skipped"], PASS_STATS["series_full"], PASS_STATS["scans_skipped"],
+    )
     await _scan_metadata_issues(scanned_ids)

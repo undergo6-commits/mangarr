@@ -42,6 +42,17 @@ repository.
   available" pages are refused; duplicate check no longer stalls the app;
   **Retry selected** in Activity; Suwayomi sources can be blocked per series.
 
+### Faster scheduled refresh
+- The scheduled pass asks a series' preferred source first and the other linked
+  sources only when the preferred one lists chapters the series doesn't have,
+  can't supply a chapter you want, or fails. Every source is asked again every
+  72 hours, on manual refresh, when adding a series and after Fix Match; after a
+  restart the first pass asks everything.
+- The folder scan runs when chapters changed, when something wanted can be
+  downloaded, or once a day, instead of every pass.
+- The log gets one line per pass with its duration and how many source requests
+  and folder scans were skipped ("monitor pass: …").
+
 ### Series identity
 - Each series' MangaUpdates match is checked automatically against MangaBaka
   (by ID) and Kavita's own match for the folder; agreement confirms it, a
