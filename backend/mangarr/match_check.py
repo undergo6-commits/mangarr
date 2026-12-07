@@ -119,26 +119,28 @@ def check(
     total = entry_chapters(series)
     if total and highest_owned and highest_owned > total + max(10, total * 0.25):
         reasons.append(
-            f"You have chapter {highest_owned:g}, but the entry lists only {total:g} chapters"
+            f"You have chapter {highest_owned:g}, but this entry lists only {total:g} chapters"
         )
     named = [(name, title) for name, title in links if name not in NOT_TITLES and title]
     other = [title for _, title in named if not _matches(title, keys, titles)]
     if len(named) >= 2 and len(other) * 2 > len(named):
         shown = ", ".join(sorted({f"“{t}”" for t in other})[:3])
-        reasons.append(f"{len(other)} of {len(named)} linked sites call it {shown}")
+        reasons.append(
+            f"{len(other)} of {len(named)} linked sites call it {shown}, names this entry doesn't list"
+        )
     folder = folder_leaf(getattr(series, "folder_name", "") or "")
     origin_title = next((title for name, title in links if name == origin_name), None)
     if origin_name and origin_title is None and origin_missing:
         reasons.append(
-            f"{origin_label}, where its files came from, no longer lists “{folder}”"
+            f"{origin_label}, where your files came from, no longer lists “{folder}”"
         )
     if origin_title and not _matches(origin_title, keys, titles):
         reasons.append(
-            f"{origin_label}, where its files came from, calls it “{origin_title}”, "
-            "which is not one of the entry's names"
+            f"{origin_label}, where your files came from, calls it “{origin_title}”, "
+            "a name this entry doesn't list"
         )
     elif folder and not _matches(folder, keys, titles):
-        reasons.append(f"The folder “{folder}” is not one of the entry's names")
+        reasons.append(f"Your folder “{folder}” is not one of this entry's names")
     return reasons
 
 

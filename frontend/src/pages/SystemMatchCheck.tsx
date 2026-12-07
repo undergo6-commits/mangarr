@@ -33,6 +33,13 @@ const STATE_LABEL: Record<string, string> = {
   unverified: "unverified", unchecked: "not checked yet",
 };
 
+// MangaUpdates series pages use the ID in base 36
+function entryUrl(provider: string, id: string): string {
+  return provider === "mangaupdates"
+    ? `https://www.mangaupdates.com/series/${Number(id).toString(36)}`
+    : `https://anilist.co/manga/${id}`;
+}
+
 function IdentityPanel() {
   const queryClient = useQueryClient();
   const { data } = useQuery({
@@ -99,23 +106,25 @@ export function SystemMatchCheck() {
       <ErrorNotice error={error || confirm.error || kavitaFix.error} />
       <IdentityPanel />
       <p className="section-hint">
-        Series whose MangaUpdates/AniList entry doesn't fit what you have: chapters far beyond the
-        entry's count, linked sites using a different name, or a folder name the entry doesn't know.
-        Use <strong>Fix Match</strong> to pick the right entry, or <strong>Match is right</strong> to
-        stop the warning for this entry.
+        Each series is matched to a MangaUpdates/AniList entry, which supplies its title and cover.
+        These are series where that entry may be the wrong one, because it doesn't fit what you
+        have: chapters far beyond the entry's count, linked sites using a different name, or a
+        folder name the entry doesn't list. Check the entry, then use{" "}
+        <strong>Choose a different entry</strong> if it's wrong, or{" "}
+        <strong>Keep this match</strong> if it's right.
       </p>
       {isLoading ? <Spinner /> : suspects.length === 0 ? (
         <EmptyState icon="check" title="No suspicious matches" />
       ) : (
         <section className="settings-section">
-          <h3>{suspects.length} series to review</h3>
+          <h3>{suspects.length} series where the matched entry may be wrong</h3>
           <table className="data-table">
             <thead>
               <tr>
                 <th style={{ width: 52 }}></th>
-                <th>Series</th>
-                <th>Why</th>
-                <th style={{ width: 230 }}></th>
+                <th>Matched entry and your folder</th>
+                <th>Why it may be wrong</th>
+                <th style={{ width: 260 }}></th>
               </tr>
             </thead>
             <tbody>
@@ -123,11 +132,16 @@ export function SystemMatchCheck() {
                 <tr key={s.series_id}>
                   <td>{s.cover_url && <img src={s.cover_url} alt="" style={{ width: 40, height: 58, objectFit: "cover", borderRadius: 3 }} />}</td>
                   <td>
+                    <div className="health-help">Matched to</div>
                     <Link to={`/series/${s.series_id}`}>{s.title}</Link>
                     <div className="health-help">
                       {s.provider === "mangaupdates" ? "MangaUpdates" : "AniList"} {s.provider_id}
-                      {s.folder && <> · folder “{s.folder}”</>}
+                      {" · "}
+                      <a href={entryUrl(s.provider, s.provider_id)} target="_blank" rel="noreferrer">
+                        Open entry
+                      </a>
                     </div>
+                    {s.folder && <div className="health-help" style={{ marginTop: 4 }}>Your folder: “{s.folder}”</div>}
                   </td>
                   <td>
                     <ul style={{ margin: 0, paddingLeft: 16 }}>
@@ -163,9 +177,9 @@ export function SystemMatchCheck() {
                         </button>
                       </div>
                     )}{" "}
-                    <button className="btn sm" onClick={() => setFixing(s)}>Fix Match</button>{" "}
+                    <button className="btn sm" onClick={() => setFixing(s)}>Choose a different entry</button>{" "}
                     <button className="btn sm" disabled={confirm.isPending} onClick={() => confirm.mutate(s.series_id)}>
-                      Match is right
+                      Keep this match
                     </button>
                   </td>
                 </tr>
