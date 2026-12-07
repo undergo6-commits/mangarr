@@ -28,6 +28,10 @@ DEFAULTS: dict[str, str] = {
     # names or ComicInfo, no source volume data, no volume mapping review, and
     # the Issues page offers to strip Volume tags from existing archives.
     "chapters_only": "false",
+    # Fork: refuse a download whose pages are byte-for-byte identical to
+    # another chapter already in the series (a source listing one chapter
+    # under several numbers). Off = every download is kept.
+    "reject_duplicate_chapters": "true",
     # Optional lossy optimization of new direct-download pages only.
     "image_optimization_enabled": "false",
     "image_optimization_format": "webp",
@@ -187,6 +191,8 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("torrent_monitor_enabled must be true or false")
     if values.get("chapters_only", "false") not in {"true", "false"}:
         raise ValueError("chapters_only must be true or false")
+    if values.get("reject_duplicate_chapters", "true") not in {"true", "false"}:
+        raise ValueError("reject_duplicate_chapters must be true or false")
     ImageOptimization.from_settings(values)
 
     for key in ("naming_template", "naming_template_no_volume"):

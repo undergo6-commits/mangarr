@@ -221,6 +221,27 @@ async def test_exact_duplicate_pages_are_rejected_before_writing(tmp_path):
     assert not dest.exists()
 
 
+async def test_duplicate_pages_are_kept_when_the_check_is_turned_off(tmp_path):
+    # fork: Settings → Reject duplicate chapters = off keeps every download
+    source = FakeSource()
+    page = b"\xff\xd8\xff\xe0image"
+    existing_path = tmp_path / "chapter-1.cbz"
+    write_cbz(existing_path, [page], "<ComicInfo/>")
+    series = Series(id=1, title="Test Series")
+    existing = Chapter(
+        id=1, series_id=1, number=1, downloaded=True, file_path=str(existing_path)
+    )
+    candidate = Chapter(id=2, series_id=1, number=2)
+    series.chapters.extend([existing, candidate])
+    dest = tmp_path / "chapter-2.cbz"
+
+    await direct.download_chapter_to_cbz(
+        source, "c2", series, candidate, dest, reject_duplicates=False,
+    )
+
+    assert dest.exists()
+
+
 async def test_duplicate_page_check_reads_archives_off_the_event_loop(tmp_path, monkeypatch):
     import threading
 
