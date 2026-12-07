@@ -512,10 +512,10 @@ async def get_series(series_id: int, session: AsyncSession = Depends(get_session
         origin_name, origin_label, match_check.origin_missing(series.id),
     )
     out.match_warnings = suspect.reasons if suspect else []
-    from ..catalog_identity import detail_of
+    from ..catalog_identity import detail_of, identity_reason_text
 
     out.identity_state = series.identity_state if series.identity_key == match_check.match_key(series) else ""
-    out.identity_reason = detail_of(series).get("reason", "") if out.identity_state else ""
+    out.identity_reason = identity_reason_text(detail_of(series)) if out.identity_state else ""
     out.refreshing = series_id in REFRESHING
     out.global_source_order = _content_source_names(await settings_service.get_all(session))
     out.effective_source_order = order_sources(out.global_source_order, series)

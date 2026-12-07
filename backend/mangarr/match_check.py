@@ -44,6 +44,40 @@ def _known(series) -> tuple[set[str], list[str]]:
     return {k for t in titles if (k := source_title_key(t))}, titles
 
 
+def folder_leaf(folder: str) -> str:
+    """The folder's own name; folder_name can be a full path when the folder
+    sits outside the series' root folder."""
+    parts = [p for p in re.split(r"[\\/]", folder or "") if p]
+    return parts[-1] if parts else ""
+
+
+def _number(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def entry_chapters(series) -> float | None:
+    """The entry's chapter count: the higher of the count saved at import and
+    MangaBaka's current count for the same entry, since the saved one goes
+    stale for ongoing series."""
+    from .catalog_identity import detail_of
+
+    saved = _number(getattr(series, "total_chapters", None))
+    catalog = detail_of(series).get("catalog") or {}
+    mu = getattr(series, "mangaupdates_id", None)
+    al = getattr(series, "anilist_id", None)
+    same_entry = (
+        (mu and catalog.get("mangaupdates_id") == mu)
+        or (not mu and al and catalog.get("anilist_id") == al)
+    )
+    current = _number(catalog.get("total_chapters")) if same_entry else None
+    counts = [n for n in (saved, current) if n]
+    return max(counts) if counts else None
+
+
 def _matches(name: str, keys: set[str], titles: list[str]) -> bool:
     name = _YEAR_SUFFIX.sub("", name or "").strip()
     if not name:
@@ -82,17 +116,17 @@ def check(
         return []
     reasons: list[str] = identity_reasons(series) if include_identity else []
     keys, titles = _known(series)
-    total = series.total_chapters
+    total = entry_chapters(series)
     if total and highest_owned and highest_owned > total + max(10, total * 0.25):
         reasons.append(
-            f"You have chapter {highest_owned:g}, but the entry lists only {total} chapters"
+            f"You have chapter {highest_owned:g}, but the entry lists only {total:g} chapters"
         )
     named = [(name, title) for name, title in links if name not in NOT_TITLES and title]
     other = [title for _, title in named if not _matches(title, keys, titles)]
     if len(named) >= 2 and len(other) * 2 > len(named):
         shown = ", ".join(sorted({f"“{t}”" for t in other})[:3])
         reasons.append(f"{len(other)} of {len(named)} linked sites call it {shown}")
-    folder = getattr(series, "folder_name", "") or ""
+    folder = folder_leaf(getattr(series, "folder_name", "") or "")
     origin_title = next((title for name, title in links if name == origin_name), None)
     if origin_name and origin_title is None and origin_missing:
         reasons.append(
@@ -112,6 +146,8 @@ def suspect_of(series, highest_owned, links, origin_name: str = "",
                origin_label: str = "", origin_missing: bool = False) -> Suspect | None:
     key = match_key(series)
     if not key or (getattr(series, "match_confirmed", "") or "") == key:
+        return None
+    if is_identity_confirmed(series):
         return None
     reasons = check(series, highest_owned, links, origin_name, origin_label, origin_missing)
     if not reasons:
@@ -184,6 +220,14 @@ async def origin_lookup(session) -> dict[int, tuple[str, str]]:
         if name and name in enabled:
             out[root.id] = (name, origin_label(name))
     return out
+
+
+def is_identity_confirmed(series) -> bool:
+    """The automatic identity check confirmed the current entry."""
+    from .catalog_identity import CONFIRMED
+
+    return (getattr(series, "identity_state", "") == CONFIRMED
+            and getattr(series, "identity_key", "") == match_key(series))
 
 
 def identity_reasons(series) -> list[str]:

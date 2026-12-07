@@ -47,7 +47,7 @@ REQUEST_INTERVAL = 0.7
 RECHECK_AFTER = timedelta(days=30)
 # bumped when the rules or evidence change, so earlier results are redone
 # (2: Kavita series found inside per-source root folders)
-RULES_VERSION = 2
+RULES_VERSION = 3  # 3: current chapter count, folder leaf name, problems saved
 BATCH_LIMIT = 300  # series per scheduled run
 
 CONFIRMED, CONFLICT, REVIEW, UNVERIFIED = "confirmed", "conflict", "review", "unverified"
@@ -242,6 +242,13 @@ def detail_of(series) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def identity_reason_text(detail: dict) -> str:
+    """The reason, with the specific problems when there are any."""
+    reason = detail.get("reason", "") or ""
+    problems = [p for p in detail.get("problems") or [] if isinstance(p, str) and p]
+    return f"{reason}: {'; '.join(problems)}" if reason and problems else reason
+
+
 def extra_titles(series) -> list[str]:
     """MangaBaka's names for the series, used when linking download sources."""
     if getattr(series, "identity_state", "") != CONFIRMED:
@@ -400,7 +407,8 @@ async def check_series(session, series, catalog: MangaBaka, kavita=None,
     series.identity_key = key
     series.identity_checked_at = datetime.now(timezone.utc)
     series.mangabaka_id = (ours or {}).get("id") if state == CONFIRMED else None
-    series.identity_detail = json.dumps({"v": RULES_VERSION, "reason": reason, **detail})
+    series.identity_detail = json.dumps({"v": RULES_VERSION, "reason": reason,
+                                         "problems": problems, **detail})
     return state
 
 

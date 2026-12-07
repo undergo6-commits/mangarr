@@ -256,3 +256,12 @@ async def test_remembered_kavita_id_must_point_at_this_folder():
     assert (await ci.kavita_match(good, values, _suwa_series(), libs, remembered=77))["series_id"] == 77
     other = FakeKavita("Z:\\Suwayomi\\mangas\\Flame Comics (EN)\\Reincarnator")
     assert await ci.kavita_match(other, values, _suwa_series(), libs, remembered=77) is None
+
+
+def test_reason_text_includes_saved_problems():
+    from mangarr.catalog_identity import identity_reason_text
+
+    detail = {"reason": "In MangaBaka, but the files don't fit the entry",
+              "problems": ["You have chapter 71, but the entry lists only 40 chapters"]}
+    assert identity_reason_text(detail).endswith(": You have chapter 71, but the entry lists only 40 chapters")
+    assert identity_reason_text({"reason": "MangaBaka and Kavita agree"}) == "MangaBaka and Kavita agree"

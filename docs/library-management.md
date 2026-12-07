@@ -82,9 +82,12 @@ draws from.
 Mangarr flags a series that is probably matched to the wrong entry when:
 
 - you have chapters well beyond the entry's chapter count (more than 10, or a
-  quarter, past it);
+  quarter, past it). The count is the higher of the one saved when the series
+  was added and MangaBaka's current count, since the saved one goes stale for
+  ongoing series;
 - most of its linked sites call it a name the entry doesn't list;
-- its folder name isn't one of the entry's names.
+- its folder name isn't one of the entry's names (only the folder's own name
+  counts, even when the series folder is stored as a full path);
 - the site its files came from (see [Root folders](#root-folders)) calls it a
   name the entry doesn't list, or no longer lists it.
 
@@ -92,7 +95,9 @@ Flagged series show a warning on the series page and are listed under **System
 → Needs Attention**, and **System → Status** shows how many there are. For each,
 use **Fix Match**, or **Match is right** if the entry is correct; the warning
 then stays away until the series is matched to a different entry. Picking an
-entry with Fix Match counts as confirming it.
+entry with Fix Match counts as confirming it. Series the identity check
+confirmed are not listed. An unverified series shows the specific problems
+next to its identity status.
 
 ## Root folders
 
