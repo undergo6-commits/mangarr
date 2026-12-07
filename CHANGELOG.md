@@ -5,6 +5,17 @@ repository.
 
 ## December 2026
 
+### Faster metadata fixes
+- ComicInfo fixes edit the archive in place: only the new ComicInfo.xml and the
+  ZIP directory are written at the end of the file (a few KB) instead of copying
+  every page. The overwritten bytes are journaled locally and put back if the
+  write fails, and an edit interrupted by a crash is undone at the next start.
+  Archives that can't be patched safely are still copied as before.
+- With **Chapters only** on, a fix rechecks only the archives it changed instead
+  of every archive in the series.
+- **Apply recommended fixes** asks Kavita to rescan once the whole batch is
+  written, and logs progress every 25 series and a summary when it finishes.
+
 ### Quicker new-chapter checks
 - **System → Tasks** has three on-demand checks for series released (MangaUpdates
   date) or imported in the last week, month or year. They run the same check as

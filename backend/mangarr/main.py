@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -59,6 +60,15 @@ async def lifespan(app: FastAPI):
     install_default_pool()  # fork: larger pool for file work (see workers.py)
     logbuffer.install(config.data_dir, config.log_level)
     apply_pending_restore()
+    # Fork: undo any in-place ComicInfo edit a crash interrupted
+    from .comicinfo import recover_journals
+    try:
+        undone = await asyncio.to_thread(recover_journals)
+    except Exception:
+        log.exception("could not check interrupted ComicInfo edits")
+    else:
+        if undone:
+            log.warning("restored %d archive(s) whose ComicInfo edit was interrupted", undone)
     await init_db()
     app.state.environment_login = await prepare_environment_login()
     await scheduler.start()

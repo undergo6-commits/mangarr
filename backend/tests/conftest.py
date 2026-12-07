@@ -22,3 +22,16 @@ def _reset_source_backoff():
     tasks._full_check_at.clear()
     tasks._other_sources_memo.clear()
     tasks._folder_scan_at.clear()
+
+
+@pytest.fixture(autouse=True)
+def _comicinfo_journal(tmp_path, monkeypatch):
+    """Fork: keep in-place ComicInfo journals inside each test's temp dir."""
+    from mangarr import comicinfo
+
+    folder = tmp_path / "comicinfo-journal"
+    monkeypatch.setattr(comicinfo, "journal_dir", lambda: folder)
+    # The existing ComicInfo tests cover the full-copy path (temp file,
+    # ownership and ACL copying); test_comicinfo_in_place.py turns this on.
+    monkeypatch.setattr(comicinfo, "PATCH_IN_PLACE", False)
+    yield folder
