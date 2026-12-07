@@ -262,6 +262,6 @@ def test_reason_text_includes_saved_problems():
     from mangarr.catalog_identity import identity_reason_text
 
     detail = {"reason": "In MangaBaka, but the files don't fit the entry",
-              "problems": ["You have chapter 71, but the entry lists only 40 chapters"]}
-    assert identity_reason_text(detail).endswith(": You have chapter 71, but the entry lists only 40 chapters")
+              "problems": ["You have chapter 71, but this entry lists only 40 chapters"]}
+    assert identity_reason_text(detail).endswith(": You have chapter 71, but this entry lists only 40 chapters")
     assert identity_reason_text({"reason": "MangaBaka and Kavita agree"}) == "MangaBaka and Kavita agree"

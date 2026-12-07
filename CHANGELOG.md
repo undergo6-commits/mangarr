@@ -48,6 +48,9 @@ repository.
   disagreement shows under **System → Needs Attention** (renamed from Match
   Check) with **Use Kavita's match**. Identity status next to the series title.
 - Confirmed series use MangaBaka's other names when linking download sources.
+- Needs Attention rows now say what is matched and what is on disk ("Matched to"
+  the entry, "Your folder"), with an **Open entry** link, plainer problem
+  wording, and the buttons **Choose a different entry** and **Keep this match**.
 - Match Check uses MangaBaka's current chapter count when the saved one is
   stale, compares only the folder's own name (not a full path), and no longer
   lists series the identity check confirmed. Unverified series show the

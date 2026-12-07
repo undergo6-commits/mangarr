@@ -93,7 +93,8 @@ Mangarr flags a series that is probably matched to the wrong entry when:
 
 Flagged series show a warning on the series page and are listed under **System
 → Needs Attention**, and **System → Status** shows how many there are. For each,
-use **Fix Match**, or **Match is right** if the entry is correct; the warning
+use **Choose a different entry** (Fix Match), or **Keep this match** if the entry is
+correct (**Open entry** shows it on MangaUpdates or AniList); the warning
 then stays away until the series is matched to a different entry. Picking an
 entry with Fix Match counts as confirming it. Series the identity check
 confirmed are not listed. An unverified series shows the specific problems
