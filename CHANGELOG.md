@@ -42,6 +42,23 @@ repository.
   available" pages are refused; duplicate check no longer stalls the app;
   **Retry selected** in Activity; Suwayomi sources can be blocked per series.
 
+### Series identity
+- Each series' MangaUpdates match is checked automatically against MangaBaka
+  (by ID) and Kavita's own match for the folder; agreement confirms it, a
+  disagreement shows under **System → Needs Attention** (renamed from Match
+  Check) with **Use Kavita's match**. Identity status next to the series title.
+- Confirmed series use MangaBaka's other names when linking download sources.
+- A series you matched to an AniList entry stays confirmed when the refresh
+  afterwards adds a MangaUpdates ID found by title; before, it came back to
+  Needs Attention.
+- Needs Attention rows now say what is matched and what is on disk ("Matched to"
+  the entry, "Your folder"), with an **Open entry** link, plainer problem
+  wording, and the buttons **Choose a different entry** and **Keep this match**.
+- Match Check uses MangaBaka's current chapter count when the saved one is
+  stale, compares only the folder's own name (not a full path), and no longer
+  lists series the identity check confirmed. Unverified series show the
+  specific problems. All series are rechecked once under the new rules.
+
 ### Code review V1.4
 - Automatic per-series block: only failures from the last 7 days and since the
   source was last unblocked count (Unblock or Automation); an unblock clears

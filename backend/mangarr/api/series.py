@@ -512,6 +512,10 @@ async def get_series(series_id: int, session: AsyncSession = Depends(get_session
         origin_name, origin_label, match_check.origin_missing(series.id),
     )
     out.match_warnings = suspect.reasons if suspect else []
+    from ..catalog_identity import detail_of, identity_reason_text
+
+    out.identity_state = series.identity_state if series.identity_key == match_check.match_key(series) else ""
+    out.identity_reason = identity_reason_text(detail_of(series)) if out.identity_state else ""
     out.refreshing = series_id in REFRESHING
     out.global_source_order = _content_source_names(await settings_service.get_all(session))
     out.effective_source_order = order_sources(out.global_source_order, series)
@@ -825,6 +829,8 @@ async def fix_series_match(
         series.alt_titles = ""
         # picked by hand, so the match check takes it as right
         series.match_confirmed = f"{body.provider}:{provider_id}"
+        # checked again for the new entry (it counts as confirmed by you)
+        series.identity_state = ""
         removed_links = 0
         if body.relink_sources:
             for link in list(series.source_links):
@@ -850,6 +856,10 @@ async def fix_series_match(
     log.info("Series %d rematched to %s %d", series_id, body.provider, provider_id)
     REFRESHING.add(series_id)
     asyncio.get_running_loop().create_task(refresh_series_full(series_id, force_scan=True))
+    if body.provider == "mangaupdates":
+        from ..catalog_identity import check_pending
+
+        asyncio.get_running_loop().create_task(check_pending(force_ids=[series_id]))
     return {"status": "refreshing", "removed_links": removed_links,
             "removed_chapters": removed_chapters}
 

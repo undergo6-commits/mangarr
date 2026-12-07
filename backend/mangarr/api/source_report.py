@@ -176,3 +176,38 @@ async def confirm_match(series_id: int, session: AsyncSession = Depends(get_sess
     session.add(HistoryEvent(series_id=series_id, event="match_confirmed",
                              detail=series.match_confirmed))
     await session.commit()
+
+
+# ------------------------------------------------------------ identity
+
+@router.get("/system/identity")
+async def identity_status(session: AsyncSession = Depends(get_session)):
+    """Fork: progress of the automatic identity check and how many series are
+    in each state ("" = not checked yet)."""
+    from sqlalchemy import func, select
+
+    from .. import catalog_identity
+
+    rows = (await session.execute(
+        select(Series.identity_state, func.count()).where(Series.deletion_pending.is_(False))
+        .group_by(Series.identity_state)
+    )).all()
+    return {"progress": catalog_identity.progress(),
+            "counts": {state or "unchecked": count for state, count in rows}}
+
+
+@router.post("/system/identity/check", status_code=202)
+async def identity_check(series_id: int | None = None):
+    """Fork: check identities now — every series that is due, or one series."""
+    import asyncio
+
+    from .. import catalog_identity
+    from ..jobs import tracking
+
+    if series_id is None:
+        started = tracking.start_manual("identity_check")
+    else:
+        asyncio.get_running_loop().create_task(
+            catalog_identity.check_pending(force_ids=[series_id]))
+        started = True
+    return {"started": started}

@@ -22,6 +22,14 @@ async def session(monkeypatch):
         refreshed.append((series_id, kwargs))
 
     monkeypatch.setattr(series_api, "refresh_series_full", fake_refresh)
+    checked = []
+
+    async def fake_check(force_ids=None, **kwargs):
+        checked.append(force_ids)
+
+    from mangarr import catalog_identity
+
+    monkeypatch.setattr(catalog_identity, "check_pending", fake_check)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
         s.info["refreshed"] = refreshed

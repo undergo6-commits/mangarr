@@ -469,6 +469,12 @@ async def link_sources(
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     wanted = {key for title in titles if (key := source_title_key(title))}
+    # Fork: a confirmed identity brings every name MangaBaka knows for the
+    # series (e.g. "Reincarnator" for Past Life Returner), so a site using
+    # one of them is recognized without searching more titles
+    from ..catalog_identity import extra_titles
+
+    wanted |= {key for title in extra_titles(series) if (key := source_title_key(title))}
     # Fork: the site this folder's files came from named the folder, so the
     # folder name is searched there first and counts as one of its titles
     from .. import origin

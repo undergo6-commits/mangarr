@@ -134,6 +134,10 @@ class SeriesDetailOut(SeriesOut):
     effective_source_order: list[str] = []
     # fork: reasons the metadata match may be wrong (empty when fine/confirmed)
     match_warnings: list[str] = []
+    # fork: automatic identity check (confirmed / conflict / review /
+    # unverified / "" = not checked yet) and why
+    identity_state: str = ""
+    identity_reason: str = ""
     # release rhythm from MangaUpdates release dates (see release_schedule)
     cadence_days: float | None = None
     cadence_label: str = ""

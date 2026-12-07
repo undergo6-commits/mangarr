@@ -37,7 +37,7 @@ import { SeriesIssues } from "../components/MetadataIssues";
 import { sanitizeDescription } from "../sanitize";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SeriesSourceHealth } from "./SystemSources";
-import { FixMatchModal, MatchWarning } from "../components/FixMatch";
+import { FixMatchModal, IdentityChip, MatchWarning } from "../components/FixMatch";
 
 function InteractiveSearch({
   seriesId,
@@ -1557,6 +1557,7 @@ export default function SeriesDetail() {
                 >
                   Edit title
                 </button>
+                <IdentityChip state={series.identity_state ?? ""} reason={series.identity_reason ?? ""} />
               </h2>
               {series.english_title && series.english_title !== series.title && (
                 <div className="alt-title-line series-alt-title">

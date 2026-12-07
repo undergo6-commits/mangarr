@@ -17,7 +17,7 @@ const TABS = [
   ["logs", "Logs"],
   ["blocklist", "Blocklist"],
   ["sources", "Sources"],
-  ["match-check", "Match Check"],
+  ["match-check", "Needs Attention"],
   ["stats", "Statistics"],
   ["cleanup", "Cleanup"],
   ["database", "Database"],

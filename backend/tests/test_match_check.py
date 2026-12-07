@@ -95,8 +95,8 @@ def test_origin_source_title_outside_the_entry_is_flagged():
     links = [("suwa-1", "Reincarnator")]
     reasons = match_check.check(series, 5.0, links, "suwa-1", "Asura Scans (EN)")
     assert reasons == [
-        "Asura Scans (EN), where its files came from, calls it “Reincarnator”, "
-        "which is not one of the entry's names"
+        "Asura Scans (EN), where your files came from, calls it “Reincarnator”, "
+        "a name this entry doesn't list"
     ]
 
 
@@ -104,7 +104,7 @@ def test_origin_that_dropped_the_series_is_flagged():
     series = _series(title="Reincarnator", provider_title="Reincarnator",
                      folder_name="Reincarnator", total_chapters=None)
     reasons = match_check.check(series, 5.0, [], "suwa-1", "Asura Scans (EN)", origin_missing=True)
-    assert reasons == ["Asura Scans (EN), where its files came from, no longer lists “Reincarnator”"]
+    assert reasons == ["Asura Scans (EN), where your files came from, no longer lists “Reincarnator”"]
     # not searched yet: no warning
     assert match_check.check(series, 5.0, [], "suwa-1", "Asura Scans (EN)") == []
 
@@ -122,3 +122,66 @@ def test_origin_suggestion_and_override():
     assert origin.effective(root, values) == "mangadex"
     assert origin.effective(SimpleNamespace(path="/media/smanga", origin_source=""), values) == ""
     assert origin.folder_title(SimpleNamespace(folder_name="Fate Apocrypha (2016)")) == "Fate Apocrypha"
+
+
+# --- identity rules v3: current chapter count, folder leaf, confirmed hidden
+
+def _with_catalog(series, total, mu=None, state="", key=""):
+    import json
+    series.identity_detail = json.dumps({"catalog": {
+        "mangaupdates_id": mu if mu is not None else series.mangaupdates_id,
+        "total_chapters": total}})
+    series.identity_state = state
+    series.identity_key = key
+    return series
+
+
+def test_current_catalog_count_replaces_stale_saved_count():
+    series = _with_catalog(_series(total_chapters=130), "175")
+    assert match_check.entry_chapters(series) == 175
+    assert match_check.check(series, 175.0, []) == []
+
+
+def test_stale_count_still_flags_a_real_overshoot():
+    series = _with_catalog(_series(total_chapters=40), "40")
+    reasons = match_check.check(series, 71.0, [])
+    assert len(reasons) == 1 and "chapter 71" in reasons[0] and "40 chapters" in reasons[0] and "this entry" in reasons[0]
+
+
+def test_catalog_count_for_another_entry_is_ignored():
+    series = _with_catalog(_series(total_chapters=29), "400", mu=123)
+    assert match_check.entry_chapters(series) == 29
+
+
+def test_full_path_folder_compares_only_its_name():
+    series = _series(folder_name="/media/suwayomi/Weeb Central (EN)/Past Life Regressor",
+                     total_chapters=None)
+    assert match_check.check(series, 5.0, []) == []
+    assert match_check.folder_leaf("C:\\\\Manga\\\\Some Series\\\\") == "Some Series"
+
+
+def test_identity_confirmed_series_is_not_a_suspect():
+    key = "mangaupdates:59619220568"
+    series = _with_catalog(_series(folder_name="Reincarnator"), "29", state="confirmed", key=key)
+    assert match_check.check(series, 162.0, REINCARNATOR_LINKS)  # problems still computed
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is None
+    series.identity_key = "mangaupdates:1"  # confirmed for another entry: listed again
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is not None
+
+
+# --- a hand-picked AniList entry stays confirmed when the refresh adds a MangaUpdates ID
+
+def test_picked_anilist_entry_stays_confirmed_after_mangaupdates_is_linked():
+    series = _series(folder_name="Reincarnator", anilist_id=77, mangaupdates_id=None,
+                     match_confirmed="anilist:77", total_chapters=None)
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is None
+    series.mangaupdates_id = 59619220568  # found by title on the refresh: key changes
+    assert match_check.match_key(series) == "mangaupdates:59619220568"
+    assert match_check.user_confirmed(series)
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is None
+
+
+def test_confirmation_does_not_carry_to_another_anilist_entry():
+    series = _series(folder_name="Reincarnator", anilist_id=78, match_confirmed="anilist:77")
+    assert not match_check.user_confirmed(series)
+    assert match_check.suspect_of(series, 162.0, REINCARNATOR_LINKS) is not None
