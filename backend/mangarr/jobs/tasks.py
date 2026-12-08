@@ -65,6 +65,7 @@ from ..library.matcher import (
 from ..library.naming import chapter_path, series_folder, templates_for, volume_filename
 from ..chapter_authority import creation_filter, effective_mode as effective_chapter_mode
 from ..chapter_list import fills_whole_gap
+from ..release_groups import apply_listed_groups
 from ..library.publish import publish_new_file
 from ..library.volume_merge import merge_chapter_archives
 from ..metadata.anilist import provider as anilist
@@ -683,6 +684,8 @@ async def update_chapters(
     else:
         PASS_STATS["series_full"] += 1
         _full_check_at[series.id] = time.monotonic()
+    # fork (release_groups): every linked source answered in this pass
+    groups_complete = not skipped and all(exc is None for _, _, exc in results)
     for name, chapters, exc in results:
         if exc is None:
             fetched[name] = chapters
@@ -809,6 +812,13 @@ async def update_chapters(
             series.title,
             volumes=not volumes_off,
         )
+
+    # Fork: which scanlation groups the sources list for each number (shown
+    # on the series page). A pass that heard from every linked source
+    # replaces the record; a partial one (a source skipped or failing) only
+    # adds to it, so a missing list never erases a group.
+    if fetched:
+        apply_listed_groups(existing, fetched, groups_complete)
 
     for number, chapter in existing.items():
         if chapter.excluded:

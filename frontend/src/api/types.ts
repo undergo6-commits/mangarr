@@ -47,6 +47,7 @@ export interface Chapter {
   // where mangarr got the file ("" = adopted from disk) and its scanlation group
   file_source: string;
   file_group: string;
+  listed_groups?: string; // fork: newline-separated groups the sources list
 }
 
 export interface ComicInfo {

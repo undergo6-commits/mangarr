@@ -5,6 +5,15 @@ repository.
 
 ## December 2026
 
+### Releases on the series page
+- Each chapter shows its release (scanlation group or official publisher) in
+  a new Release column, colored per group, with Official ones highlighted
+  (Settings → Media Management → Official releases). Buttons above the list
+  show each release's chapter count and filter to it.
+- The groups the sources list per chapter are recorded on every chapter
+  refresh (new `chapters.listed_groups` column, added in place). Display
+  only: downloads, file names and ComicInfo are unchanged.
+
 ### Rename library
 - System → Cleanup → **Rename library**: read-only preview of every series'
   renames (counts, an example, the full list per series, taken names

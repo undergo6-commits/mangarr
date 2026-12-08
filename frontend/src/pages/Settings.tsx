@@ -1070,6 +1070,16 @@ export default function Settings() {
             download no longer compares against the series' other files.
           </p>
           <div className="form-row">
+            <label htmlFor="official-groups">Official releases</label>
+            <textarea id="official-groups" rows={5} value={form.official_groups ?? ""}
+              onChange={(e) => setForm({ ...form, official_groups: e.target.value })} />
+          </div>
+          <p className="section-hint">
+            One publisher or group name per line. On a series page, chapters from these (or from any group with
+            "official" in its name) are tagged Official; every other group gets its own color. Display only:
+            nothing is skipped, chosen or renamed because of it.
+          </p>
+          <div className="form-row">
             <label>Chapter naming (with volume)</label>
             {text("naming_template")}
           </div>

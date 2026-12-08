@@ -28,6 +28,14 @@ DEFAULTS: dict[str, str] = {
     # names or ComicInfo, no source volume data, no volume mapping review, and
     # the Issues page offers to strip Volume tags from existing archives.
     "chapters_only": "false",
+    # Fork: group names shown as "Official" on the series page (one per line)
+    "official_groups": "\n".join([
+        "MANGA UP!", "MANGA Plus", "VIZ Media", "VIZ", "Yen Press", "Seven Seas",
+        "Kodansha", "K MANGA", "Comikey", "J-Novel Club", "Square Enix", "Azuki",
+        "INKR", "Mangamo", "Ize Press", "Tappytoon", "Lezhin", "Manta", "Tapas",
+        "WEBTOON", "Pocket Comics", "Coolmic", "Shonen Jump", "Yen On", "Denpa",
+        "Kaiten Books", "One Peace Books", "Ghost Ship", "TOKYOPOP", "Dark Horse",
+    ]),
     # Fork: refuse a download whose pages are byte-for-byte identical to
     # another chapter already in the series (a source listing one chapter
     # under several numbers). Off = every download is kept.
