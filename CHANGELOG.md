@@ -5,6 +5,11 @@ repository.
 
 ## December 2026
 
+### Bulk retry of rejected duplicates
+- **Retry selected** in Activity now retries items that failed with "duplicate
+  pages rejected" when **Reject duplicate chapters** is off. With the setting
+  on, they are still skipped and left to Try another source.
+
 ### Faster metadata fixes
 - The check that no other chapter shares an archive no longer looks at every
   same-named file in the library (generic names like "Chapter 001.cbz" matched
