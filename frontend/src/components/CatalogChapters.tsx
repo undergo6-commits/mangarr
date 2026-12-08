@@ -6,6 +6,7 @@
 import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { sourceLabel } from "../sources";
 import { ErrorNotice, Modal, Spinner } from "./common";
 
 interface Cell {
@@ -88,9 +89,9 @@ interface Plan {
 type Filter = "all" | "gaps" | "disagree";
 const PAGE = 200;
 
-/** "Weeb Central (EN) · Suwayomi" -> "Weeb Central (EN)" */
+/** "Weeb Central (EN) · Suwayomi" -> "Weeb Central (EN)"; built-in "mangadex" -> "MangaDex" */
 export function shortSourceName(name: string): string {
-  return name.replace(/\s*·\s*Suwayomi$/i, "");
+  return sourceLabel(name).replace(/\s*·\s*Suwayomi$/i, "");
 }
 
 function sourceText(c: { raw_label: string | null; raw_name: string | null; title?: string; parsed_number: number | null }): string {
@@ -109,7 +110,7 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<Filter>("all");
   const [offset, setOffset] = useState(0);
-  const [editing, setEditing] = useState<{ release_id: number; text: string; source: string; row?: string } | null>(null);
+  const [editing, setEditing] = useState<{ release_id: number; text: string; source: string; row?: string; label?: string } | null>(null);
 
   const matrix = useQuery({
     queryKey: ["catalog-chapters", seriesId, filter, offset],
@@ -323,13 +324,13 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
                     onClick={() => { setFilter(f); setOffset(0); setEditing(null); }}>{label}</button>
                 ))}
             </div>
-            <div style={{ overflowX: "auto" }}>
+            <div className="catalog-scroll">
               <table className="data-table catalog-table">
                 <thead>
                   <tr>
                     <th>Chapter</th>
+                    <th title="Whether you have this chapter in Mangarr">You</th>
                     {columns.map((c) => <th key={c.id} title={`${c.name}: ${c.listed} chapters`}>{shortSourceName(c.name)}</th>)}
-                    <th title="Whether you have this chapter in Mangarr">In Mangarr</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -340,6 +341,11 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
                           <b>{row.label}</b>
                           {row.parts > 0 && <span className="pill blue" style={{ marginLeft: 4 }}>{row.parts} parts</span>}
                         </td>
+                        <td>
+                          {row.mangarr
+                            ? (row.mangarr.downloaded ? "have it" : row.mangarr.excluded ? "excluded" : "missing")
+                            : <span style={{ color: "var(--text-dim)" }}>—</span>}
+                        </td>
                         {columns.map((c) => {
                           const cells = [...(row.cells[String(c.id)] ?? [])].sort((a, b) => (a.part ?? 0) - (b.part ?? 0));
                           if (cells.length === 0) return <td key={c.id} style={{ color: "var(--text-dim)" }}>—</td>;
@@ -349,10 +355,10 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
                                 <div key={cell.mapping_id}
                                   className={`catalog-cell${editing?.release_id === cell.release_id ? " selected" : ""}`}
                                   style={{ opacity: cell.listed ? 1 : 0.5 }}
-                                  title={[groupText(cell.group), cell.evidence?.why ? String(cell.evidence.why) : "",
+                                  title={[sourceText(cell), groupText(cell.group), cell.evidence?.why ? String(cell.evidence.why) : "",
                                     "click to change"].filter(Boolean).join(" · ")}
                                   onClick={() => setEditing({ release_id: cell.release_id, text: sourceText(cell),
-                                    source: shortSourceName(c.name), row: row.uuid })}>
+                                    source: shortSourceName(c.name), row: row.uuid, label: row.label })}>
                                   {cell.part != null && <span className="pill blue" style={{ marginRight: 4 }}>part {cell.part}</span>}
                                   {sourceText(cell)}
                                   {cell.decided_by === "manual" && <span style={{ marginLeft: 4, color: "var(--success)" }}>✓</span>}
@@ -361,11 +367,6 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
                             </td>
                           );
                         })}
-                        <td>
-                          {row.mangarr
-                            ? (row.mangarr.downloaded ? "have it" : row.mangarr.excluded ? "excluded" : "missing")
-                            : <span style={{ color: "var(--text-dim)" }}>—</span>}
-                        </td>
                       </tr>
                       {editing?.row === row.uuid && (
                         <tr>
@@ -416,13 +417,13 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
 type EditKind = "exact" | "split_part" | "combined";
 
 function ReleaseEditor({ release, busy, onSave, onCancel }: {
-  release: { release_id: number; text: string; source: string };
+  release: { release_id: number; text: string; source: string; label?: string };
   busy: boolean;
   onSave: (body: unknown) => void;
   onCancel: () => void;
 }) {
   const [kind, setKind] = useState<EditKind>("exact");
-  const [label, setLabel] = useState("");
+  const [label, setLabel] = useState(release.label ?? "");
   const [part, setPart] = useState("1");
   const [last, setLast] = useState("");
 
@@ -448,7 +449,7 @@ function ReleaseEditor({ release, busy, onSave, onCancel }: {
         <option value="split_part">is a part of chapter</option>
         <option value="combined">covers chapters</option>
       </select>
-      <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="45"
+      <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="chapter #"
         style={{ width: 80 }} aria-label="Chapter" />
       {kind === "split_part" && (
         <>part <input type="number" min={1} max={20} value={part} onChange={(e) => setPart(e.target.value)}
