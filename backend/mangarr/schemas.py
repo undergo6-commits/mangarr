@@ -573,6 +573,12 @@ class FileMapIn(BaseModel):
     chapter_id: int
 
 
+class FileMapNumberIn(BaseModel):
+    """Fork: map a file to a chapter by number (chapters-only libraries)."""
+    file_path: str
+    number: float
+
+
 class FileMapRangeIn(BaseModel):
     file_path: str
     from_number: float

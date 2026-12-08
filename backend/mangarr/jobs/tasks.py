@@ -64,6 +64,7 @@ from ..library.matcher import (
 )
 from ..library.naming import chapter_path, series_folder, templates_for, volume_filename
 from ..chapter_authority import creation_filter, effective_mode as effective_chapter_mode
+from ..chapter_list import fills_whole_gap
 from ..library.publish import publish_new_file
 from ..library.volume_merge import merge_chapter_archives
 from ..metadata.anilist import provider as anilist
@@ -713,8 +714,11 @@ async def update_chapters(
         for sc in source_chapters:
             ch = existing.get(sc.number)
             if ch is None:
-                if allowed_new is not None and not allowed_new(src.name, sc.number):
-                    continue  # fork: this source may not add chapters
+                if allowed_new is not None and not allowed_new(src.name, sc.number) \
+                        and not fills_whole_gap(sc.number, existing):
+                    # fork: this source may not add chapters, except a whole
+                    # chapter the series only has decimals of (chapter_list)
+                    continue
                 ch = Chapter(
                     number=sc.number,
                     monitored=chapter_is_wanted(series, sc.number),

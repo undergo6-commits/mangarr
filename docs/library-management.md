@@ -18,7 +18,9 @@ it won't re-download what's on disk.
 3. **Per-series tools** (on the series page):
    - **Scan Disk** — re-scan the folder and adopt any new files.
    - **Files** — see everything found, with unmatched files you can map to a
-     chapter by hand.
+     chapter by hand. With **Chapters only** on, each unmatched file has one
+     chapter box, filled in from its name; **Map** adds the chapter if the
+     series doesn't have it yet (an excluded chapter is never brought back).
    - **Rename** — preview and apply mangarr's naming convention
      (see [File naming](#file-naming)). Renaming **preserves the original
      format** (a `.cbr` stays `.cbr`), never overwrites an existing file, and
@@ -187,9 +189,8 @@ management → Chapters only (no volumes)**. Then:
   Volume tag, but volumes are turned off*. Review the list, then use **Apply
   recommended fixes** to remove just that tag. Whole-volume archives (files
   that name no chapter) keep their tag.
-- To drop volumes from existing **file names**, use **Rename** on a series
-  (or the library rename in System → Cleanup): the preview shows each new name
-  before anything is changed.
+- To drop volumes from existing **file names**, use **Rename** on a series:
+  the preview shows each new name before anything is changed.
 
 Nothing is deleted: the volume numbers already stored stay in the database,
 unused, so turning the setting off again brings the old behaviour back.
@@ -220,6 +221,29 @@ example split parts), based on the *New chapters come from* setting (see
   deleting, Mangarr judges the series again; a file is deleted only when every
   chapter that uses it is part of the deletion, so shared volume archives are
   kept. Items that were kept or failed stay listed with the reason.
+
+Chapters added because a file on disk is named for them (see below) are
+kept here: a whole chapter with a file inside the series' range, or one a
+source lists while the series also has its decimals.
+
+### Missing whole chapters
+
+Some sources list a chapter as decimals (10.1, 10.2) with no plain 10. Files
+named for the whole chapter (`Ch. 0010.cbz`) then can't match. Decimals are
+kept as their own chapters, because they are often extras, and a decimal on
+its own never adds a whole chapter (for some series 10.1 really is the first
+part). A whole chapter is added only on real evidence:
+
+- a file explicitly named for it ("Ch." or "Chapter", with or without a volume
+  in the name), inside the range of chapters the series already has. Scan
+  Disk and library scans add these and match the files;
+- a linked source that lists it while the series has only its decimals, even
+  in "MangaUpdates + each series' top source" mode.
+
+**System → Cleanup → Missing whole chapters** finds every series this affects
+first, without changing anything: it lists the chapters each series would
+gain and the file that proves each one. **Add chapters to selected** then
+scans those series. Files on disk are not changed.
 
 The series page's **Clean up** finds duplicate or orphaned files for that
 series and deletes the ones you select.

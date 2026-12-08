@@ -151,6 +151,20 @@ unblock it takes 5 new failures to block it again. **Retry selected** in
 Activity skips items from a source blocked for their series; retrying a single
 item still works.
 
+## Previewing a source's chapters
+
+In **Edit sources** on a series page, **Chapters** next to a linked source or
+a search result shows that entry's chapter list before you link it (or after):
+how many chapters it lists (whole, decimal, and decimals without their whole
+chapter), the first and last ten numbers, how many of the series' whole
+chapters it has, and the numbers the series doesn't have. A note sums it up:
+
+- **whole chapters** — numbers line up with the series;
+- **split** — many chapters are listed only as decimals (10.1, 10.2 without
+  10). Those stay decimal chapters and won't match whole-chapter files;
+- **doesn't line up** — it lists fewer than half of the series' whole
+  chapters: different numbering, or the wrong series.
+
 ## When a download fails
 
 In **Activity**, **Retry selected** tries every selected failed item again from
