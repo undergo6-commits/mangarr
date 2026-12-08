@@ -75,6 +75,7 @@ class ChapterOut(BaseModel):
     available_sources: str | None
     file_source: str = ""
     file_group: str = ""
+    listed_groups: str = ""  # fork: newline-separated
 
 
 class SeriesOut(BaseModel):

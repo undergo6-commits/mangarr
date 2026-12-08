@@ -218,6 +218,9 @@ class Chapter(Base):
     # files adopted from disk, which upgrades and volume merges never touch.
     file_source: Mapped[str] = mapped_column(String, default="")
     file_group: Mapped[str] = mapped_column(String, default="")
+    # Fork: scanlation groups linked sources list for this number
+    # (newline-separated). Shown on the series page; never used to pick.
+    listed_groups: Mapped[str] = mapped_column(Text, default="")
     # Filename-based PDF adoption can be rechecked. Manual single mappings
     # stay pinned; manually mapped ranges and renamed files can yield to an
     # exact chapter file without relying on their current filenames.

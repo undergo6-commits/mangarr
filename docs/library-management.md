@@ -227,6 +227,26 @@ Chapters added because a file on disk is named for them (see below) are
 kept here: a whole chapter with a file inside the series' range, or one a
 source lists while the series also has its decimals.
 
+### Releases (groups) on the series page
+
+Some sites host several releases of a series under one entry, each numbered
+its own way: one team numbers every piece as a whole chapter, another keeps
+the original parts (3-1, 3-2), listed as 3.1 and 3.2. Mangarr keeps all of
+them and labels each chapter with its release in the **Release** column:
+
+- the group recorded when Mangarr downloaded the file, or
+- the one group the linked sources list for that number (Suwayomi sources and
+  MangaDex report groups; Weeb Central doesn't).
+
+Several groups listing one number, or none, shows as unknown. Each group gets
+its own color, and groups on **Settings → Media Management → Official
+releases** (or with "official" in the name) are tagged Official. When a series
+has more than one release, the buttons above the chapter list show each with
+its count; click one to see only its chapters.
+
+This is display only: nothing is skipped, chosen, renamed or written into
+files because of it, and file names stay as Kavita expects them.
+
 ### Missing whole chapters
 
 Some sources list a chapter as decimals (10.1, 10.2) with no plain 10. Files
