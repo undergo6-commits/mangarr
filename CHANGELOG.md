@@ -5,6 +5,12 @@ repository.
 
 ## December 2026
 
+### Rename library
+- System → Cleanup → **Rename library**: read-only preview of every series'
+  renames (counts, an example, the full list per series, taken names
+  flagged), then **Rename selected**. Same rules as the series page's Rename;
+  each series is re-planned just before its files move and Kavita rescans it.
+
 ### Chapter numbering: whole chapters from real evidence
 - A file explicitly named for a whole chapter ("Ch. 0010") inside the series'
   chapter range adds that chapter on Scan Disk and library scans, so files no

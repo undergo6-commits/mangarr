@@ -456,6 +456,43 @@ async def apply_chapter_repair(body: CleanupRemoveIn):
     return {"detail": "started"}
 
 
+# ---- rename library (fork) ------------------------------------------------
+
+@router.get("/system/library-rename")
+async def get_library_rename():
+    from ..jobs import library_rename
+
+    return library_rename.snapshot()
+
+
+@router.get("/system/library-rename/series/{series_id}")
+async def get_library_rename_series(series_id: int):
+    from ..jobs import library_rename
+
+    items = library_rename.series_items(series_id)
+    if items is None:
+        raise HTTPException(404, "This series has nothing to rename in the current preview")
+    return items
+
+
+@router.post("/system/library-rename/scan", status_code=202)
+async def start_library_rename_scan():
+    from ..jobs import library_rename
+
+    if library_rename.state["applying"] or not tracking.start_manual("library_rename"):
+        raise HTTPException(409, "A rename preview or rename is already running")
+    return {"detail": "started"}
+
+
+@router.post("/system/library-rename/apply", status_code=202)
+async def apply_library_rename(body: CleanupRemoveIn):
+    from ..jobs import library_rename
+
+    if not library_rename.start_apply(body.series_ids):
+        raise HTTPException(409, "Wait for the preview or the current rename to finish")
+    return {"detail": "started"}
+
+
 @router.post("/system/cleanup/series/{series_id}/delete-files")
 async def cleanup_delete_files(series_id: int):
     from ..jobs import chapter_cleanup

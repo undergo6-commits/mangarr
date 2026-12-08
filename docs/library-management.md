@@ -189,8 +189,9 @@ management → Chapters only (no volumes)**. Then:
   Volume tag, but volumes are turned off*. Review the list, then use **Apply
   recommended fixes** to remove just that tag. Whole-volume archives (files
   that name no chapter) keep their tag.
-- To drop volumes from existing **file names**, use **Rename** on a series:
-  the preview shows each new name before anything is changed.
+- To drop volumes from existing **file names**, use **Rename** on a series,
+  or **System → Cleanup → Rename library** for every series at once: the
+  preview shows each new name before anything is changed.
 
 Nothing is deleted: the volume numbers already stored stay in the database,
 unused, so turning the setting off again brings the old behaviour back.
@@ -244,6 +245,17 @@ part). A whole chapter is added only on real evidence:
 first, without changing anything: it lists the chapters each series would
 gain and the file that proves each one. **Add chapters to selected** then
 scans those series. Files on disk are not changed.
+
+### Rename library
+
+**System → Cleanup → Rename library** runs the series page's Rename across
+the whole library. **Preview renames** lists every series with files whose
+names don't match the naming template, with the number of files and an
+example; **Show all** lists every rename for a series, and names that are
+already taken are flagged (those files are skipped). **Rename selected** then
+renames the chosen series one at a time. Each series is planned again just
+before its files move, files are renamed in place, an existing file is never
+overwritten, nothing is deleted, and Kavita rescans each renamed series.
 
 The series page's **Clean up** finds duplicate or orphaned files for that
 series and deletes the ones you select.
