@@ -32,6 +32,7 @@ export interface CatalogStatus {
     column_count?: string;
   };
   mangabaka_import: { running: boolean; step: string; error: string; done_bytes: number; total_bytes: number };
+  backfill: { running: boolean; done: number; total: number; failed: number; error: string; remaining_saved: number };
 }
 
 export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm: (f: SettingsType) => void }) {
@@ -39,13 +40,20 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
   const status = useQuery({
     queryKey: ["catalog-status"],
     queryFn: () => api.get<CatalogStatus>("/catalog/status"),
-    refetchInterval: (query) => (query.state.data?.mangabaka_import.running ? 2000 : false),
+    refetchInterval: (query) =>
+      query.state.data?.mangabaka_import.running || query.state.data?.backfill?.running ? 3000 : false,
   });
   const start = useMutation({
     mutationFn: (kind: "download" | "import-file") => api.post(`/catalog/mangabaka/${kind}`),
     onSettled: () => setTimeout(() => queryClient.invalidateQueries({ queryKey: ["catalog-status"] }), 500),
   });
+  const backfill = useMutation({
+    mutationFn: (scope: "missing" | "all" | "resume" | "stop") =>
+      scope === "stop" ? api.del("/catalog/backfill") : api.post("/catalog/backfill", { scope }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["catalog-status"] }),
+  });
   const s = status.data;
+  const bf = s?.backfill;
   const job = s?.mangabaka_import;
   const mb = s?.mangabaka;
 
@@ -125,6 +133,37 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
           </p>
         </>
       )}
+      <h4>Collect the library</h4>
+      <p className="section-hint">
+        Refreshes record series as they come up. To fill the catalog now, collect every series with linked
+        sources: one series at a time, each source keeping its own rate limits, so a large library takes a
+        while. It can be stopped and resumed, and survives a restart.
+      </p>
+      {backfill.isError && <ErrorNotice error={backfill.error} />}
+      <div className="form-row" style={{ gap: 8, flexWrap: "wrap" }}>
+        {bf?.running ? (
+          <button className="btn" onClick={() => backfill.mutate("stop")}>Stop</button>
+        ) : (
+          <>
+            <button className="btn" disabled={!s?.enabled || backfill.isPending}
+              title="Series not collected yet" onClick={() => backfill.mutate("missing")}>Collect new series</button>
+            <button className="btn" disabled={!s?.enabled || backfill.isPending}
+              title="Every series with linked sources, again" onClick={() => backfill.mutate("all")}>Collect all</button>
+            {(bf?.remaining_saved ?? 0) > 0 && (
+              <button className="btn" disabled={!s?.enabled || backfill.isPending}
+                onClick={() => backfill.mutate("resume")}>Resume ({bf!.remaining_saved} left)</button>
+            )}
+          </>
+        )}
+      </div>
+      {bf && (bf.running || bf.done > 0) && (
+        <p className="section-hint">
+          {bf.running ? "Collecting: " : "Last run: "}{bf.done} of {bf.total} series
+          {bf.failed > 0 && `, ${bf.failed} failed`}{bf.error && ` — ${bf.error}`}
+        </p>
+      )}
+      {!s?.enabled && <p className="section-hint">Turn the catalog on and save first.</p>}
+
       <p className="section-hint">
         MangaBaka data is free for personal, non-commercial use; credit MangaBaka and the original
         providers. Each installation downloads its own copy.

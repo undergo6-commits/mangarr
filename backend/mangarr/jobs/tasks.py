@@ -858,7 +858,8 @@ def _record_catalog_observations(series: Series, links: dict, results, cached_ke
             )
             if obs is not None:
                 observations.append(obs)
-        catalog_bridge.schedule(series.id, catalog_bridge.series_ref(series), observations)
+        catalog_bridge.schedule(series.id, catalog_bridge.series_ref(series), observations,
+                                [(name, str(link.external_id)) for name, link in links.items()])
     except Exception:  # noqa: BLE001
         log.warning("catalog: could not capture the refresh of %r", series.title, exc_info=True)
 

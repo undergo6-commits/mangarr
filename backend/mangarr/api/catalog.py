@@ -6,11 +6,13 @@ import asyncio
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import catalog_bridge, settings_service
 from ..catalog.queries import ROW_FILTERS
+from ..catalog.review import ReviewError
 from ..catalog.service import get_catalog
 from ..db import get_session
 from ..models import Chapter, Series
@@ -32,6 +34,7 @@ async def catalog_status(session: AsyncSession = Depends(get_session)):
     linked = (await session.execute(
         select(Series.id).where(Series.catalog_uuid.is_not(None)))).all()
     data = await get_catalog().status()
+    data["backfill"] = await asyncio.to_thread(catalog_bridge.backfill_progress)
     return {"enabled": catalog_bridge.enabled(values), "linked_series": len(linked), **data}
 
 
@@ -142,3 +145,109 @@ def _as_float(label: str) -> float | None:
         return float(Decimal(label))
     except (InvalidOperation, ValueError):
         return None
+
+
+# ------------------------------------------------------------------ review
+
+class PatternDecision(BaseModel):
+    key: str
+    accept: bool
+    expected_count: int | None = None
+
+
+class Target(BaseModel):
+    label: str
+    part: int | None = None
+    relation: str | None = None
+
+
+class ReleaseDecision(BaseModel):
+    action: str  # map | reject | clear
+    targets: list[Target] = []
+    reason: str = ""
+
+
+async def _linked_series(session: AsyncSession, series_id: int) -> tuple[Series, str]:
+    values = await settings_service.get_all(session)
+    if not catalog_bridge.enabled(values):
+        raise HTTPException(409, "Turn the catalog on first (Settings -> Catalog)")
+    series = await session.get(Series, series_id)
+    if series is None:
+        raise HTTPException(404, "Series not found")
+    if not series.catalog_uuid:
+        raise HTTPException(409, "Nothing recorded for this series yet: collect it first")
+    return series, series.catalog_uuid
+
+
+@router.get("/series/{series_id}/review")
+async def series_review(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Open proposals grouped by source and pattern, and recent decisions."""
+    _, series_uuid = await _linked_series(session, series_id)
+    catalog = get_catalog()
+    return {"patterns": await catalog.patterns(series_uuid),
+            "history": await catalog.history(series_uuid)}
+
+
+@router.post("/series/{series_id}/review")
+async def decide_series_pattern(series_id: int, body: PatternDecision,
+                                session: AsyncSession = Depends(get_session)):
+    """Accept or reject every open proposal of one pattern at once."""
+    _, series_uuid = await _linked_series(session, series_id)
+    try:
+        return await get_catalog().decide_pattern(series_uuid, body.key, body.accept, body.expected_count)
+    except ReviewError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/series/{series_id}/releases/{release_id}")
+async def decide_release(series_id: int, release_id: int, body: ReleaseDecision,
+                         session: AsyncSession = Depends(get_session)):
+    """Map one release to chapter(s), reject it, or clear your decision."""
+    _, series_uuid = await _linked_series(session, series_id)
+    catalog = get_catalog()
+
+    def owner():
+        owning = catalog.series_of_release(release_id)
+        with catalog.store.read() as conn:
+            return owning, catalog.store.resolve_uuid(conn, series_uuid)
+
+    owning, resolved = await asyncio.to_thread(owner)
+    if owning is None or owning != resolved:
+        raise HTTPException(404, "That release isn't part of this series")
+    try:
+        if body.action == "map":
+            return await catalog.map_release(release_id, [t.model_dump() for t in body.targets], body.reason)
+        if body.action == "reject":
+            return await catalog.reject_release(release_id, body.reason)
+        if body.action == "clear":
+            return await catalog.clear_release(release_id)
+    except ReviewError as exc:
+        raise HTTPException(422, str(exc)) from None
+    raise HTTPException(422, "action must be map, reject or clear")
+
+
+# ---------------------------------------------------------------- backfill
+
+class BackfillStart(BaseModel):
+    scope: str = "missing"  # missing | all | resume
+
+
+@router.get("/backfill")
+async def backfill_status():
+    return await asyncio.to_thread(catalog_bridge.backfill_progress)
+
+
+@router.post("/backfill")
+async def backfill_start(body: BackfillStart, session: AsyncSession = Depends(get_session)):
+    """Collect every library series with linked sources, one series at a
+    time (resumable; each source keeps its own rate limits)."""
+    if body.scope not in ("missing", "all", "resume"):
+        raise HTTPException(422, "scope must be missing, all or resume")
+    if not catalog_bridge.enabled(await settings_service.get_all(session)):
+        raise HTTPException(409, "Turn the catalog on first (Settings -> Catalog)")
+    return await catalog_bridge.start_backfill(body.scope)
+
+
+@router.delete("/backfill")
+async def backfill_cancel():
+    return catalog_bridge.cancel_backfill()

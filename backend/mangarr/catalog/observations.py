@@ -1,4 +1,4 @@
-"""Recording what providers list, and proposing chapter rows from it.
+"""Recording what providers list (proposals: see reconcile.py).
 
 Everything here is synchronous and runs in a worker thread through
 CatalogStore.run(). Every write is idempotent: recording the same refresh
@@ -7,16 +7,13 @@ twice changes nothing but timestamps.
 
 from __future__ import annotations
 
-import json
-import re
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
 
-from .labels import label_from_number, normalize_label, same_number, sort_key, title_key
+from .labels import title_key
+from .reconcile import ALGORITHM_VERSION, classify, propose, release_label  # noqa: F401 (re-exported)
 from .store import CatalogStore, utcnow
-
-ALGORITHM_VERSION = 1
 KEEP_OBSERVATIONS = 30  # per provider entry
 
 COMPLETE, PARTIAL, CACHED, FAILED = "complete", "partial", "cached", "failed"
@@ -154,14 +151,25 @@ def _set_auto_external_id(conn, series_uuid: str, namespace: str, value: str, no
 
 # ------------------------------------------------------------ observations
 
-def record(store: CatalogStore, ref: SeriesRef, observations: list[ProviderObs]) -> str:
+def record(store: CatalogStore, ref: SeriesRef, observations: list[ProviderObs],
+           linked: list[tuple[str, str]] | None = None) -> str:
     """Store one refresh's provider lists and re-propose chapter rows.
+    ``linked`` is every (provider, external series id) the series links now:
+    other entries stop taking part in proposals (kept as history).
     Returns the catalog series uuid (for the operational link)."""
     with store.write() as conn:
         series_uuid = ensure_series(conn, store, ref)
         now = utcnow()
         for obs in observations:
             _record_one(conn, series_uuid, obs, now)
+        if linked is not None:
+            current = {(p, str(e)) for p, e in linked}
+            for row in conn.execute(
+                "SELECT id, provider_key, external_series_id, active FROM catalog_provider_series"
+                " WHERE series_uuid=?", (series_uuid,)).fetchall():
+                active = int((row["provider_key"], row["external_series_id"]) in current)
+                if active != row["active"]:
+                    conn.execute("UPDATE catalog_provider_series SET active=? WHERE id=?", (active, row["id"]))
         propose(conn, series_uuid)
     return series_uuid
 
@@ -253,150 +261,3 @@ def _upsert_release(conn, ps_id: int, rel: ReleaseObs, now: str) -> None:
         )
     else:
         conn.execute("UPDATE catalog_releases SET last_seen=? WHERE id=?", (now, row["id"]))
-
-
-# --------------------------------------------------------------- proposals
-
-_KIND_PATTERNS = [
-    ("prologue_epilogue", re.compile(r"\b(prologue|epilogue)\b", re.I)),
-    ("non_story", re.compile(r"\b(notice|announcement|hiatus|delay|recap|preview|q\s*&\s*a)\b", re.I)),
-    ("extra", re.compile(r"\b(extra|bonus|side\s*stor(y|ies)|special|omake|afterword|spin[- ]?off)\b", re.I)),
-]
-
-
-def classify(label: str, titles: list[str]) -> tuple[str, str]:
-    """(kind, evidence). A decimal label alone never makes an extra."""
-    for kind, pattern in _KIND_PATTERNS:
-        for title in titles:
-            if title and pattern.search(title):
-                return kind, f"title: {title[:80]}"
-    if re.fullmatch(r"\d+", label):
-        return "main", "whole chapter number"
-    return "unknown", ""
-
-
-def release_label(row) -> tuple[str | None, bool]:
-    """(label, from_raw). Raw text wins; otherwise the parsed number."""
-    raw = normalize_label(row["raw_label"])
-    if raw is not None:
-        return raw, True
-    return label_from_number(row["parsed_number"]), False
-
-
-def propose(conn: sqlite3.Connection, series_uuid: str) -> dict:
-    """Rebuild automatic chapter rows and mappings for a series from its
-    listed releases. Manual decisions (confirmed or rejected, chapters or
-    mappings) are never changed."""
-    now = utcnow()
-    releases = conn.execute(
-        "SELECT r.*, ps.provider_key FROM catalog_releases r"
-        " JOIN catalog_provider_series ps ON ps.id = r.provider_series_id"
-        " WHERE ps.series_uuid=? AND r.listed=1",
-        (series_uuid,),
-    ).fetchall()
-    manual_releases = {r["release_id"] for r in conn.execute(
-        "SELECT m.release_id FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
-        " WHERE c.series_uuid=? AND m.decided_by='manual'", (series_uuid,)
-    )}
-
-    labelled: list[tuple[sqlite3.Row, str | None, bool]] = [
-        (r, *release_label(r)) for r in releases
-    ]
-    raw_labels = {label for _, label, from_raw in labelled if label and from_raw}
-    wanted: dict[int, tuple[str, str]] = {}  # release id -> (label, method)
-    unresolved: dict[int, str] = {}
-    for row, label, from_raw in labelled:
-        if row["id"] in manual_releases:
-            continue
-        if label is None:
-            unresolved[row["id"]] = "no chapter number"
-            continue
-        if not from_raw:
-            twins = sorted(r for r in raw_labels if r != label and same_number(r, label))
-            if twins:
-                unresolved[row["id"]] = (
-                    f"number {label} could be {' or '.join([label, *twins])}: another source "
-                    "writes these as different chapters"
-                )
-                continue
-        wanted[row["id"]] = (label, "label-agreement" if from_raw else "number-agreement")
-
-    # chapter rows (deterministic uuids: the same label is always the same row)
-    titles_by_label: dict[str, list[str]] = {}
-    for row, label, _ in labelled:
-        if label and row["id"] in wanted:
-            titles_by_label.setdefault(label, []).append(row["title"] or row["raw_name"] or "")
-    chapter_uuid: dict[str, str] = {}
-    for label, titles in titles_by_label.items():
-        cid = str(uuid.uuid5(uuid.UUID(series_uuid), f"chapter:{label}"))
-        chapter_uuid[label] = cid
-        kind, kind_evidence = classify(label, titles)
-        title = next((t for t in titles if t), "")
-        existing = conn.execute("SELECT * FROM catalog_chapters WHERE uuid=?", (cid,)).fetchone()
-        if existing is None:
-            conn.execute(
-                "INSERT INTO catalog_chapters (uuid, series_uuid, label, sort_key, title, kind,"
-                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (cid, series_uuid, label, sort_key(label), title, kind, now, now),
-            )
-        elif existing["decided_by"] == "auto" and (existing["kind"], existing["title"]) != (kind, title):
-            conn.execute(
-                "UPDATE catalog_chapters SET kind=?, title=?, revision=revision+1, updated_at=?"
-                " WHERE uuid=?", (kind, title, now, cid),
-            )
-
-    # agreement counts as evidence
-    providers_per_label: dict[str, set[str]] = {}
-    for row, label, _ in labelled:
-        if row["id"] in wanted:
-            providers_per_label.setdefault(wanted[row["id"]][0], set()).add(row["provider_key"])
-
-    current = conn.execute(
-        "SELECT m.* FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
-        " WHERE c.series_uuid=? AND m.decided_by='auto'", (series_uuid,)
-    ).fetchall()
-    listed_ids = {r["id"] for r in releases}
-    keep: set[tuple[int, str]] = set()
-    for release_id, (label, method) in wanted.items():
-        cid = chapter_uuid[label]
-        keep.add((release_id, cid))
-        evidence = json.dumps({
-            "label": label,
-            "providers_agreeing": sorted(providers_per_label.get(label, ())),
-        }, sort_keys=True)
-        conn.execute(
-            "INSERT INTO catalog_mappings (release_id, chapter_uuid, relation, state, method,"
-            " evidence, algorithm_version, created_at, updated_at)"
-            " VALUES (?, ?, 'exact', 'proposed', ?, ?, ?, ?, ?)"
-            " ON CONFLICT (release_id, chapter_uuid) DO UPDATE SET"
-            " method=excluded.method, evidence=excluded.evidence,"
-            " algorithm_version=excluded.algorithm_version,"
-            " revision=CASE WHEN evidence != excluded.evidence OR method != excluded.method"
-            "   THEN revision+1 ELSE revision END,"
-            " updated_at=CASE WHEN evidence != excluded.evidence OR method != excluded.method"
-            "   THEN excluded.updated_at ELSE updated_at END"
-            " WHERE decided_by='auto'",
-            (release_id, cid, method, evidence, ALGORITHM_VERSION, now, now),
-        )
-    # automatic mappings this run no longer supports: only for releases that
-    # are still listed (a delisted release keeps its last mapping as history)
-    stale = [m["id"] for m in current
-             if m["release_id"] in listed_ids and (m["release_id"], m["chapter_uuid"]) not in keep]
-    conn.executemany("DELETE FROM catalog_mappings WHERE id=?", [(i,) for i in stale])
-
-    conn.execute(
-        "DELETE FROM catalog_unresolved WHERE release_id IN (SELECT r.id FROM catalog_releases r"
-        " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id WHERE ps.series_uuid=?)",
-        (series_uuid,),
-    )
-    conn.executemany(
-        "INSERT INTO catalog_unresolved (release_id, reason, updated_at) VALUES (?, ?, ?)",
-        [(rid, reason, now) for rid, reason in unresolved.items()],
-    )
-    # automatic rows nothing points at any more
-    conn.execute(
-        "DELETE FROM catalog_chapters WHERE series_uuid=? AND decided_by='auto' AND state='proposed'"
-        " AND NOT EXISTS (SELECT 1 FROM catalog_mappings m WHERE m.chapter_uuid=catalog_chapters.uuid)",
-        (series_uuid,),
-    )
-    return {"chapters": len(chapter_uuid), "mapped": len(wanted), "unresolved": len(unresolved)}

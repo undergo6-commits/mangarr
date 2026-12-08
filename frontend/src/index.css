@@ -593,6 +593,43 @@ table.data-table {
   flex-direction: column;
 }
 
+/* Fork: wide dialogs (catalog chapter sources) */
+.modal.modal-wide {
+  width: min(1500px, 97vw);
+  max-height: 92vh;
+}
+
+.catalog-table th:first-child,
+.catalog-table td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--bg-surface);
+  z-index: 1;
+}
+
+.catalog-table td,
+.catalog-table th {
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+
+.catalog-table th {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.catalog-cell {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 1px 3px;
+}
+
+.catalog-cell:hover,
+.catalog-cell.selected {
+  background: var(--bg-hover);
+  outline: 1px solid var(--border);
+}
+
 .modal-header {
   display: flex;
   align-items: center;

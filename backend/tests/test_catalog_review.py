@@ -1,0 +1,109 @@
+"""Fork: catalog manual decisions — bulk patterns, single releases, identity."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from mangarr.catalog import queries, review
+from mangarr.catalog.observations import SeriesRef, record
+from mangarr.catalog.store import CatalogStore
+from tests.test_catalog_reconcile import TITLES, cells_by_row, r, src
+
+
+def store_with_offset(tmp_path: Path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    reference = [r(100.0 + i, raw=str(100 + i), title=t, ext=f"md{i}") for i, t in enumerate(TITLES)]
+    shifted = [r(101.0 + i, f"Ep. {101 + i} - {t}", ext=f"s{i}") for i, t in enumerate(TITLES)]
+    lists = [src("mangadex", reference), src("suwa-1", shifted)]
+    uuid = record(store, SeriesRef(1, title="A"), lists)
+    return store, uuid, lists
+
+
+def release_id(store, ext):
+    with store.read() as conn:
+        return conn.execute("SELECT id FROM catalog_releases WHERE external_release_id=?", (ext,)).fetchone()[0]
+
+
+def test_patterns_group_an_offset_into_one_decision(tmp_path):
+    store, uuid, _ = store_with_offset(tmp_path)
+    pats = {p["kind"]: p for p in review.patterns(store, uuid)}
+    assert pats["offset"]["count"] == len(TITLES)
+    assert "1 higher" in pats["offset"]["description"]
+    assert pats["offset"]["examples"][0] == {"source": "Ep. 101 - The Duel", "chapter": "100"}
+
+
+def test_accepting_a_pattern_confirms_and_survives_refresh(tmp_path):
+    store, uuid, lists = store_with_offset(tmp_path)
+    key = next(p["key"] for p in review.patterns(store, uuid) if p["kind"] == "offset")
+    result = review.decide_pattern(store, uuid, key, accept=True, expected_count=len(TITLES))
+    assert result == {"decided": len(TITLES), "state": "confirmed"}
+    record(store, SeriesRef(1, catalog_uuid=uuid, title="A"), lists)  # automation runs again
+    matrix = queries.series_matrix(store, uuid)
+    cells = [c for row in matrix["rows"] for items in row["cells"].values() for c in items
+             if c["raw_name"]]
+    assert {(c["state"], c["decided_by"]) for c in cells} == {("confirmed", "manual")}
+    assert all(p["kind"] != "offset" for p in review.patterns(store, uuid))
+    assert review.history(store, uuid)[0]["action"] == "accept"
+
+
+def test_stale_review_is_refused(tmp_path):
+    store, uuid, _ = store_with_offset(tmp_path)
+    key = next(p["key"] for p in review.patterns(store, uuid) if p["kind"] == "offset")
+    with pytest.raises(review.ReviewError, match="changed"):
+        review.decide_pattern(store, uuid, key, accept=True, expected_count=3)
+
+
+def test_rejecting_a_pattern_keeps_automation_away(tmp_path):
+    store, uuid, lists = store_with_offset(tmp_path)
+    key = next(p["key"] for p in review.patterns(store, uuid) if p["kind"] == "offset")
+    review.decide_pattern(store, uuid, key, accept=False)
+    record(store, SeriesRef(1, catalog_uuid=uuid, title="A"), lists)
+    matrix = queries.series_matrix(store, uuid)
+    assert len(matrix["rejected"]) == len(TITLES)
+    assert "suwa-1" not in {p for row in cells_by_row(matrix).values() for p in row}
+
+
+def test_map_reject_and_clear_one_release(tmp_path):
+    store, uuid, lists = store_with_offset(tmp_path)
+    rid = release_id(store, "s0")
+    review.map_release(store, rid, [{"label": "3", "part": 1, "relation": "split_part"}], "checked pages")
+    rows = cells_by_row(queries.series_matrix(store, uuid))
+    assert rows["3"]["suwa-1"] == [("Ep. 101 - The Duel", 1)]
+    review.reject_release(store, rid)
+    assert "3" not in cells_by_row(queries.series_matrix(store, uuid))
+    review.clear_release(store, rid)  # automation proposes again
+    rows = cells_by_row(queries.series_matrix(store, uuid))
+    assert rows["100"]["suwa-1"] == [("Ep. 101 - The Duel", None)]
+    actions = [h["action"] for h in review.history(store, uuid)]
+    assert actions[:3] == ["clear", "reject", "map"]
+
+
+def test_bad_targets_are_refused(tmp_path):
+    store, uuid, _ = store_with_offset(tmp_path)
+    rid = release_id(store, "s0")
+    with pytest.raises(review.ReviewError):
+        review.map_release(store, rid, [{"label": "abc"}])
+    with pytest.raises(review.ReviewError):
+        review.map_release(store, rid, [{"label": "3", "relation": "split_part"}])
+    with pytest.raises(review.ReviewError):
+        review.map_release(store, rid, [{"label": "3"}, {"label": "4"}])  # must be combined
+
+
+def test_fix_match_becomes_manual_identity_and_rejects_the_old_entry(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    uuid = record(store, SeriesRef(1, title="Parasite", mangaupdates_id=111), [])
+    review.record_identity(store, SeriesRef(1, catalog_uuid=uuid, title="Parasite", mangaupdates_id=222),
+                           "mangaupdates", "222", replaced={"mangaupdates": 111, "anilist": None})
+    with store.read() as conn:
+        ids = {(n, v): ver for n, v, ver in conn.execute(
+            "SELECT namespace, external_id, verification FROM catalog_external_ids")}
+        state = conn.execute("SELECT identity_state FROM catalog_series").fetchone()[0]
+    assert ids == {("mangaupdates", "222"): "manual", ("mangaupdates", "111"): "rejected"}
+    assert state == "manual"
+    # a later refresh still carrying the old id never brings it back as the match
+    other = record(store, SeriesRef(9, title="Other", mangaupdates_id=111), [])
+    assert other != uuid

@@ -11,7 +11,7 @@ from sqlalchemy import Integer, case, cast, func, or_, select, text, update as s
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .. import settings_service
+from .. import catalog_bridge, settings_service
 from ..adding import (
     AddOptions,
     LibraryIndex,
@@ -818,6 +818,8 @@ async def fix_series_match(
             raise HTTPException(404, "Series not found")
         old = (f"MangaUpdates {series.mangaupdates_id}" if series.mangaupdates_id
                else f"AniList {series.anilist_id}")
+        # fork (catalog): the entries this pick replaces, recorded as wrong for this series
+        replaced_ids = {"mangaupdates": series.mangaupdates_id, "anilist": series.anilist_id}
         if body.provider == "mangaupdates":
             series.mangaupdates_id = provider_id
             # identity (title, cover, description) follows the chosen entry
@@ -851,6 +853,10 @@ async def fix_series_match(
                     "without a file removed"),
         ))
         await session.commit()
+        catalog_on = catalog_bridge.enabled(await settings_service.get_all(session))
+        if catalog_on:
+            catalog_bridge.identity_decision(series, body.provider, provider_id,
+                                             replaced=replaced_ids, action="fix-match")
     finally:
         lock.release()
     log.info("Series %d rematched to %s %d", series_id, body.provider, provider_id)

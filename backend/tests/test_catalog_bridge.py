@@ -179,3 +179,53 @@ def get_store():
     from mangarr.catalog.service import get_catalog
 
     return get_catalog().store
+
+
+async def _wait_backfill():
+    import asyncio
+
+    for _ in range(200):
+        if not catalog_bridge.backfill_progress()["running"]:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("backfill did not finish")
+
+
+async def test_backfill_collects_series_and_clears_its_queue(maker, tmp_path, monkeypatch):
+    async def settings(session):
+        return {}
+
+    monkeypatch.setattr(tasks.registry, "apply_settings", settings)
+    monkeypatch.setattr(tasks.registry, "enabled_direct_sources", lambda values: [Src("a", ["1", "2"])])
+    monkeypatch.setattr(catalog_bridge, "BACKFILL_PAUSE", 0)
+    async with maker() as session:
+        first = await _series(session, tmp_path, "One")
+        second = await _series(session, tmp_path, "Two")
+    progress = await catalog_bridge.start_backfill("missing")
+    assert progress["total"] == 2
+    await _wait_backfill()
+    await catalog_bridge.drain()
+    async with maker() as session:
+        assert (await session.get(Series, first.id)).catalog_uuid
+        assert (await session.get(Series, second.id)).catalog_uuid
+    assert catalog_bridge.backfill_progress()["remaining_saved"] == 0
+    # nothing left to collect in "missing" mode
+    assert (await catalog_bridge.start_backfill("missing"))["total"] == 0
+    await _wait_backfill()
+
+
+async def test_identity_decision_is_recorded_and_linked(maker, tmp_path):
+    async with maker() as session:
+        series = await _series(session, tmp_path, "Ident")
+        series.mangaupdates_id = 222
+        await session.commit()
+        catalog_bridge.identity_decision(series, "mangaupdates", 222, replaced={"mangaupdates": 111})
+    await catalog_bridge.drain()
+    async with maker() as session:
+        uuid = (await session.get(Series, series.id)).catalog_uuid
+    assert uuid
+    with get_store().read() as conn:
+        ids = dict(((n, v), ver) for n, v, ver in conn.execute(
+            "SELECT namespace, external_id, verification FROM catalog_external_ids"))
+    assert ids[("mangaupdates", "222")] == "manual"
+    assert ids[("mangaupdates", "111")] == "rejected"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import mangabaka, observations, queries
+from . import mangabaka, observations, queries, review
 from .store import CatalogStore
 
 log = logging.getLogger(__name__)
@@ -25,6 +25,43 @@ class Catalog:
 
     async def matrix(self, series_uuid: str, **kwargs) -> dict | None:
         return await self.store.run(lambda: queries.series_matrix(self.store, series_uuid, **kwargs))
+
+    async def record_refresh_linked(self, ref: observations.SeriesRef,
+                                    provider_obs: list[observations.ProviderObs],
+                                    linked: list[tuple[str, str]]) -> str:
+        return await self.store.run(observations.record, self.store, ref, provider_obs, linked)
+
+    async def patterns(self, series_uuid: str) -> list[dict]:
+        return await self.store.run(review.patterns, self.store, series_uuid)
+
+    async def decide_pattern(self, series_uuid: str, key: str, accept: bool,
+                             expected_count: int | None = None) -> dict:
+        return await self.store.run(review.decide_pattern, self.store, series_uuid, key, accept,
+                                    expected_count)
+
+    async def map_release(self, release_id: int, targets: list[dict], reason: str = "") -> dict:
+        return await self.store.run(review.map_release, self.store, release_id, targets, reason)
+
+    async def reject_release(self, release_id: int, reason: str = "") -> dict:
+        return await self.store.run(review.reject_release, self.store, release_id, reason)
+
+    async def clear_release(self, release_id: int) -> dict:
+        return await self.store.run(review.clear_release, self.store, release_id)
+
+    async def history(self, series_uuid: str) -> list[dict]:
+        return await self.store.run(review.history, self.store, series_uuid)
+
+    async def record_identity(self, ref: observations.SeriesRef, namespace: str, value: str,
+                              *, replaced: dict | None = None, action: str = "fix-match") -> str:
+        return await self.store.run(lambda: review.record_identity(
+            self.store, ref, namespace, value, replaced=replaced, action=action))
+
+    def series_of_release(self, release_id: int) -> str | None:
+        with self.store.read() as conn:
+            row = conn.execute(
+                "SELECT ps.series_uuid FROM catalog_releases r JOIN catalog_provider_series ps"
+                " ON ps.id=r.provider_series_id WHERE r.id=?", (release_id,)).fetchone()
+            return self.store.resolve_uuid(conn, row["series_uuid"]) if row else None
 
     async def status(self) -> dict:
         data = await self.store.run(queries.status, self.store)

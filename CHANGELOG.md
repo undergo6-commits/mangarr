@@ -5,6 +5,29 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog, stage 1b
+- **Chapter sources** now proposes which chapter each release is, with the
+  evidence: numbering offsets (a run of at least 5 releases whose names match
+  another source at a constant difference, or titles like "Chapter 280 - 237";
+  only inside that run), chapters released in parts ("Part 1", "(1)",
+  "[1/2]", "Chapter 3: Chapter 3.1: …", or W.1/W.2 numbering) shown as one
+  chapter with p1/p2, and ranges ("Chapters 10-12"). A part never counts as the
+  whole chapter; a lone release that could be either stays under "Not placed".
+  Notices and extras numbered over a real chapter are not placed.
+- **Suggestions**: accept or reject a source's whole pattern at once (e.g.
+  "numbered 1 higher, its chapters 101-180"). Click any cell, or **Set…** on a
+  release that wasn't placed, to say what it is, mark it "Don't use", or clear
+  your decision. Decisions are logged per series, kept through refreshes, and
+  never changed by automation.
+- Fix Match and "Match is right" record the chosen entry as a manual catalog
+  fact; the replaced entry is recorded as wrong for that series. Sources that
+  are no longer linked stop taking part (their history is kept).
+- Settings → Catalog → **Collect the library**: collects every series with
+  linked sources, one at a time (Collect new series / Collect all / Resume /
+  Stop; resumes after a restart).
+- Wider Chapter sources view with the chapter column fixed, short source names,
+  no empty Wikipedia column and no "Unknown" group noise.
+
 ### Mangarr Catalog, stage 1a (off by default)
 - Settings → **Catalog**: when on, every chapter refresh also records what each
   linked source lists (its own chapter label, the listed name, release ID,

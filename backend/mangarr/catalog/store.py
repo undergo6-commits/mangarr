@@ -192,6 +192,14 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX ix_catalog_decisions_entity ON catalog_decisions (entity_type, entity_id);
     """,
+    # 2: provider entries the series no longer links (e.g. after Fix Match
+    # with relinking) stay as history but stop taking part in proposals;
+    # decisions are listed per series
+    """
+    ALTER TABLE catalog_provider_series ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE catalog_decisions ADD COLUMN series_uuid TEXT NOT NULL DEFAULT '';
+    CREATE INDEX ix_catalog_decisions_series ON catalog_decisions (series_uuid, id);
+    """,
 ]
 
 

@@ -176,6 +176,12 @@ async def confirm_match(series_id: int, session: AsyncSession = Depends(get_sess
     session.add(HistoryEvent(series_id=series_id, event="match_confirmed",
                              detail=series.match_confirmed))
     await session.commit()
+    # fork (catalog): "match is right" makes the current entry a manual fact
+    from .. import catalog_bridge
+
+    if catalog_bridge.enabled(await settings_service.get_all(session)) and series.match_confirmed:
+        namespace, _, value = series.match_confirmed.partition(":")
+        catalog_bridge.identity_decision(series, namespace, value, action="confirm-match")
 
 
 # ------------------------------------------------------------ identity
