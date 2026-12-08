@@ -34,6 +34,9 @@ class Catalog:
     async def patterns(self, series_uuid: str) -> list[dict]:
         return await self.store.run(review.patterns, self.store, series_uuid)
 
+    async def attention(self, series_uuid: str) -> list[dict]:
+        return await self.store.run(review.attention, self.store, series_uuid)
+
     async def decide_pattern(self, series_uuid: str, key: str, accept: bool,
                              expected_count: int | None = None) -> dict:
         return await self.store.run(review.decide_pattern, self.store, series_uuid, key, accept,

@@ -184,7 +184,7 @@ async def series_review(series_id: int, session: AsyncSession = Depends(get_sess
     """Open proposals grouped by source and pattern, and recent decisions."""
     _, series_uuid = await _linked_series(session, series_id)
     catalog = get_catalog()
-    return {"patterns": await catalog.patterns(series_uuid),
+    return {"items": await catalog.attention(series_uuid),
             "history": await catalog.history(series_uuid)}
 
 

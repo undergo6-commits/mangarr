@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 from collections import defaultdict
 
-from .labels import normalize_label, sort_key
+from .labels import label_from_number, normalize_label, sort_key
 from .observations import SeriesRef, ensure_series
 from .reconcile import propose
 from .store import CatalogStore, utcnow
@@ -30,23 +30,6 @@ def _family(method: str) -> str:
     return method
 
 
-_DESCRIBE = {
-    "label-agreement": "chapters numbered the same as other sources",
-    "number-agreement": "chapters matched by number",
-    "split": "chapters released in parts",
-    "combined-range": "releases covering several chapters",
-}
-
-
-def _describe(family: str) -> str:
-    if family.startswith("offset:"):
-        _, delta, rng = family.split(":", 2)
-        n = int(delta)
-        return (f"numbered {abs(n)} {'higher' if n > 0 else 'lower'} than the other sources "
-                f"(its chapters {rng})")
-    return _DESCRIBE.get(family, family)
-
-
 def _log(conn, series_uuid: str, entity_type: str, entity_id, action: str,
          before=None, after=None, reason: str = "") -> int:
     cur = conn.execute(
@@ -57,63 +40,170 @@ def _log(conn, series_uuid: str, entity_type: str, entity_id, action: str,
     return cur.lastrowid
 
 
-# ---------------------------------------------------------------- patterns
+# --------------------------------------------------------------- attention
 
-def patterns(store: CatalogStore, series_uuid: str) -> list[dict]:
-    """Open automatic proposals grouped by source and kind, so a consistent
-    numbering pattern is accepted or rejected once instead of per chapter."""
+AGREE_KEY = "all|agree"
+SPLIT_KEY = "all|split"
+_AGREEMENT = ("label-agreement", "number-agreement")
+MIN_SOURCES_FOR_LONELY = 3
+
+
+def _series_rows(conn, series_uuid: str):
+    return conn.execute(
+        "SELECT m.id, m.method, m.state, m.decided_by, m.relation, m.part_index, c.label,"
+        " r.id AS release_id, r.raw_label, r.raw_name, r.title, r.parsed_number,"
+        " ps.id AS ps_id, ps.provider_key, p.display_name"
+        " FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
+        " JOIN catalog_releases r ON r.id=m.release_id"
+        " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id"
+        " JOIN catalog_providers p ON p.key=ps.provider_key"
+        " WHERE c.series_uuid=? AND ps.active=1 AND r.listed=1 AND c.state != 'rejected'",
+        (series_uuid,)).fetchall()
+
+
+def _lonely_labels(rows) -> set[str]:
+    """Chapters only one source lists, when at least 3 sources answered:
+    usually a notice, a duplicate or a site's own filler."""
+    answered = {r["ps_id"] for r in rows}
+    if len(answered) < MIN_SOURCES_FOR_LONELY:
+        return set()
+    by_label: dict[str, set[int]] = defaultdict(set)
+    for r in rows:
+        if r["state"] != "rejected":
+            by_label[r["label"]].add(r["ps_id"])
+    return {label for label, sources in by_label.items() if len(sources) == 1}
+
+
+def _short(name: str) -> str:
+    return name.removesuffix(" · Suwayomi")
+
+
+def _text(r) -> str:
+    return (r["raw_name"] or r["title"] or r["raw_label"] or "?")[:80]
+
+
+def attention(store: CatalogStore, series_uuid: str) -> list[dict]:
+    """Everything that needs a decision, as plain sentences with answers.
+
+    kinds: "agree" (sources agree: confirm in one go), "offset", "split",
+    "combined" (one source's numbering pattern), "lonely" (only one source
+    lists the chapter), "unplaced" (a release the catalog couldn't place)."""
     with store.read() as conn:
         series_uuid = store.resolve_uuid(conn, series_uuid)
-        rows = conn.execute(
-            "SELECT m.id, m.method, m.part_index, c.label, r.raw_label, r.raw_name, r.title,"
-            " ps.id AS ps_id, ps.provider_key, p.display_name"
-            " FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
-            " JOIN catalog_releases r ON r.id=m.release_id"
+        rows = _series_rows(conn, series_uuid)
+        unresolved = conn.execute(
+            "SELECT u.reason, r.id AS release_id, r.raw_label, r.raw_name, r.title, r.parsed_number,"
+            " ps.provider_key, p.display_name FROM catalog_unresolved u"
+            " JOIN catalog_releases r ON r.id=u.release_id"
             " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id"
             " JOIN catalog_providers p ON p.key=ps.provider_key"
-            " WHERE c.series_uuid=? AND ps.active=1 AND r.listed=1 AND m.decided_by='auto'"
-            " AND m.state='proposed'", (series_uuid,)).fetchall()
-    groups: dict[tuple[int, str], list] = defaultdict(list)
-    for row in rows:
-        groups[(row["ps_id"], _family(row["method"]))].append(row)
-    out = []
-    for (ps_id, family), items in groups.items():
-        items.sort(key=lambda r: (sort_key(r["label"]), r["part_index"] or 0))
-        first = items[0]
-        out.append({
-            "key": f"{ps_id}|{family}",
-            "provider_series_id": ps_id,
-            "provider": first["provider_key"],
-            "name": first["display_name"] or first["provider_key"],
-            "kind": "offset" if family.startswith("offset:") else family,
-            "description": _describe(family),
-            "count": len(items),
-            "examples": [{
-                "source": r["raw_label"] or r["raw_name"] or r["title"] or "?",
-                "chapter": r["label"] + (f" part {r['part_index']}" if r["part_index"] else ""),
-            } for r in items[:4]],
+            " WHERE ps.series_uuid=? AND ps.active=1 AND r.listed=1"
+            " ORDER BY r.parsed_number", (series_uuid,)).fetchall()
+    lonely = _lonely_labels(rows)
+    open_rows = [r for r in rows if r["decided_by"] == "auto" and r["state"] == "proposed"]
+    items: list[dict] = []
+
+    agree = [r for r in open_rows if r["method"] in _AGREEMENT and r["label"] not in lonely]
+    if agree:
+        chapters = {r["label"] for r in agree}
+        sources = {r["ps_id"] for r in agree}
+        items.append({
+            "key": AGREE_KEY, "kind": "agree", "count": len(agree),
+            "sentence": (f"{len(sources)} source{'s' if len(sources) != 1 else ''} agree on "
+                         f"{len(chapters)} chapter{'s' if len(chapters) != 1 else ''}. "
+                         "Confirm them so downloads can use them?"),
         })
-    order = {"offset": 0, "split": 1, "combined-range": 2, "number-agreement": 3, "label-agreement": 4}
-    out.sort(key=lambda p: (order.get(p["kind"], 9), p["name"]))
-    return out
+
+    split = [r for r in open_rows if _family(r["method"]) == "split"]
+    if split:
+        by_chapter: dict[str, set[int]] = defaultdict(set)
+        parts: dict[str, int] = defaultdict(int)
+        for r in split:
+            by_chapter[r["label"]].add(r["ps_id"])
+            parts[r["label"]] = max(parts[r["label"]], r["part_index"] or 0)
+        chapters = sorted(by_chapter, key=sort_key)
+        shown = ", ".join(f"{c} ({parts[c]} parts)" for c in chapters[:6]) + ("…" if len(chapters) > 6 else "")
+        ex = sorted(split, key=lambda r: (sort_key(r["label"]), r["part_index"] or 0))[0]
+        items.append({
+            "key": SPLIT_KEY, "kind": "split", "count": len(split),
+            "sentence": (f"Some sources release chapter{'s' if len(chapters) != 1 else ''} {shown} in parts. "
+                         f"For example, {_short(ex['display_name'] or ex['provider_key'])}'s “{_text(ex)}” is "
+                         f"part {ex['part_index']} of chapter {ex['label']}. Match the parts that way?"),
+        })
+
+    groups: dict[tuple[int, str], list] = defaultdict(list)
+    for r in open_rows:
+        family = _family(r["method"])
+        if family not in _AGREEMENT and family != "split":
+            groups[(r["ps_id"], family)].append(r)
+    for (ps_id, family), group in groups.items():
+        group.sort(key=lambda r: (sort_key(r["label"]), r["part_index"] or 0))
+        name = _short(group[0]["display_name"] or group[0]["provider_key"])
+        ex = group[0]
+        if family.startswith("offset:"):
+            _, delta, rng = family.split(":", 2)
+            n = int(delta)
+            sentence = (f"{name} numbers chapters {abs(n)} {'higher' if n > 0 else 'lower'} than the "
+                        f"other sources (its {rng}). For example, its “{_text(ex)}” is chapter "
+                        f"{ex['label']}. Match them that way?")
+            kind = "offset"
+        else:
+            sentence = (f"{name} has releases covering several chapters, like “{_text(ex)}”. "
+                        "Match each to the chapters it covers?")
+            kind = "combined"
+        items.append({"key": f"{ps_id}|{family}", "kind": kind, "count": len(group), "sentence": sentence})
+
+    answered = len({r["ps_id"] for r in rows})
+    for r in sorted((r for r in rows if r["label"] in lonely and r["state"] != "rejected"
+                     and r["method"] != "manual"), key=lambda r: sort_key(r["label"])):
+        name = _short(r["display_name"] or r["provider_key"])
+        items.append({
+            "key": f"release|{r['release_id']}", "kind": "lonely", "release_id": r["release_id"],
+            "label": r["label"],
+            "sentence": (f"Only {name} lists chapter {r['label']} (“{_text(r)}”); the other "
+                         f"{answered - 1} sources don't. Keep it?"),
+        })
+
+    for u in unresolved:
+        name = _short(u["display_name"] or u["provider_key"])
+        number = u["parsed_number"]
+        guess = None
+        if number is not None:
+            guess = str(int(number)) if "part" in u["reason"] else (label_from_number(number) or None)
+        part_hint = "whole chapter or only part 1" in u["reason"]
+        sentence = (f"{name} lists “{_text(u)}”, but other sources release chapter {guess} in parts. "
+                    "Is this the whole chapter, or only part 1?" if part_hint
+                    else f"{name}'s “{_text(u)}” couldn't be placed: {u['reason']}.")
+        items.append({
+            "key": f"release|{u['release_id']}", "kind": "unplaced", "release_id": u["release_id"],
+            "label": guess, "part_hint": part_hint, "sentence": sentence,
+        })
+    return items
+
+
+def patterns(store: CatalogStore, series_uuid: str) -> list[dict]:
+    """Pattern-level items only (kept for the API)."""
+    return [i for i in attention(store, series_uuid) if i["kind"] in ("agree", "offset", "split", "combined")]
 
 
 def decide_pattern(store: CatalogStore, series_uuid: str, key: str, accept: bool,
                    expected_count: int | None = None) -> dict:
-    try:
-        ps_text, family = key.split("|", 1)
-        ps_id = int(ps_text)
-    except ValueError:
-        raise ReviewError("unknown pattern") from None
+    if key in (AGREE_KEY, SPLIT_KEY):
+        ps_id, family = None, key.split("|", 1)[1]
+    else:
+        try:
+            ps_text, family = key.split("|", 1)
+            ps_id = int(ps_text)
+        except ValueError:
+            raise ReviewError("unknown pattern") from None
     with store.write() as conn:
         series_uuid = store.resolve_uuid(conn, series_uuid)
-        rows = [r for r in conn.execute(
-            "SELECT m.id, m.method, m.release_id, c.label, m.part_index FROM catalog_mappings m"
-            " JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
-            " JOIN catalog_releases r ON r.id=m.release_id"
-            " WHERE c.series_uuid=? AND r.provider_series_id=? AND r.listed=1"
-            " AND m.decided_by='auto' AND m.state='proposed'", (series_uuid, ps_id)).fetchall()
-            if _family(r["method"]) == family]
+        all_rows = _series_rows(conn, series_uuid)
+        lonely = _lonely_labels(all_rows)
+        rows = [r for r in all_rows if r["decided_by"] == "auto" and r["state"] == "proposed" and (
+            (family == "agree" and r["method"] in _AGREEMENT and r["label"] not in lonely)
+            or (family == "split" and ps_id is None and _family(r["method"]) == "split")
+            or (ps_id is not None and r["ps_id"] == ps_id and _family(r["method"]) == family))]
         if not rows:
             raise ReviewError("nothing left to decide for this pattern (it may have changed)")
         if expected_count is not None and expected_count != len(rows):

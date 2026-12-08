@@ -31,8 +31,8 @@ def test_patterns_group_an_offset_into_one_decision(tmp_path):
     store, uuid, _ = store_with_offset(tmp_path)
     pats = {p["kind"]: p for p in review.patterns(store, uuid)}
     assert pats["offset"]["count"] == len(TITLES)
-    assert "1 higher" in pats["offset"]["description"]
-    assert pats["offset"]["examples"][0] == {"source": "Ep. 101 - The Duel", "chapter": "100"}
+    assert "1 higher" in pats["offset"]["sentence"]
+    assert "“Ep. 101 - The Duel” is chapter 100" in pats["offset"]["sentence"]
 
 
 def test_accepting_a_pattern_confirms_and_survives_refresh(tmp_path):
@@ -107,3 +107,30 @@ def test_fix_match_becomes_manual_identity_and_rejects_the_old_entry(tmp_path):
     # a later refresh still carrying the old id never brings it back as the match
     other = record(store, SeriesRef(9, title="Other", mangaupdates_id=111), [])
     assert other != uuid
+
+
+def test_agreeing_sources_are_one_question_and_lonely_chapters_are_asked_about(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    lists = [src(k, [r(float(n), raw=str(n), ext=f"{k}{n}") for n in (1, 2, 3)]) for k in ("a", "b", "c")]
+    lists[2].releases.append(r(2.5, "Chapter 2.5", ext="c25"))
+    uuid = record(store, SeriesRef(1, title="A"), lists)
+    items = review.attention(store, uuid)
+    kinds = [i["kind"] for i in items]
+    assert kinds == ["agree", "lonely"]
+    assert "3 sources agree on 3 chapters" in items[0]["sentence"]
+    assert "Only c lists chapter 2.5" in items[1]["sentence"]
+    review.decide_pattern(store, uuid, review.AGREE_KEY, accept=True, expected_count=items[0]["count"])
+    review.reject_release(store, items[1]["release_id"])  # "Ignore"
+    assert review.attention(store, uuid) == []
+
+
+def test_kept_lonely_chapter_stops_asking(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    lists = [src(k, [r(1.0, raw="1", ext=f"{k}1")]) for k in ("a", "b", "c")]
+    lists[0].releases.append(r(1.5, "Chapter 1.5", ext="a15"))
+    uuid = record(store, SeriesRef(1, title="A"), lists)
+    lonely = next(i for i in review.attention(store, uuid) if i["kind"] == "lonely")
+    review.map_release(store, lonely["release_id"], [{"label": lonely["label"]}])  # "Keep"
+    assert all(i["kind"] != "lonely" for i in review.attention(store, uuid))

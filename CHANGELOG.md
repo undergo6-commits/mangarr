@@ -5,6 +5,19 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog: simpler Chapter sources window
+- The window now starts with one line about the sources, who decides downloads,
+  and **Needs your decision**: plain questions with their answers as buttons —
+  "9 sources agree on 115 chapters. Confirm?", "Weeb Central numbers chapters 1
+  higher … Match them that way? Yes / No", "Only ClanManhwa lists chapter 26.5;
+  the other 8 sources don't. Keep it? Keep / Ignore it", "MangaDex lists “3”, but
+  other sources release chapter 3 in parts: Whole chapter 3 / Only part 1 /
+  Ignore it". Agreeing sources are one question, and all split chapters are one
+  question instead of one per site.
+- Ignored releases (with Undo), the side-by-side comparison and past decisions
+  are folded away. In the comparison, clicking an entry opens its editor right
+  under that row (before, it opened at the top of the window, out of sight).
+
 ### Mangarr Catalog, Batch 2: catalog-controlled downloads (per series, off by default)
 - Chapter sources → **Downloads** → **Let the catalog control downloads**: for
   that series, only chapters you confirmed are expected (rows are added or
