@@ -266,6 +266,25 @@ first, without changing anything: it lists the chapters each series would
 gain and the file that proves each one. **Add chapters to selected** then
 scans those series. Files on disk are not changed.
 
+### Retired source cleanup
+
+For a source you turned off that is still linked to series or still owns
+files Mangarr downloaded from it. Pick it in **System → Cleanup → Retired
+source cleanup** and click **Preview**; nothing changes until **Clean up
+selected**. The source's other releases (another team's numbering, split
+parts) are kept and labeled under Release. Only these go:
+
+- broken files: 0 bytes, or not a readable archive;
+- whole volumes it saved as one chapter: at least 3× the series' usual page
+  count (median of up to 12 of its other files) and 90+ pages. A series with
+  fewer than 3 other files isn't judged;
+- its links to the series.
+
+A deleted file's chapter is cleared so it is downloaded again from another
+source, or removed when it is a decimal that no enabled source lists. A file
+another chapter also uses is never deleted. Each series is checked again just
+before it is cleaned, and Kavita rescans it.
+
 ### Rename library
 
 **System → Cleanup → Rename library** runs the series page's Rename across
