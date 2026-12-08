@@ -5,6 +5,28 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog, stage 1a (off by default)
+- Settings → **Catalog**: when on, every chapter refresh also records what each
+  linked source lists (its own chapter label, the listed name, release ID,
+  group) in a separate `catalog/catalog.db`. Off records nothing. This stage
+  never changes chapters, files or downloads.
+- Series page → **Chapter sources** (shown when the catalog is on): one row per
+  chapter label, one column per source, the source's own label in each cell,
+  filters for rows a source is missing and rows whose labels disagree, the
+  releases that couldn't be placed (e.g. a float 1.1 when another source
+  lists both "1.1" and "1.10"), and **Collect now** to ask every linked
+  source immediately.
+- MangaBaka's nightly database can be imported (download, or a
+  `series.sqlite` placed in `catalog/staging/manual/`). The identity check
+  then uses the local copy instead of the MangaBaka API. The snapshot is
+  never edited; Mangarr's lookups live in a separate index file, and the
+  previous snapshot is kept until a new one passes every check.
+- Database backups now include `catalog.db` (the MangaBaka snapshot is left
+  out: it can be re-imported). Restoring an older backup without it leaves
+  the catalog as it is.
+- New columns, added in place: `series.catalog_uuid`, `chapters.canonical_uuid`
+  (the latter stays empty until mappings are confirmed in a later stage).
+
 ### Retired source cleanup
 - System → Cleanup → **Retired source cleanup**: for a turned-off source
   (e.g. Manga Ball), preview and remove only its broken files (0 bytes or

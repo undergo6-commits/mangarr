@@ -28,6 +28,10 @@ DEFAULTS: dict[str, str] = {
     # names or ComicInfo, no source volume data, no volume mapping review, and
     # the Issues page offers to strip Volume tags from existing archives.
     "chapters_only": "false",
+    # Fork: Mangarr Catalog (catalog/). Off = nothing is recorded. On = chapter
+    # refreshes record each source's list in catalog.db and the series page
+    # can compare sources. Batch 1 never changes chapters, files or downloads.
+    "catalog_enabled": "false",
     # Fork: group names shown as "Official" on the series page (one per line)
     "official_groups": "\n".join([
         "MANGA UP!", "MANGA Plus", "VIZ Media", "VIZ", "Yen Press", "Seven Seas",
@@ -197,6 +201,8 @@ def validate(values: dict[str, str]) -> None:
         validate_templates(values["torrent_query_templates"], required=True)
     if values.get("torrent_monitor_enabled", "false") not in {"true", "false"}:
         raise ValueError("torrent_monitor_enabled must be true or false")
+    if values.get("catalog_enabled", "false") not in {"true", "false"}:
+        raise ValueError("catalog_enabled must be true or false")
     if values.get("chapters_only", "false") not in {"true", "false"}:
         raise ValueError("chapters_only must be true or false")
     if values.get("reject_duplicate_chapters", "true") not in {"true", "false"}:

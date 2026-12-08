@@ -39,6 +39,7 @@ import { sanitizeDescription } from "../sanitize";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SeriesSourceHealth } from "./SystemSources";
 import { FixMatchModal, IdentityChip, MatchWarning } from "../components/FixMatch";
+import { CatalogChaptersModal } from "../components/CatalogChapters";
 
 function InteractiveSearch({
   seriesId,
@@ -977,6 +978,7 @@ export default function SeriesDetail() {
   const [showCleanup, setShowCleanup] = useState(false);
   const [showAutomation, setShowAutomation] = useState(false);
   const [showFixMatch, setShowFixMatch] = useState(false);
+  const [showCatalog, setShowCatalog] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [volumeResult, setVolumeResult] = useState<VolumeResyncResult | null>(null);
   const [resyncPreview, setResyncPreview] = useState<VolumeResyncPreview | null>(null);
@@ -1470,6 +1472,15 @@ export default function SeriesDetail() {
         >
           <Icon name="link" /> Fix Match
         </button>
+        {appSettings?.catalog_enabled === "true" && (
+          <button
+            className="btn"
+            title="Compare how each linked source numbers this series' chapters (Mangarr Catalog)"
+            onClick={() => setShowCatalog(true)}
+          >
+            <Icon name="database" /> Chapter sources
+          </button>
+        )}
         <button
           className="btn"
           title={series.monitored ? "Stop automatically grabbing new chapters" : "Automatically grab new chapters"}
@@ -1871,6 +1882,13 @@ export default function SeriesDetail() {
           links={series.source_links}
           onClose={() => setShowSources(false)}
           onChanged={invalidate}
+        />
+      )}
+      {showCatalog && (
+        <CatalogChaptersModal
+          seriesId={seriesId}
+          title={series.title}
+          onClose={() => setShowCatalog(false)}
         />
       )}
       {showFixMatch && (

@@ -288,6 +288,7 @@ class MangaDexSource(DirectSource):
                     language=self._language,
                     url=f"https://mangadex.org/chapter/{ch['id']}",
                     group=_group_names(ch),
+                    raw_label=raw_number if isinstance(raw_number, str) else None,
                 ))
             total = data.get("total", 0)
             offset += 500

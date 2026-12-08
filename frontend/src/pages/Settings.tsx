@@ -11,6 +11,7 @@ import type {
 import { ImageOptimizationPreview } from "../components/ImageOptimizationPreview";
 import { FolderBrowser } from "../components/FolderBrowser";
 import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
+import { CatalogSettings } from "../components/CatalogSettings";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SuwayomiSettings } from "../components/SuwayomiSettings";
 
@@ -1145,6 +1146,8 @@ export default function Settings() {
         </div>
 
         <ImageOptimizationSettings form={form} setForm={setForm} />
+
+        <CatalogSettings form={form} setForm={setForm} />
 
         {/* Fork: database maintenance schedule (actions live on the Database page) */}
         <div className="settings-section">

@@ -22,7 +22,7 @@ from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import kavita_sync, notifications, settings_service
+from .. import catalog_bridge, kavita_sync, notifications, settings_service
 from .. import placeholders as placeholder_store
 from .. import source_report
 from ..automation import (
@@ -662,6 +662,8 @@ async def update_chapters(
             for src in sources
         )))
 
+    # fork (catalog): lists already in this pass's cache are recorded as cached
+    cached_keys = set(chapter_cache) if chapter_cache else set()
     preferred = None
     if preferred_first and not _full_check_due(series.id):
         preferred = next((src for src in registry.series_direct_sources(values, series)
@@ -693,6 +695,8 @@ async def update_chapters(
             log.debug("chapter list skipped on %s for %r: %s", name, series.title, exc)
         else:
             log.warning("chapter list failed on %s for %r: %s", name, series.title, exc)
+    if catalog_bridge.enabled(values):
+        _record_catalog_observations(series, links, results, cached_keys)
     release_data = None
     if series.mangaupdates_id is not None:
         try:
@@ -836,6 +840,27 @@ async def update_chapters(
 
     await session.commit()
     return added
+
+
+def _record_catalog_observations(series: Series, links: dict, results, cached_keys: set) -> None:
+    """Fork: hand this pass's source lists to the catalog (background,
+    read-only towards the library). Any failure is logged, never raised."""
+    try:
+        observations = []
+        for name, chapters, exc in results:
+            link = links.get(name)
+            if link is None:
+                continue
+            obs = catalog_bridge.provider_obs(
+                name, link, chapters, exc,
+                cached=(name, link.external_id) in cached_keys,
+                display_name=registry.display_name(name),
+            )
+            if obs is not None:
+                observations.append(obs)
+        catalog_bridge.schedule(series.id, catalog_bridge.series_ref(series), observations)
+    except Exception:  # noqa: BLE001
+        log.warning("catalog: could not capture the refresh of %r", series.title, exc_info=True)
 
 
 def _has_internal_number_gap(chapters: dict[float, Chapter], threshold: int = 3) -> bool:

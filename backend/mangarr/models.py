@@ -129,6 +129,10 @@ class Series(Base):
     identity_checked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # fork: link to the series in catalog.db (catalog/). Written after the
+    # catalog record exists; NULL = not recorded yet. Not a foreign key: the
+    # catalog is a separate database.
+    catalog_uuid: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
     # last scheduled monitor pass; finished, complete series are checked less
     last_monitored_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -225,6 +229,9 @@ class Chapter(Base):
     # stay pinned; manually mapped ranges and renamed files can yield to an
     # exact chapter file without relying on their current filenames.
     pdf_mapping: Mapped[str] = mapped_column(String, default="")
+    # fork: link to the chapter in catalog.db once it is confirmed (Batch 2).
+    # Batch 1 leaves it NULL: number matches are only shown as unconfirmed.
+    canonical_uuid: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
 
     series: Mapped[Series] = relationship(back_populates="chapters")
 

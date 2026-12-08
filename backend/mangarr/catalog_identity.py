@@ -164,6 +164,44 @@ class MangaBaka:
         return None
 
 
+class LocalMangaBaka:
+    """Same lookups as MangaBaka, answered from the imported nightly
+    snapshot (Settings -> Catalog): no requests, no rate limit."""
+
+    limited = False
+
+    def __init__(self, reader) -> None:
+        self.reader = reader
+
+    async def close(self) -> None:
+        return None
+
+    async def ids_for_mangaupdates(self, mangaupdates_id: int) -> list[int]:
+        try:
+            return await asyncio.to_thread(self.reader.ids_for, "mangaupdates", mangaupdates_id)
+        except Exception as exc:  # noqa: BLE001 — a broken file behaves like an outage
+            raise CatalogUnavailable(f"local snapshot: {exc}") from None
+
+    async def record(self, mangabaka_id: int) -> dict | None:
+        try:
+            return await asyncio.to_thread(self.reader.record, mangabaka_id)
+        except Exception as exc:  # noqa: BLE001
+            raise CatalogUnavailable(f"local snapshot: {exc}") from None
+
+
+def catalog_client():
+    """The local snapshot when one is imported, otherwise the API."""
+    try:
+        from .catalog.service import get_catalog
+
+        reader = get_catalog().snapshot
+        if reader.available():
+            return LocalMangaBaka(reader)
+    except Exception as exc:  # noqa: BLE001 — fall back to the API
+        log.info("local MangaBaka snapshot unavailable (%s); using the API", exc)
+    return MangaBaka()
+
+
 def record_summary(record: dict | None) -> dict:
     """The parts of a MangaBaka record worth keeping as evidence."""
     if not record:
@@ -460,7 +498,7 @@ async def check_pending(limit: int = BATCH_LIMIT, force_ids: list[int] | None = 
     if _progress["running"]:
         return progress()
     _progress.update(running=True, checked=0, total=0, error="")
-    catalog = MangaBaka()
+    catalog = catalog_client()
     kavita = None
     try:
         async with session_scope() as session:
