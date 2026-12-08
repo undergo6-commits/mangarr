@@ -35,6 +35,7 @@ from ..models import (
 from ..schemas import (
     GrabIn, HistoryOut, QueueItemOut, QueueRemoveIn, QueueRemoveOut, QueueStateOut,
 )
+from .. import settings_service
 from ..sources import registry
 
 log = logging.getLogger(__name__)
@@ -424,7 +425,9 @@ class RetryOut(BaseModel):
 
 
 # Fork: a source that rejected a chapter for having another chapter's pages
-# sends the same pages again; bulk Retry leaves those to "Try another source".
+# sends the same pages again; while "Reject duplicate chapters" is on, bulk
+# Retry leaves those to "Try another source". With it off, the same pages are
+# kept, so they are retried like any other failure.
 DUPLICATE_ERROR_PREFIX = "duplicate pages rejected:"
 
 
@@ -439,6 +442,9 @@ async def retry_failed_downloads(body: AlternativeIn, session: AsyncSession = De
     from ..automation import split_names
 
     out = RetryOut(retried=0, skipped=[])
+    skip_duplicates = (
+        await settings_service.get(session, "reject_duplicate_chapters")
+    ) != "false"
     blocked_by_series: dict[int, set[str]] = {}
     for download_id in dict.fromkeys(body.ids):
         dl = await session.get(Download, download_id)
@@ -457,9 +463,8 @@ async def retry_failed_downloads(body: AlternativeIn, session: AsyncSession = De
                     reason="the source is blocked for this series; use Try another source",
                 ))
                 continue
-        if dl is not None and dl.status == DownloadStatus.FAILED and (dl.error or "").startswith(
-            DUPLICATE_ERROR_PREFIX
-        ):
+        if skip_duplicates and dl is not None and dl.status == DownloadStatus.FAILED \
+                and (dl.error or "").startswith(DUPLICATE_ERROR_PREFIX):
             out.skipped.append(RetrySkipped(
                 id=download_id,
                 reason="the source sent another chapter's pages; use Try another source",

@@ -165,6 +165,26 @@ async def test_bulk_retry_requeues_failed_items_and_skips_the_rest(maker):
         assert statuses[ids[1]] == DownloadStatus.FAILED
 
 
+async def test_bulk_retry_includes_duplicates_when_the_duplicate_check_is_off(maker):
+    """With "Reject duplicate chapters" off, the same pages are kept, so a
+    chapter rejected earlier as a duplicate is worth retrying from its source."""
+    async with maker() as session:
+        session.add(Setting(key="reject_duplicate_chapters", value="false"))
+        row = Download(kind=DownloadKind.DIRECT, status=DownloadStatus.FAILED,
+                       source_name="a", payload="c1", title="duplicate",
+                       error="duplicate pages rejected: chapter 2 has the same ordered page images")
+        session.add(row)
+        await session.commit()
+
+        out = await queue_api.retry_failed_downloads(queue_api.AlternativeIn(ids=[row.id]), session)
+
+        assert out.retried == 1
+        assert out.skipped == []
+        await session.refresh(row)
+        assert row.status == DownloadStatus.QUEUED
+        assert row.error == ""
+
+
 async def test_bulk_retry_skips_a_source_blocked_for_the_series(maker):
     """Review M-32: bulk Retry doesn't bypass a per-series block."""
     from mangarr.models import Series

@@ -155,9 +155,11 @@ item still works.
 
 In **Activity**, **Retry selected** tries every selected failed item again from
 its own source, and **Try another source** re-queues each one from the next
-linked source that has the chapter. Retry selected skips items rejected for
-having another chapter's pages, since the same source would send the same pages
-again; use Try another source for those. Failures can also move to the next
+linked source that has the chapter. While **Reject duplicate chapters** is on,
+Retry selected skips items rejected for having another chapter's pages, since
+the same source would send the same pages again; use Try another source for
+those. With it off, those items are retried like any other failure and the
+download is kept. Failures can also move to the next
 source automatically (**Settings → Media Management → When a source fails a
 chapter**).
 
