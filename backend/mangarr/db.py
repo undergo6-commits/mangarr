@@ -107,6 +107,7 @@ _COLUMN_MIGRATIONS: list[tuple[str, str, str, str | None]] = [
     # Fork: catalog links (catalog.db is a separate file; see catalog/)
     ("series", "catalog_uuid", "VARCHAR", None),
     ("chapters", "canonical_uuid", "VARCHAR", None),
+    ("series", "catalog_controlled", "BOOLEAN NOT NULL DEFAULT 0", None),
 ]
 
 # Chapters mangarr downloaded before file provenance was tracked: the latest

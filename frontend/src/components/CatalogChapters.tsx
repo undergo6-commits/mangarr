@@ -79,6 +79,14 @@ interface Pattern {
   examples: { source: string; chapter: string }[];
 }
 
+interface Plan {
+  controlled: boolean;
+  confirmed_chapters: number;
+  downloadable: string[];
+  held: { label: string; reason: string }[];
+  sources: string[];
+}
+
 interface Review {
   patterns: Pattern[];
   history: { id: number; action: string; entity_type: string; created_at: string; reason: string; revoked_at: string | null }[];
@@ -129,10 +137,25 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
     queryFn: () => api.get<Review>(`/catalog/series/${seriesId}/review`),
     enabled: linked,
   });
+  const plan = useQuery({
+    queryKey: ["catalog-plan", seriesId],
+    queryFn: () => api.get<Plan>(`/catalog/series/${seriesId}/plan`),
+    enabled: linked,
+  });
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["catalog-chapters", seriesId] });
     queryClient.invalidateQueries({ queryKey: ["catalog-review", seriesId] });
+    queryClient.invalidateQueries({ queryKey: ["catalog-plan", seriesId] });
   };
+  const control = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.post<{ controlled: boolean; created?: number; linked?: number; collisions?: string[]; conflicts?: string[] }>(
+        `/catalog/series/${seriesId}/control`, { enabled }),
+    onSuccess: () => {
+      refresh();
+      queryClient.invalidateQueries({ queryKey: ["series", seriesId] });
+    },
+  });
   const collect = useMutation({
     mutationFn: () => api.post<{ sources: { name: string; outcome: string; releases: number; error: string }[] }>(
       `/catalog/series/${seriesId}/collect`),
@@ -191,6 +214,38 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
       {data && !data.enabled && <p>The catalog is off. Turn it on in Settings → Catalog.</p>}
       {data && data.enabled && !data.linked && (
         <p>Nothing recorded for this series yet. Press <b>Collect now</b>, or wait for its next refresh.</p>
+      )}
+
+      {linked && plan.data && (
+        <div className="settings-section" style={{ marginBottom: 12 }}>
+          <h4 style={{ marginTop: 0 }}>
+            Downloads {plan.data.controlled
+              ? <span className="pill green">controlled by the catalog</span>
+              : <span className="pill gray">legacy rules</span>}
+          </h4>
+          <p className="section-hint">
+            {plan.data.confirmed_chapters} chapters have confirmed mappings; {plan.data.downloadable.length} have a
+            confirmed whole release{plan.data.sources.length > 0 && ` (from ${plan.data.sources.join(", ")})`}
+            {plan.data.held.length > 0 && `; ${plan.data.held.length} are held because only parts are confirmed (${
+              plan.data.held.slice(0, 8).map((h) => h.label).join(", ")}${plan.data.held.length > 8 ? ", …" : ""})`}.
+            {" "}When the catalog controls this series, it only expects chapters you confirmed and downloads only
+            confirmed whole releases, each for the chapter it is mapped to; if your preferred source has no confirmed
+            release for a chapter, the next source with one is used. Automatic torrent grabs are off for it.
+            Chapters, files and downloads you already have are kept.
+          </p>
+          {control.isError && <ErrorNotice error={control.error} />}
+          {control.data?.controlled && (
+            <p className="section-hint">
+              {control.data.created ?? 0} chapter(s) added, {control.data.linked ?? 0} linked
+              {(control.data.collisions?.length ?? 0) > 0 && `; not represented: ${control.data.collisions!.join("; ")}`}
+              {(control.data.conflicts?.length ?? 0) > 0 && `; conflicts: ${control.data.conflicts!.join("; ")}`}
+            </p>
+          )}
+          <button className="btn" disabled={control.isPending || (!plan.data.controlled && plan.data.downloadable.length === 0)}
+            onClick={() => control.mutate(!plan.data!.controlled)}>
+            {plan.data.controlled ? "Return to legacy rules" : "Let the catalog control downloads"}
+          </button>
+        </div>
       )}
 
       {linked && patterns.length > 0 && (

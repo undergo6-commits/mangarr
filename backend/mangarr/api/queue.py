@@ -488,8 +488,21 @@ async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
         chapter = await session.get(Chapter, body.chapter_id)
         if chapter is None or chapter.excluded:
             raise HTTPException(404, "Chapter not found")
-        await _queue_series(session, chapter.series_id)
-        await _verify_direct_availability(body.source_name, body.external_id, chapter.number)
+        series = await _queue_series(session, chapter.series_id)
+        # fork (catalog): a catalog-controlled series only takes a release
+        # confirmed for this chapter, and the source is asked about its own number
+        from .. import catalog_bridge
+
+        source_number = chapter.number
+        if catalog_bridge.controlled(series):
+            held = await catalog_bridge.install_problem(series, chapter, body.source_name, body.external_id)
+            if held:
+                raise HTTPException(409, held)
+            plan = await catalog_bridge.load_plan(series)
+            usable = plan.release.get((body.source_name, str(body.external_id))) if plan else None
+            if usable is not None and usable.parsed_number is not None:
+                source_number = usable.parsed_number
+        await _verify_direct_availability(body.source_name, body.external_id, source_number)
         series = await _queue_series(session, chapter.series_id)
         dl = await enqueue_direct(
             session, series, chapter, body.source_name, body.external_id, group=body.group

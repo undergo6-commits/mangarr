@@ -5,6 +5,25 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog, Batch 2: catalog-controlled downloads (per series, off by default)
+- Chapter sources → **Downloads** → **Let the catalog control downloads**: for
+  that series, only chapters you confirmed are expected (rows are added or
+  linked, never removed or renumbered; a label the numeric chapter list can't
+  hold, like 1.10 next to 1.1, is reported instead of forced) and only
+  confirmed whole releases are downloaded, each for the chapter it is mapped
+  to: a source numbering one higher still fills the right chapter.
+- A source without a confirmed release for a chapter is skipped for it and the
+  next source in your order with one is used. A chapter confirmed only in parts
+  is held until a whole release is confirmed. Automatic torrent grabs are off
+  for these series; manual search and Grab only offer confirmed releases.
+- Before downloading and again before installing, the mapping is checked; if it
+  changed or is no longer confirmed, the download stops with "held by the
+  catalog" (not counted against the source). If the catalog can't be read, a
+  controlled series waits: it never falls back to the old number matching.
+- Other series behave as before; with the catalog on, a grab the catalog
+  disagrees with is noted in the series history ("catalog_warning").
+- Return to legacy rules at any time from the same panel.
+
 ### Mangarr Catalog, stage 1b
 - **Chapter sources** now proposes which chapter each release is, with the
   evidence: numbering offsets (a run of at least 5 releases whose names match

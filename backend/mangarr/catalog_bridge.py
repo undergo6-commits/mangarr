@@ -288,3 +288,128 @@ async def _run_backfill(queue: list[int]) -> None:
         log.exception("catalog backfill stopped")
     finally:
         _backfill.update(running=False, current="")
+
+
+# ------------------------------------------------------- downloads (Batch 2)
+#
+# A series with catalog_controlled on takes its expected chapters and the
+# releases it downloads from your confirmed mappings only. Every other series
+# keeps the legacy rules; with the catalog on, a grab that disagrees with a
+# catalog proposal is noted in the series history (warning only).
+
+CATALOG_HOLD = "held by the catalog"
+
+
+class CatalogUnavailable(RuntimeError):
+    """The catalog couldn't be read: catalog-controlled series wait rather
+    than fall back to the legacy numbering."""
+
+
+def controlled(series) -> bool:
+    return bool(getattr(series, "catalog_controlled", False))
+
+
+def label_number(label: str) -> float | None:
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        return float(Decimal(label))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+async def load_plan(series):
+    """The series' download plan, or None when it isn't in the catalog.
+    Raises CatalogUnavailable when the catalog can't be read."""
+    from .catalog.acquisition import build_plan
+    from .catalog.service import get_catalog
+
+    if not getattr(series, "catalog_uuid", None):
+        return None
+    try:
+        return await asyncio.to_thread(build_plan, get_catalog().store, series.catalog_uuid)
+    except Exception as exc:  # noqa: BLE001
+        raise CatalogUnavailable(f"{type(exc).__name__}: {exc}") from None
+
+
+def sync_controlled(series, plan, wanted) -> dict:
+    """Make the series' chapter rows match the plan: link existing rows by
+    number, create rows the plan expects. Never deletes, renumbers or
+    touches files; excluded tombstones stay excluded. Labels that can't be
+    held by the numeric chapter column (1.1 vs 1.10) are reported, not forced.
+    ``wanted(series, number)`` decides monitoring for new rows. Caller commits."""
+    from .models import Chapter
+
+    by_number = {c.number: c for c in series.chapters}
+    by_uuid = {c.canonical_uuid: c for c in series.chapters if c.canonical_uuid}
+    taken: dict[float, str] = {}
+    out = {"created": 0, "linked": 0, "collisions": [], "conflicts": [], "held": []}
+    for label, planned in plan.chapters.items():
+        if planned.held:
+            out["held"].append(label)
+        if planned.kind == "non_story":
+            continue
+        if planned.uuid in by_uuid:
+            taken[by_uuid[planned.uuid].number] = label
+            continue
+        number = label_number(label)
+        if number is None:
+            out["collisions"].append(f"{label}: not a number the chapter list can hold")
+            continue
+        if number in taken:
+            out["collisions"].append(f"{label} and {taken[number]} are both chapter {number:g} in Mangarr")
+            continue
+        taken[number] = label
+        chapter = by_number.get(number)
+        if chapter is None:
+            chapter = Chapter(number=number, monitored=wanted(series, number), canonical_uuid=planned.uuid)
+            series.chapters.append(chapter)
+            by_number[number] = chapter
+            out["created"] += 1
+        elif chapter.canonical_uuid and chapter.canonical_uuid != planned.uuid:
+            out["conflicts"].append(f"chapter {number:g} is linked to another catalog chapter")
+        else:
+            chapter.canonical_uuid = planned.uuid
+            out["linked"] += 1
+        by_uuid[planned.uuid] = chapter
+    return out
+
+
+def release_chapters(series, plan) -> dict[tuple[str, str], object]:
+    """(source, release id) -> the Mangarr chapter that release is."""
+    by_uuid = {c.canonical_uuid: c for c in series.chapters if c.canonical_uuid}
+    out = {}
+    for key, label in plan.release_label.items():
+        chapter = by_uuid.get(plan.chapters[label].uuid)
+        if chapter is not None:
+            out[key] = chapter
+    return out
+
+
+def disagreement(plan, source: str, release_id: str, number: float) -> list[str]:
+    """Catalog labels for a release when none of them is ``number``."""
+    if plan is None:
+        return []
+    labels = plan.any_labels.get((source, str(release_id))) or set()
+    if not labels or any(label_number(l) == number for l in labels):
+        return []
+    return sorted(labels)
+
+
+async def install_problem(series, chapter, source: str, release_id: str) -> str | None:
+    """Why a download for a catalog-controlled series must not be installed
+    (its mapping changed or isn't confirmed any more), or None."""
+    if not controlled(series):
+        return None
+    try:
+        plan = await load_plan(series)
+    except CatalogUnavailable as exc:
+        return f"{CATALOG_HOLD}: catalog unavailable ({exc})"
+    if plan is None:
+        return f"{CATALOG_HOLD}: the series isn't in the catalog"
+    label = plan.release_label.get((source, str(release_id)))
+    if label is None:
+        return f"{CATALOG_HOLD}: this release is no longer confirmed for any chapter; review it in Chapter sources"
+    if chapter.canonical_uuid != plan.chapters[label].uuid:
+        return f"{CATALOG_HOLD}: the catalog now maps this release to chapter {label}; review it in Chapter sources"
+    return None

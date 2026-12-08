@@ -251,3 +251,71 @@ async def backfill_start(body: BackfillStart, session: AsyncSession = Depends(ge
 @router.delete("/backfill")
 async def backfill_cancel():
     return catalog_bridge.cancel_backfill()
+
+
+# --------------------------------------------------------------- downloads
+
+class ControlIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/series/{series_id}/plan")
+async def series_plan(series_id: int, session: AsyncSession = Depends(get_session)):
+    """What a catalog-controlled series would download: chapters with a
+    confirmed whole release, chapters held (only parts confirmed), and how
+    many have nothing confirmed yet."""
+    series, _ = await _linked_series(session, series_id)
+    try:
+        plan = await catalog_bridge.load_plan(series)
+    except catalog_bridge.CatalogUnavailable as exc:
+        raise HTTPException(503, f"Catalog unavailable: {exc}") from None
+    chapters = list(plan.chapters.values()) if plan else []
+    return {
+        "controlled": series.catalog_controlled,
+        "confirmed_chapters": len(chapters),
+        "downloadable": [c.label for c in chapters if c.releases],
+        "held": [{"label": c.label, "reason": c.held} for c in chapters if c.held],
+        "sources": sorted({r.provider for c in chapters for r in c.releases}),
+    }
+
+
+@router.post("/series/{series_id}/control")
+async def series_control(series_id: int, body: ControlIn, session: AsyncSession = Depends(get_session)):
+    """Turn catalog-controlled downloads on or off for one series. On: the
+    series' expected chapters and downloads follow your confirmed mappings
+    only (rows are added or linked, never removed or renumbered). Off: the
+    legacy rules apply again; links stay for next time."""
+    from sqlalchemy.orm import selectinload
+
+    from ..automation import chapter_is_wanted
+    from ..jobs.tasks import acquire_series_lock
+    from ..models import HistoryEvent
+
+    series, _ = await _linked_series(session, series_id)
+    if not body.enabled:
+        series.catalog_controlled = False
+        session.add(HistoryEvent(series_id=series_id, event="catalog_control", detail="off"))
+        await session.commit()
+        return {"controlled": False}
+    try:
+        plan = await catalog_bridge.load_plan(series)
+    except catalog_bridge.CatalogUnavailable as exc:
+        raise HTTPException(503, f"Catalog unavailable: {exc}") from None
+    if plan is None or not any(c.releases for c in plan.chapters.values()):
+        raise HTTPException(409, "Confirm some mappings first (accept suggestions in Chapter sources)")
+    lock = await acquire_series_lock(series_id)
+    try:
+        series = await session.scalar(
+            select(Series).where(Series.id == series_id).options(selectinload(Series.chapters)))
+        synced = catalog_bridge.sync_controlled(series, plan, chapter_is_wanted)
+        series.catalog_controlled = True
+        session.add(HistoryEvent(
+            series_id=series_id, event="catalog_control",
+            detail=(f"on: {synced['created']} chapter(s) added, {synced['linked']} linked"
+                    + (f"; not represented: {'; '.join(synced['collisions'])}" if synced["collisions"] else "")
+                    + (f"; conflicts: {'; '.join(synced['conflicts'])}" if synced["conflicts"] else ""))[:1000],
+        ))
+        await session.commit()
+    finally:
+        lock.release()
+    return {"controlled": True, **synced}

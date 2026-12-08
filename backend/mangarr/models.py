@@ -133,6 +133,9 @@ class Series(Base):
     # catalog record exists; NULL = not recorded yet. Not a foreign key: the
     # catalog is a separate database.
     catalog_uuid: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    # fork: the catalog decides this series' expected chapters and which
+    # releases are downloaded (your confirmed mappings only); off = legacy
+    catalog_controlled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # last scheduled monitor pass; finished, complete series are checked less
     last_monitored_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
