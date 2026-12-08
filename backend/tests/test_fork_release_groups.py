@@ -2,10 +2,10 @@
 
 from types import SimpleNamespace
 
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mangarr import db
-from mangarr.models import Base
+from mangarr.models import Base, Chapter, Series
 from mangarr.release_groups import apply_listed_groups, is_official, split_groups
 
 
@@ -55,15 +55,17 @@ async def test_existing_database_gains_the_column_and_keeps_its_chapters(tmp_pat
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/old.db")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as session:
+        series = Series(id=1, title="Harem", sort_title="harem", folder_name="Harem", alt_titles="")
+        session.add(series)
+        session.add(Chapter(id=7, series_id=1, number=3.1, title="Part", downloaded=True,
+                            file_path="/lib/Harem/Ch. 0003.1.cbz", file_source="weebcentral",
+                            file_group="Articuno"))
+        await session.commit()
+    async with engine.begin() as conn:
+        # the database as it was before this change
         await conn.exec_driver_sql("ALTER TABLE chapters DROP COLUMN listed_groups")
-        await conn.exec_driver_sql(
-            "INSERT INTO series (id, title, sort_title, folder_name, alt_titles, description, status, monitored, folder_pinned, added_at, search_title, search_templates, monitor_mode, source_priority, blocked_sources, preferred_groups, blocked_groups, upgrades_enabled, upgrade_cutoff, merge_volumes, genres, cover_url, banner_url) "
-            "VALUES (1, 'Harem', 'harem', 'Harem', '', '', 'unknown', 1, 0, '2026-01-01', '', '', 'all', '', '', '', '', 0, '', 0, '', '', '')"
-        )
-        await conn.exec_driver_sql(
-            "INSERT INTO chapters (id, series_id, number, title, title_source, volume_source, title_locked, volume_locked, excluded, monitored, downloaded, file_path, file_source, file_group, pdf_mapping) "
-            "VALUES (7, 1, 3.1, 'Part', '', '', 0, 0, 0, 1, 1, '/lib/Harem/Ch. 0003.1.cbz', 'weebcentral', 'Articuno', '')"
-        )
 
     monkeypatch.setattr(db, "engine", engine)
     monkeypatch.setattr(db.config, "data_dir", tmp_path)
