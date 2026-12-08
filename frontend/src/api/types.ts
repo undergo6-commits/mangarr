@@ -488,6 +488,23 @@ export interface SourceCandidate {
   description: string;
 }
 
+export interface SourceChapterPreview {
+  source_name: string;
+  external_id: string;
+  count: number;
+  whole_count: number;
+  decimal_count: number;
+  split_count: number;
+  first: number[];
+  last: number[];
+  tracked_whole: number;
+  covered_whole: number;
+  untracked_count: number;
+  untracked_sample: number[];
+  style: "whole" | "split" | "mismatch" | "empty";
+  note: string;
+}
+
 export interface SeriesFolder {
   id: number | null;
   path: string;

@@ -1054,8 +1054,8 @@ export default function Settings() {
             Manage the library by chapter number alone. Volumes are left out of file names and new
             ComicInfo, ignored from every source, and the volume mapping review no longer appears.
             Archives that already carry a Volume tag show up under Issues as "ComicInfo has a Volume
-            tag" so you can remove them in bulk; use Rename on a series (or System → Cleanup) to
-            drop the volume from existing file names.
+            tag" so you can remove them in bulk; use Rename on a series to drop the volume from
+            existing file names.
           </p>
           <div className="form-row">
             <label>Reject duplicate chapters</label>

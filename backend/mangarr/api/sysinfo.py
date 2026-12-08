@@ -429,6 +429,33 @@ async def cleanup_remove(body: CleanupRemoveIn):
     return {"removed": await chapter_cleanup.remove(body.series_ids)}
 
 
+# ---- missing whole chapters (fork) ---------------------------------------
+
+@router.get("/system/chapter-repair")
+async def get_chapter_repair():
+    from ..jobs import chapter_repair
+
+    return chapter_repair.snapshot()
+
+
+@router.post("/system/chapter-repair/scan", status_code=202)
+async def start_chapter_repair_scan():
+    from ..jobs import chapter_repair
+
+    if chapter_repair.state["applying"] or not tracking.start_manual("chapter_repair"):
+        raise HTTPException(409, "A missing-chapter scan or apply is already running")
+    return {"detail": "started"}
+
+
+@router.post("/system/chapter-repair/apply", status_code=202)
+async def apply_chapter_repair(body: CleanupRemoveIn):
+    from ..jobs import chapter_repair
+
+    if not chapter_repair.start_apply(body.series_ids):
+        raise HTTPException(409, "Wait for the scan or the current apply to finish")
+    return {"detail": "started"}
+
+
 @router.post("/system/cleanup/series/{series_id}/delete-files")
 async def cleanup_delete_files(series_id: int):
     from ..jobs import chapter_cleanup

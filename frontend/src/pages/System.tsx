@@ -745,6 +745,138 @@ export function SystemCleanup() {
           )}
         </section>
       )}
+      <MissingWholeChapters />
     </Page>
+  );
+}
+
+// ---- Missing whole chapters (fork) -----------------------------------------
+
+interface RepairFinding {
+  series_id: number;
+  title: string;
+  chapters: { number: number; file: string }[];
+}
+
+interface RepairState {
+  running: boolean;
+  applying: boolean;
+  finished_at: string | null;
+  scanned: number;
+  total: number;
+  findings: RepairFinding[];
+  skipped: { series_id: number; title: string; reason: string }[];
+  error: string;
+  applied_series: number;
+  applied_chapters: number;
+  apply_total: number;
+  apply_done: number;
+}
+
+function MissingWholeChapters() {
+  const queryClient = useQueryClient();
+  const { selected, click, replace } = useRangeSelection<number>();
+  const [showSkipped, setShowSkipped] = useState(false);
+  const { data, error } = useQuery({
+    queryKey: ["chapter-repair"],
+    queryFn: () => api.get<RepairState>("/system/chapter-repair"),
+    refetchInterval: (query) => (query.state.data?.running || query.state.data?.applying ? 2000 : false),
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["chapter-repair"] });
+  const scan = useMutation({ mutationFn: () => api.post("/system/chapter-repair/scan"), onSuccess: refresh });
+  const apply = useMutation({
+    mutationFn: (ids: number[] | null) => api.post("/system/chapter-repair/apply", { series_ids: ids }),
+    onSuccess: () => { replace([]); refresh(); },
+  });
+  const findings = data?.findings ?? [];
+  const ids = findings.map((f) => f.series_id);
+  const selectedVisible = ids.filter((id) => selected.has(id));
+  const busy = !!(data?.running || data?.applying);
+  const totalChapters = findings.reduce((n, f) => n + f.chapters.length, 0);
+  return (
+    <section className="settings-section">
+      <h3>Missing whole chapters</h3>
+      <p className="section-hint">
+        Finds files named for a whole chapter (for example "Ch. 0010") that can't match because the series'
+        chapter list doesn't have that chapter. This happens when a source split a chapter into decimals
+        (10.1, 10.2). Only chapters inside the series' existing range are added, and decimals are kept as
+        they are. Adding them runs a disk scan on each series, which adds the chapters and matches the files.
+        Files on disk are not changed.
+      </p>
+      <ErrorNotice error={error || scan.error || apply.error} />
+      <div className="issue-bulk-actions">
+        <button className="btn primary" disabled={busy || scan.isPending} onClick={() => scan.mutate()}>
+          <Icon name="scan" /> {data?.running ? `Scanning ${data.scanned}/${data.total}…` : "Find missing whole chapters"}
+        </button>
+        {data?.applying && <span>Adding… {data.apply_done}/{data.apply_total} series</span>}
+      </div>
+      {data?.error && <div className="error-banner">Failed: {data.error}</div>}
+      {data && !data.running && data.finished_at && (
+        <div className="scan-banner">
+          <strong>Scan finished {new Date(data.finished_at).toLocaleString()}.</strong>{" "}
+          {findings.length} series · {totalChapters} chapters to add · {data.skipped.length} skipped
+          {data.applied_series > 0 && <> · added {data.applied_chapters} chapter(s) to {data.applied_series} series</>}
+        </div>
+      )}
+      {findings.length > 0 && (
+        <>
+          <div className="issue-bulk-actions">
+            <button className="btn" onClick={() => replace(selectedVisible.length === ids.length ? [] : ids)}>
+              {selectedVisible.length === ids.length && ids.length > 0 ? "Clear selected" : "Select all"}
+            </button>
+            <span>{selectedVisible.length} selected</span>
+            <button className="btn primary" disabled={selectedVisible.length === 0 || busy || apply.isPending}
+              onClick={() => apply.mutate(selectedVisible)}>
+              Add chapters to selected
+            </button>
+          </div>
+          <table className="data-table queue-table">
+            <thead>
+              <tr>
+                <th style={{ width: 34 }}></th>
+                <th>Series</th>
+                <th>Chapters to add</th>
+                <th>Example file</th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <tr key={f.series_id} className={selected.has(f.series_id) ? "selected" : undefined}
+                  onClick={(e) => {
+                    if (!(e.target as Element).closest("a, button, input")) click(ids, f.series_id, e.shiftKey);
+                  }}
+                  onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}>
+                  <td className="cell-select">
+                    <input type="checkbox" checked={selected.has(f.series_id)} onChange={() => {}}
+                      onClick={(e) => { e.stopPropagation(); click(ids, f.series_id, e.shiftKey); }} />
+                  </td>
+                  <td><Link to={`/series/${f.series_id}`}>{f.title}</Link></td>
+                  <td className="health-help" title={f.chapters.map((c) => `${c.number}: ${c.file}`).join("\n")}>
+                    {f.chapters.length}: {numberList(f.chapters, 20)}
+                  </td>
+                  <td className="health-help">{f.chapters[0]?.file}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {data && data.skipped.length > 0 && (
+        <div style={{ marginTop: 10 }}>
+          <button className="btn sm" onClick={() => setShowSkipped(!showSkipped)}>
+            {showSkipped ? "Hide" : "Show"} {data.skipped.length} skipped series
+          </button>
+          {showSkipped && (
+            <table className="data-table" style={{ marginTop: 10 }}>
+              <tbody>
+                {data.skipped.map((s) => (
+                  <tr key={s.series_id}><td><Link to={`/series/${s.series_id}`}>{s.title}</Link></td><td className="health-help">{s.reason}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </section>
   );
 }

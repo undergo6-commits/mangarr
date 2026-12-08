@@ -15,6 +15,7 @@ import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ..chapter_list import active_span, disk_whole_number
 from ..chapter_metadata import apply_title
 from ..models import Chapter, Series
 from ..titles import metadata_titles
@@ -216,7 +217,8 @@ def _add_disk_chapters(
     """Create only chapter rows that disk evidence makes unambiguous.
 
     Decimal filenames explicitly identify specials that catalogue sources
-    often omit. A title-named archive for a known one-volume series covers
+    often omit. Fork: a file explicitly named as a whole chapter ("Ch. 0010")
+    inside the series' existing span adds that chapter too. A title-named archive for a known one-volume series covers
     its provider-reported chapter count. Excluded tombstones in the full
     relationship always win and are never recreated.
     """
@@ -242,6 +244,20 @@ def _add_disk_chapters(
                 added += 1
 
     by_number = {chapter.number: chapter for chapter in chapters}
+    # Fork: a file explicitly named as a whole chapter inside the series'
+    # span proves that chapter exists (chapter_list module docstring)
+    span = active_span(chapter.number for chapter in chapters if not chapter.excluded)
+    for item in media:
+        whole = disk_whole_number(item, known, span)
+        if whole is None:
+            continue
+        if comicinfo_number(item.path) in known:
+            continue
+        chapter = Chapter(series_id=series.id, number=whole, monitored=series.monitored)
+        add(chapter)
+        by_number[whole] = chapter
+        known.add(whole)
+        added += 1
     for item in media:
         number = item.chapter_number
         if number is None or number in known or float(number).is_integer():
@@ -261,6 +277,40 @@ def _add_disk_chapters(
         known.add(number)
         added += 1
     return added
+
+
+def preview_whole_chapters(
+    series: Series,
+    chapters: list[Chapter],
+    folders: list[Path],
+    volume_offsets: dict[str, int] | None = None,
+) -> list[tuple[float, str]]:
+    """Fork: read-only — the whole chapters a scan would add from files named
+    for them (chapter_list rules), with the file name that proves each.
+    Mirrors the media filtering scan_series uses; touches nothing."""
+    existing = [Path(f) for f in folders if Path(f).exists()]
+    if not existing:
+        return []
+    manual_pdfs = manual_pdf_mappings(chapters)
+    media, _ = split_pdf_title_conflicts(
+        find_series_media_files(existing, chapters, volume_offsets),
+        [series.title, *metadata_titles(series)], manual_pdfs=manual_pdfs,
+    )
+    media = [item for item in _title_only_volume(media, series) if not (
+        manual_pdfs and item.is_pdf and pdf_file_identity(item.path) in manual_pdfs
+    )]
+    known = {chapter.number for chapter in series.chapters}
+    known.update(chapter.number for chapter in chapters)
+    span = active_span(chapter.number for chapter in chapters if not chapter.excluded)
+    found: dict[float, str] = {}
+    for item in media:
+        whole = disk_whole_number(item, known, span)
+        if whole is None or whole in found:
+            continue
+        if comicinfo_number(item.path) in known:
+            continue
+        found[whole] = item.path.name
+    return sorted(found.items())
 
 
 def scan_series(

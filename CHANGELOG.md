@@ -5,6 +5,23 @@ repository.
 
 ## December 2026
 
+### Chapter numbering: whole chapters from real evidence
+- A file explicitly named for a whole chapter ("Ch. 0010") inside the series'
+  chapter range adds that chapter on Scan Disk and library scans, so files no
+  longer stay unmatched when a source listed the chapter only as decimals
+  (10.1, 10.2). Decimals are kept, and a decimal on its own never adds a whole
+  chapter.
+- A linked source may add a whole chapter the series only has decimals of,
+  even in "MangaUpdates + each series' top source" mode.
+- System → Cleanup → **Missing whole chapters**: library-wide, read-only
+  preview of the chapters each series would gain, then **Add chapters to
+  selected**. The existing chapter cleanup keeps these chapters.
+- Edit sources: **Chapters** previews a source entry's chapter list (count,
+  first and last numbers, numbering style, coverage of the series) before or
+  after linking it.
+- Files on disk: with Chapters only on, an unmatched file is mapped with one
+  chapter box filled in from its name; a chapter the series lacks is added.
+
 ### Bulk retry of rejected duplicates
 - **Retry selected** in Activity now retries items that failed with "duplicate
   pages rejected" when **Reject duplicate chapters** is off. With the setting

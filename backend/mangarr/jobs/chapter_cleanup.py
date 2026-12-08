@@ -23,6 +23,7 @@ from pathlib import Path
 from sqlalchemy import delete, select, update
 
 from ..chapter_authority import allowed_numbers, effective_mode
+from ..chapter_list import active_span, fills_whole_gap, is_whole
 from ..db import session_scope
 from ..metadata.mangaupdates import provider as mangaupdates
 from ..models import Chapter, Download, DownloadStatus, HistoryEvent, LibraryIssue, Series
@@ -79,8 +80,13 @@ async def _judge(series: Series, values: dict[str, str]) -> Finding | str | None
     if top is None and not mu:
         return "no source or MangaUpdates numbering to compare against"
     finding = Finding(series.id, series.title, top or "MangaUpdates")
+    listed = {float(sc.number) for chapters in lists.values() for sc in chapters}
+    span = active_span(allowed)
+    numbers = {ch.number for ch in series.chapters if not ch.excluded}
     for ch in series.chapters:
         if ch.excluded or ch.number in allowed:
+            continue
+        if _whole_with_evidence(ch, numbers, listed, span):
             continue
         if ch.downloaded and ch.file_path:
             finding.with_files.append({"id": ch.id, "number": ch.number, "path": ch.file_path})
@@ -91,6 +97,19 @@ async def _judge(series: Series, values: dict[str, str]) -> Finding | str | None
     finding.removable.sort(key=lambda c: c["number"])
     finding.with_files.sort(key=lambda c: c["number"])
     return finding
+
+
+def _whole_with_evidence(ch: Chapter, numbers: set[float], listed: set[float],
+                         span: tuple[float, float] | None) -> bool:
+    """Fork (chapter_list): a whole chapter added on real evidence stays —
+    a file named for it inside the allowed span, or a source that lists it
+    while the series also has its decimals."""
+    if not is_whole(ch.number):
+        return False
+    if ch.downloaded and ch.file_path and span is not None and span[0] <= ch.number <= span[1]:
+        return True
+    others = numbers - {ch.number}
+    return ch.number in listed and fills_whole_gap(ch.number, others)
 
 
 async def scan() -> None:
