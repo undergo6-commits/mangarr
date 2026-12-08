@@ -112,6 +112,8 @@ async def start() -> None:
     tracking.register_manual("chapter_cleanup", chapter_cleanup_scan)
     from .chapter_repair import scan as chapter_repair_scan
     tracking.register_manual("chapter_repair", chapter_repair_scan)
+    from .library_rename import scan as library_rename_scan
+    tracking.register_manual("library_rename", library_rename_scan)
     tracking.register_manual("identity_check", check_identities)
     from .tasks import RECENT_WINDOWS, recent_check
     for task_id in RECENT_WINDOWS:
