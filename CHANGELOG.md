@@ -5,6 +5,13 @@ repository.
 
 ## December 2026
 
+### Retired source cleanup
+- System → Cleanup → **Retired source cleanup**: for a turned-off source
+  (e.g. Manga Ball), preview and remove only its broken files (0 bytes or
+  unreadable), whole volumes it filed as one chapter, and its series links.
+  Its other releases are kept. Cleared chapters download again from another
+  source; decimals no enabled source lists are removed.
+
 ### Releases on the series page
 - Each chapter shows its release (scanlation group or official publisher) in
   a new Release column, colored per group, with Official ones highlighted

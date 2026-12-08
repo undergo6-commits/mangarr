@@ -493,6 +493,40 @@ async def apply_library_rename(body: CleanupRemoveIn):
     return {"detail": "started"}
 
 
+# ---- retired source cleanup (fork) -----------------------------------------
+
+class RetiredScanIn(BaseModel):
+    source_name: str
+
+
+@router.get("/system/retired-sources")
+async def list_retired_sources():
+    from ..jobs import source_purge
+
+    return {"sources": await source_purge.retired_sources(), "state": source_purge.snapshot()}
+
+
+@router.post("/system/retired-sources/scan", status_code=202)
+async def scan_retired_source(body: RetiredScanIn):
+    from ..jobs import source_purge
+
+    names = {s["name"] for s in await source_purge.retired_sources()}
+    if body.source_name not in names:
+        raise HTTPException(422, "Only a source that is turned off can be cleaned up")
+    if not source_purge.start_scan(body.source_name):
+        raise HTTPException(409, "A retired-source scan or cleanup is already running")
+    return {"detail": "started"}
+
+
+@router.post("/system/retired-sources/apply", status_code=202)
+async def apply_retired_source(body: CleanupRemoveIn):
+    from ..jobs import source_purge
+
+    if not source_purge.start_apply(body.series_ids):
+        raise HTTPException(409, "Wait for the scan or the current cleanup to finish")
+    return {"detail": "started"}
+
+
 @router.post("/system/cleanup/series/{series_id}/delete-files")
 async def cleanup_delete_files(series_id: int):
     from ..jobs import chapter_cleanup
