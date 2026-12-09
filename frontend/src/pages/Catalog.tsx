@@ -134,6 +134,7 @@ export default function Catalog() {
     },
   });
   const [wholeShown, setWholeShown] = useState(20);
+  const [wholeOpen, setWholeOpen] = useState(false);
   const [step, setStep] = useState<Step>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [filter, setFilter] = useState<State | "managed" | "all">("needs_review");
@@ -249,35 +250,39 @@ export default function Catalog() {
                   aside when the chapter is available whole.`}
                 count={candidates.split.length} busy={busy} active={step === "split"}
                 onPreview={() => open(step === "split" ? null : "split")} />
-              <div style={{ padding: "8px 0", borderTop: "1px solid var(--border)" }}>
-                <strong>3. Whole chapter or only part 1?</strong>
-                <br /><span className="section-hint">
-                  {wholeRows.length} series have sites that list a chapter as one release while other sites
-                  release it in parts. Only you can tell if the single copy is the whole chapter. Answer here, one
-                  series at a time; "Not sure" puts it off without deciding anything.
-                </span>
-                {wholeRows.slice(0, wholeShown).map((r) => (
-                  <div key={r.id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap",
-                    padding: "6px 0 6px 16px" }}>
-                    <span style={{ flex: "1 1 420px" }}>
-                      <Link to={`/series/${r.id}?sources`}>{r.title}</Link>: {r.whole!.sentence}
-                    </span>
-                    <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <button className="btn primary" disabled={answer.isPending}
-                        onClick={() => answer.mutate({ row: r, choice: "accept" })}>{r.whole!.answers.accept}</button>
-                      <button className="btn" disabled={answer.isPending}
-                        onClick={() => answer.mutate({ row: r, choice: "reject" })}>{r.whole!.answers.reject}</button>
-                      <button className="btn" disabled={answer.isPending}
-                        onClick={() => answer.mutate({ row: r, choice: "later" })}>Not sure — decide later</button>
-                      {answering === r.id && <span className="section-hint">saving…</span>}
-                    </span>
-                  </div>
-                ))}
-                {wholeRows.length > wholeShown && (
-                  <button className="btn" onClick={() => setWholeShown(wholeShown + 20)}>
-                    Show more ({wholeRows.length - wholeShown} left)</button>
-                )}
-              </div>
+              <StepRow
+                n={3} title="Whole chapter or only part 1?"
+                text={`${wholeRows.length} series have sites that list a chapter as one release while other sites
+                  release it in parts. Only you can tell if the single copy is the whole chapter. "Not sure" puts
+                  a series off without deciding anything.`}
+                count={wholeRows.length} busy={false} active={wholeOpen}
+                label={wholeOpen ? "Close" : `Answer (${wholeRows.length})`}
+                onPreview={() => setWholeOpen(!wholeOpen)} />
+              {wholeOpen && (
+                <div className="settings-section" style={{ marginTop: 8, maxHeight: 480, overflow: "auto" }}>
+                  {wholeRows.slice(0, wholeShown).map((r) => (
+                    <div key={r.id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap",
+                      padding: "6px 0", borderTop: "1px solid var(--border)" }}>
+                      <span style={{ flex: "1 1 420px" }}>
+                        <Link to={`/series/${r.id}?sources`}>{r.title}</Link>: {r.whole!.sentence}
+                      </span>
+                      <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button className="btn primary" disabled={answer.isPending}
+                          onClick={() => answer.mutate({ row: r, choice: "accept" })}>{r.whole!.answers.accept}</button>
+                        <button className="btn" disabled={answer.isPending}
+                          onClick={() => answer.mutate({ row: r, choice: "reject" })}>{r.whole!.answers.reject}</button>
+                        <button className="btn" disabled={answer.isPending}
+                          onClick={() => answer.mutate({ row: r, choice: "later" })}>Not sure — decide later</button>
+                        {answering === r.id && <span className="section-hint">saving…</span>}
+                      </span>
+                    </div>
+                  ))}
+                  {wholeRows.length > wholeShown && (
+                    <button className="btn" onClick={() => setWholeShown(wholeShown + 20)}>
+                      Show more ({wholeRows.length - wholeShown} left)</button>
+                  )}
+                </div>
+              )}
               <StepRow
                 n={4} title="Let the catalog decide for ready series"
                 text={`${candidates.control.length} series are fully ready: nothing open, nothing waiting for a
@@ -389,8 +394,9 @@ export default function Catalog() {
   );
 }
 
-function StepRow({ n, title, text, count, busy, active, onPreview }: {
+function StepRow({ n, title, text, count, busy, active, onPreview, label }: {
   n: number; title: string; text: string; count: number; busy: boolean; active: boolean; onPreview: () => void;
+  label?: string;
 }) {
   return (
     <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", padding: "8px 0",
@@ -400,7 +406,7 @@ function StepRow({ n, title, text, count, busy, active, onPreview }: {
         <br /><span className="section-hint">{text}</span>
       </span>
       <button className={`btn${active ? " primary" : ""}`} disabled={busy || count === 0} onClick={onPreview}>
-        {active ? "Close preview" : count === 0 ? "Nothing to do" : `Preview (${count})`}
+        {label ?? (active ? "Close preview" : count === 0 ? "Nothing to do" : `Preview (${count})`)}
       </button>
     </div>
   );
