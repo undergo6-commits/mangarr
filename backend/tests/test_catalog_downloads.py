@@ -244,8 +244,8 @@ async def test_rows_remember_how_they_were_linked(maker, tmp_path, sources):  # 
 async def _job_done():
     import asyncio
 
-    for _ in range(500):
-        if not catalog_bridge.job_progress()["running"]:
+    for _ in range(500):  # the action, then the recount it starts
+        if not catalog_bridge.job_progress()["running"] and not catalog_bridge.overview()["computing"]:
             return catalog_bridge.job_progress()
         await asyncio.sleep(0.02)
     raise AssertionError("bulk action didn't finish")
@@ -253,6 +253,19 @@ async def _job_done():
 
 def _row(series_id):
     return next(r for r in catalog_bridge.overview()["series"] if r["id"] == series_id)
+
+
+async def _recount():
+    """A recount that reflects everything up to now (one may still be
+    running after a bulk action: then another follows it)."""
+    import asyncio
+
+    await catalog_bridge.refresh_overview()
+    for _ in range(500):
+        if not catalog_bridge.overview()["computing"]:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("recount didn't finish")
 
 
 async def test_library_overview_and_bulk_actions(maker, tmp_path, sources):  # noqa: F811
@@ -280,7 +293,7 @@ async def test_library_overview_and_bulk_actions(maker, tmp_path, sources):  # n
     done = await _job_done()
     assert done["ok"] == 0 and "not fully ready" in done["skipped"][0]["reason"]
     accept(collected["series_uuid"], {"offset"})
-    await catalog_bridge.refresh_overview()
+    await _recount()
     assert _row(series_id)["bulk_ok"], _row(series_id)["reasons"]
     catalog_bridge.start_job("control", [series_id])
     assert (await _job_done())["ok"] == 1

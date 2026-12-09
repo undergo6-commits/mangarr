@@ -509,7 +509,7 @@ def is_leftover(series, chapter, known: set[str]) -> bool:
                 and label_from_number(chapter.number) not in known)
 
 
-_overview: dict = {"computing": False, "computed_at": None, "series": [], "error": ""}
+_overview: dict = {"computing": False, "again": False, "computed_at": None, "series": [], "error": ""}
 # when each row was last recomputed on its own (after an answer): a full
 # recount that started earlier must not put back what it read before that
 _row_touched: dict[int, float] = {}
@@ -590,15 +590,22 @@ async def refresh_overview() -> None:
     import time
 
     if _overview["computing"]:
+        # asked again mid-recount: what it reads may already be out of date,
+        # so one more recount follows this one
+        _overview["again"] = True
         return
     _overview.update(computing=True, error="")
-    started = time.monotonic()
     try:
-        library = await _library()
-        rows = await asyncio.to_thread(_readiness_rows, library)
-        fresher = {r["id"]: r for r in _overview["series"] if _row_touched.get(r["id"], 0) > started}
-        _overview["series"] = [fresher.get(r["id"], r) for r in rows]
-        _overview["computed_at"] = utcnow()
+        while True:
+            _overview["again"] = False
+            started = time.monotonic()
+            library = await _library()
+            rows = await asyncio.to_thread(_readiness_rows, library)
+            fresher = {r["id"]: r for r in _overview["series"] if _row_touched.get(r["id"], 0) > started}
+            _overview["series"] = [fresher.get(r["id"], r) for r in rows]
+            _overview["computed_at"] = utcnow()
+            if not _overview["again"]:
+                break
     except Exception as exc:  # noqa: BLE001
         log.warning("catalog overview failed: %s", exc)
         _overview["error"] = f"{type(exc).__name__}: {exc}"
