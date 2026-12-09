@@ -40,10 +40,12 @@ export function Modal({
   title,
   onClose,
   children,
+  wide = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  wide?: boolean;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -60,7 +62,7 @@ export function Modal({
     <dialog ref={dialogRef} className="modal-backdrop" aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); event.stopPropagation(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className={wide ? "modal modal-wide" : "modal"} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <span id={titleId}>{title}</span>
           <button type="button" aria-label="Close dialog" onClick={onClose} style={{ fontSize: 18, color: "var(--text-dim)" }}>

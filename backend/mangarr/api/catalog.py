@@ -1,0 +1,358 @@
+"""Fork: Mangarr Catalog API (Settings -> Catalog, series page -> Chapter sources)."""
+
+from __future__ import annotations
+
+import asyncio
+from decimal import Decimal, InvalidOperation
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import catalog_bridge, settings_service
+from ..catalog.queries import ROW_FILTERS
+from ..catalog.review import ReviewError
+from ..catalog.service import get_catalog
+from ..db import get_session
+from ..models import Chapter, Series
+
+router = APIRouter(prefix="/catalog", tags=["catalog"])
+
+_jobs: set[asyncio.Task] = set()
+
+
+def _background(coro) -> None:
+    task = asyncio.get_running_loop().create_task(coro)
+    _jobs.add(task)
+    task.add_done_callback(_jobs.discard)
+
+
+@router.get("/status")
+async def catalog_status(session: AsyncSession = Depends(get_session)):
+    values = await settings_service.get_all(session)
+    linked = (await session.execute(
+        select(Series.id).where(Series.catalog_uuid.is_not(None)))).all()
+    data = await get_catalog().status()
+    data["backfill"] = await asyncio.to_thread(catalog_bridge.backfill_progress)
+    return {"enabled": catalog_bridge.enabled(values), "linked_series": len(linked), **data}
+
+
+@router.post("/mangabaka/download")
+async def mangabaka_download():
+    """Download tonight's dump from MangaBaka (runs in the background;
+    poll /catalog/status for mangabaka_import)."""
+    _background(get_catalog().import_mangabaka())
+    await asyncio.sleep(0)
+    return get_catalog().status_import()
+
+
+@router.post("/mangabaka/import-file")
+async def mangabaka_import_file():
+    """Import the dump placed in <data>/catalog/staging/manual/."""
+    _background(get_catalog().import_mangabaka_manual())
+    await asyncio.sleep(0)
+    return get_catalog().status_import()
+
+
+@router.get("/mangabaka/inspect")
+async def mangabaka_inspect():
+    return await get_catalog().inspect_mangabaka()
+
+
+@router.get("/mangabaka/lookup")
+async def mangabaka_lookup(mangaupdates_id: int | None = None, title: str | None = None):
+    """Check the local snapshot: by MangaUpdates ID and/or exact title."""
+    reader = get_catalog().snapshot
+    if not reader.available():
+        raise HTTPException(404, "No MangaBaka snapshot imported")
+
+    def run():
+        out: dict = {}
+        if mangaupdates_id:
+            ids = reader.ids_for("mangaupdates", mangaupdates_id)
+            out["by_mangaupdates"] = [
+                {"id": i, "title": (reader.record(i, follow_merges=False) or {}).get("title")} for i in ids]
+        if title:
+            out["by_title"] = reader.search_title(title)
+        return out
+
+    return await asyncio.to_thread(run)
+
+
+@router.post("/series/{series_id}/collect")
+async def collect_series(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Ask every linked source for its chapter list now and record it.
+    Catalog only: chapters, files and downloads are untouched."""
+    values = await settings_service.get_all(session)
+    if not catalog_bridge.enabled(values):
+        raise HTTPException(409, "Turn the catalog on first (Settings -> Catalog)")
+    try:
+        return await catalog_bridge.collect_series(series_id)
+    except LookupError:
+        raise HTTPException(404, "Series not found") from None
+
+
+@router.get("/series/{series_id}/chapters")
+async def series_chapters(
+    series_id: int,
+    filter: str = Query("all"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+    session: AsyncSession = Depends(get_session),
+):
+    """Chapter rows x source columns, plus each row's Mangarr chapter matched
+    by number. That match is only a guess until mappings are confirmed
+    (Batch 2), and a number two labels share ("1.1" and "1.10") is flagged."""
+    if filter not in ROW_FILTERS:
+        raise HTTPException(422, f"filter must be one of {', '.join(ROW_FILTERS)}")
+    values = await settings_service.get_all(session)
+    series = await session.get(Series, series_id)
+    if series is None:
+        raise HTTPException(404, "Series not found")
+    base = {"enabled": catalog_bridge.enabled(values), "series_id": series_id}
+    if not series.catalog_uuid:
+        return {**base, "linked": False}
+    matrix = await get_catalog().matrix(series.catalog_uuid, row_filter=filter,
+                                        offset=offset, limit=limit)
+    if matrix is None:
+        return {**base, "linked": False}
+
+    chapters = (await session.scalars(
+        select(Chapter).where(Chapter.series_id == series_id))).all()
+    by_number = {c.number: c for c in chapters}
+    numbers_seen: dict[float, int] = {}
+    for row in matrix["rows"]:
+        number = _as_float(row["label"])
+        if number is not None:
+            numbers_seen[number] = numbers_seen.get(number, 0) + 1
+    for row in matrix["rows"]:
+        number = _as_float(row["label"])
+        chapter = by_number.get(number) if number is not None else None
+        row["mangarr"] = None if chapter is None else {
+            "id": chapter.id,
+            "number": chapter.number,
+            "downloaded": chapter.downloaded,
+            "monitored": chapter.monitored,
+            "excluded": chapter.excluded,
+            "match": "ambiguous" if numbers_seen.get(number, 0) > 1 else "number",
+        }
+    return {**base, "linked": True, **matrix}
+
+
+def _as_float(label: str) -> float | None:
+    try:
+        return float(Decimal(label))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+# ------------------------------------------------------------------ review
+
+class PatternDecision(BaseModel):
+    key: str
+    accept: bool
+    expected_count: int | None = None
+
+
+class Target(BaseModel):
+    label: str
+    part: int | None = None
+    relation: str | None = None
+
+
+class ReleaseDecision(BaseModel):
+    action: str  # map | reject | clear
+    targets: list[Target] = []
+    reason: str = ""
+
+
+async def _linked_series(session: AsyncSession, series_id: int) -> tuple[Series, str]:
+    values = await settings_service.get_all(session)
+    if not catalog_bridge.enabled(values):
+        raise HTTPException(409, "Turn the catalog on first (Settings -> Catalog)")
+    series = await session.get(Series, series_id)
+    if series is None:
+        raise HTTPException(404, "Series not found")
+    if not series.catalog_uuid:
+        raise HTTPException(409, "Nothing recorded for this series yet: collect it first")
+    return series, series.catalog_uuid
+
+
+@router.get("/series/{series_id}/review")
+async def series_review(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Open proposals grouped by source and pattern, and recent decisions."""
+    _, series_uuid = await _linked_series(session, series_id)
+    catalog = get_catalog()
+    return {"items": await catalog.attention(series_uuid),
+            "history": await catalog.history(series_uuid)}
+
+
+@router.post("/series/{series_id}/review")
+async def decide_series_pattern(series_id: int, body: PatternDecision,
+                                session: AsyncSession = Depends(get_session)):
+    """Accept or reject every open proposal of one pattern at once."""
+    _, series_uuid = await _linked_series(session, series_id)
+    try:
+        return await get_catalog().decide_pattern(series_uuid, body.key, body.accept, body.expected_count)
+    except ReviewError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/series/{series_id}/releases/{release_id}")
+async def decide_release(series_id: int, release_id: int, body: ReleaseDecision,
+                         session: AsyncSession = Depends(get_session)):
+    """Map one release to chapter(s), reject it, or clear your decision."""
+    _, series_uuid = await _linked_series(session, series_id)
+    catalog = get_catalog()
+
+    def owner():
+        owning = catalog.series_of_release(release_id)
+        with catalog.store.read() as conn:
+            return owning, catalog.store.resolve_uuid(conn, series_uuid)
+
+    owning, resolved = await asyncio.to_thread(owner)
+    if owning is None or owning != resolved:
+        raise HTTPException(404, "That release isn't part of this series")
+    try:
+        if body.action == "map":
+            return await catalog.map_release(release_id, [t.model_dump() for t in body.targets], body.reason)
+        if body.action == "reject":
+            return await catalog.reject_release(release_id, body.reason)
+        if body.action == "clear":
+            return await catalog.clear_release(release_id)
+    except ReviewError as exc:
+        raise HTTPException(422, str(exc)) from None
+    raise HTTPException(422, "action must be map, reject or clear")
+
+
+# ---------------------------------------------------------------- backfill
+
+class BackfillStart(BaseModel):
+    scope: str = "missing"  # missing | all | resume | retry
+
+
+@router.get("/backfill")
+async def backfill_status():
+    return await asyncio.to_thread(catalog_bridge.backfill_progress)
+
+
+@router.post("/backfill")
+async def backfill_start(body: BackfillStart, session: AsyncSession = Depends(get_session)):
+    """Collect every library series with linked sources, one series at a
+    time (resumable; each source keeps its own rate limits)."""
+    if body.scope not in ("missing", "all", "resume", "retry"):
+        raise HTTPException(422, "scope must be missing, all, resume or retry")
+    if not catalog_bridge.enabled(await settings_service.get_all(session)):
+        raise HTTPException(409, "Turn the catalog on first (Settings -> Catalog)")
+    return await catalog_bridge.start_backfill(body.scope)
+
+
+@router.delete("/backfill")
+async def backfill_cancel():
+    return catalog_bridge.cancel_backfill()
+
+
+# --------------------------------------------------------------- downloads
+
+class ControlIn(BaseModel):
+    enabled: bool
+    # switch on even though the series isn't fully ready (after the warning)
+    confirm: bool = False
+
+
+async def _readiness(session: AsyncSession, series: Series) -> dict:
+    from sqlalchemy.orm import selectinload
+
+    try:
+        data = await get_catalog().readiness(series.catalog_uuid)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, f"Catalog unavailable: {type(exc).__name__}: {exc}") from None
+    loaded = await session.scalar(
+        select(Series).where(Series.id == series.id).options(selectinload(Series.chapters)))
+    data["files"] = catalog_bridge.file_links(loaded)
+    data["controlled"] = bool(series.catalog_controlled)
+    progress = catalog_bridge.backfill_progress()
+    data["checking"] = progress.get("running") and progress.get("current") == str(series.id)
+    return data
+
+
+@router.get("/series/{series_id}/readiness")
+async def series_readiness(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Whether the catalog understands this series well enough to manage its
+    downloads, with plain-language reasons. Not the same as complete."""
+    series, _ = await _linked_series(session, series_id)
+    return await _readiness(session, series)
+
+
+@router.get("/series/{series_id}/plan")
+async def series_plan(series_id: int, session: AsyncSession = Depends(get_session)):
+    """What a catalog-controlled series would download: chapters with a
+    confirmed whole release, chapters held (only parts confirmed), and how
+    many have nothing confirmed yet."""
+    series, _ = await _linked_series(session, series_id)
+    try:
+        plan = await catalog_bridge.load_plan(series)
+    except catalog_bridge.CatalogUnavailable as exc:
+        raise HTTPException(503, f"Catalog unavailable: {exc}") from None
+    chapters = list(plan.chapters.values()) if plan else []
+    return {
+        "controlled": series.catalog_controlled,
+        "confirmed_chapters": len(chapters),
+        "downloadable": [c.label for c in chapters if c.releases],
+        "held": [{"label": c.label, "reason": c.held} for c in chapters if c.held],
+        "sources": sorted({r.provider for c in chapters for r in c.releases}),
+    }
+
+
+@router.post("/series/{series_id}/control")
+async def series_control(series_id: int, body: ControlIn, session: AsyncSession = Depends(get_session)):
+    """Turn catalog-controlled downloads on or off for one series. On: the
+    series' expected chapters and downloads follow your confirmed mappings
+    only (rows are added or linked, never removed or renumbered). Off: the
+    legacy rules apply again; links stay for next time."""
+    from sqlalchemy.orm import selectinload
+
+    from ..automation import chapter_is_wanted
+    from ..jobs.tasks import acquire_series_lock
+    from ..models import HistoryEvent
+
+    series, _ = await _linked_series(session, series_id)
+    if not body.enabled:
+        series.catalog_controlled = False
+        session.add(HistoryEvent(series_id=series_id, event="catalog_control", detail="off"))
+        await session.commit()
+        return {"controlled": False}
+    try:
+        plan = await catalog_bridge.load_plan(series)
+    except catalog_bridge.CatalogUnavailable as exc:
+        raise HTTPException(503, f"Catalog unavailable: {exc}") from None
+    if plan is None or not any(c.releases for c in plan.chapters.values()):
+        raise HTTPException(409, "Confirm some mappings first (accept suggestions in Chapter sources)")
+    ready = await _readiness(session, series)
+    if not (ready["state"] == "ready" and ready["held_parts"] == 0) and not body.confirm:
+        # one series may still be switched on, after a plain warning; bulk
+        # switching (Catalog page) only ever picks fully ready series
+        raise HTTPException(409, {
+            "needs_confirm": True,
+            "message": "This series isn't fully ready. Chapters that aren't confirmed won't download "
+                       "until you answer the open questions.",
+            "reasons": ready["reasons"],
+        })
+    lock = await acquire_series_lock(series_id)
+    try:
+        series = await session.scalar(
+            select(Series).where(Series.id == series_id).options(selectinload(Series.chapters)))
+        synced = catalog_bridge.sync_controlled(series, plan, chapter_is_wanted)
+        series.catalog_controlled = True
+        session.add(HistoryEvent(
+            series_id=series_id, event="catalog_control",
+            detail=(f"on{' (not fully ready, confirmed)' if body.confirm else ''}: "
+                    f"{synced['created']} chapter(s) added, {synced['linked']} linked"
+                    + (f"; not represented: {'; '.join(synced['collisions'])}" if synced["collisions"] else "")
+                    + (f"; conflicts: {'; '.join(synced['conflicts'])}" if synced["conflicts"] else ""))[:1000],
+        ))
+        await session.commit()
+    finally:
+        lock.release()
+    return {"controlled": True, **synced}

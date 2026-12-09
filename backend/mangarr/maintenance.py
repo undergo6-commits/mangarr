@@ -28,6 +28,9 @@ from .config import config
 log = logging.getLogger(__name__)
 
 DB_NAME = "mangarr.db"
+# Fork: learned catalog knowledge (catalog/catalog.db). Backed up with the
+# database; the replaceable MangaBaka snapshot is not (it can be re-imported).
+CATALOG_DB = "catalog.db"
 PENDING_RESTORE = "restore_pending.zip"
 # small top-level files kept alongside the database (API key, browser login)
 EXTRA_FILE_LIMIT = 5 * 1024 * 1024
@@ -98,6 +101,23 @@ def backup_path(name: str) -> Path:
     return path
 
 
+def catalog_db_path() -> Path:
+    return config.data_dir / "catalog" / CATALOG_DB
+
+
+def _sqlite_copy(source: Path, dest: Path) -> None:
+    """Consistent copy of a live database, WAL included (online backup API)."""
+    src = sqlite3.connect(source, timeout=60)
+    try:
+        dst = sqlite3.connect(dest)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
 def _extra_files() -> list[Path]:
     files = []
     for path in config.data_dir.iterdir():
@@ -127,6 +147,10 @@ def create_backup(kind: str = "manual") -> BackupInfo:
         partial = dest.with_suffix(".zip.partial")
         with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.write(snapshot, DB_NAME)
+            if catalog_db_path().is_file():
+                catalog_copy = Path(tmp) / CATALOG_DB
+                _sqlite_copy(catalog_db_path(), catalog_copy)
+                archive.write(catalog_copy, CATALOG_DB)
             for extra in _extra_files():
                 archive.write(extra, extra.name)
         partial.replace(dest)
@@ -188,7 +212,7 @@ def _check_entries(archive: zipfile.ZipFile, dest_dir: Path) -> list[str]:
         name = info.filename
         if "/" in name or "\\" in name or name.startswith("."):
             raise ValueError(f"unexpected entry in backup: {name}")
-        if name != DB_NAME and info.file_size > EXTRA_FILE_LIMIT:
+        if name not in (DB_NAME, CATALOG_DB) and info.file_size > EXTRA_FILE_LIMIT:
             raise ValueError(f"unexpected large file in backup: {name}")
     needed = sum(info.file_size for info in infos)
     # leave some room: the live database keeps growing while this runs
@@ -255,13 +279,15 @@ def apply_pending_restore() -> bool:
     try:
         with zipfile.ZipFile(pending) as archive:
             names = _check_entries(archive, config.data_dir)
-            wanted = [n for n in names if n == DB_NAME or n in RESTORABLE_EXTRAS]
+            wanted = [n for n in names if n in (DB_NAME, CATALOG_DB) or n in RESTORABLE_EXTRAS]
             for name in names:
                 if name not in wanted:
                     log.warning("restore: skipping unexpected file %s in the backup", name)
             for name in wanted:
                 archive.extract(name, work)
         _check_database(work / DB_NAME)
+        if CATALOG_DB in wanted:
+            _check_catalog(work / CATALOG_DB)
         # come back paused so the restored state can be reviewed before any
         # download starts — written into the staged copy before it is swapped
         # in, so no crash can publish an unpaused restore (review M-02)
@@ -289,13 +315,39 @@ def apply_pending_restore() -> bool:
     for suffix in ("-wal", "-shm", "-journal"):
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
     os.replace(work / DB_NAME, db_path)
+    if CATALOG_DB in wanted:
+        # a backup without catalog.db (older ones) leaves the catalog as it is
+        _replace_sqlite(work / CATALOG_DB, catalog_db_path())
     for name in wanted:
-        if name != DB_NAME:
+        if name not in (DB_NAME, CATALOG_DB):
             os.replace(work / name, config.data_dir / name)
     shutil.rmtree(work, ignore_errors=True)
     pending.unlink()
     log.warning("database restored from backup; the queue is paused until resumed")
     return True
+
+
+def _check_catalog(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        result = conn.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        conn.close()
+    if result != "ok":
+        raise ValueError(f"backup catalog failed its integrity check: {result}")
+
+
+def _replace_sqlite(source: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        conn = sqlite3.connect(dest, timeout=60)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{dest}{suffix}").unlink(missing_ok=True)
+    shutil.move(str(source), str(dest))
 
 
 def request_restart(delay: float = 1.0) -> None:

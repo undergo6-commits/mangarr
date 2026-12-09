@@ -5,6 +5,83 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog: simpler Chapter sources window
+- The window now starts with one line about the sources, who decides downloads,
+  and **Needs your decision**: plain questions with their answers as buttons —
+  "9 sources agree on 115 chapters. Confirm?", "Weeb Central numbers chapters 1
+  higher … Match them that way? Yes / No", "Only ClanManhwa lists chapter 26.5;
+  the other 8 sources don't. Keep it? Keep / Ignore it", "MangaDex lists “3”, but
+  other sources release chapter 3 in parts: Whole chapter 3 / Only part 1 /
+  Ignore it". Agreeing sources are one question, and all split chapters are one
+  question instead of one per site.
+- Ignored releases (with Undo), the side-by-side comparison and past decisions
+  are folded away. In the comparison, clicking an entry opens its editor right
+  under that row (before, it opened at the top of the window, out of sight).
+
+### Mangarr Catalog, Batch 2: catalog-controlled downloads (per series, off by default)
+- Chapter sources → **Downloads** → **Let the catalog control downloads**: for
+  that series, only chapters you confirmed are expected (rows are added or
+  linked, never removed or renumbered; a label the numeric chapter list can't
+  hold, like 1.10 next to 1.1, is reported instead of forced) and only
+  confirmed whole releases are downloaded, each for the chapter it is mapped
+  to: a source numbering one higher still fills the right chapter.
+- A source without a confirmed release for a chapter is skipped for it and the
+  next source in your order with one is used. A chapter confirmed only in parts
+  is held until a whole release is confirmed. Automatic torrent grabs are off
+  for these series; manual search and Grab only offer confirmed releases.
+- Before downloading and again before installing, the mapping is checked; if it
+  changed or is no longer confirmed, the download stops with "held by the
+  catalog" (not counted against the source). If the catalog can't be read, a
+  controlled series waits: it never falls back to the old number matching.
+- Other series behave as before; with the catalog on, a grab the catalog
+  disagrees with is noted in the series history ("catalog_warning").
+- Return to legacy rules at any time from the same panel.
+
+### Mangarr Catalog, stage 1b
+- **Chapter sources** now proposes which chapter each release is, with the
+  evidence: numbering offsets (a run of at least 5 releases whose names match
+  another source at a constant difference, or titles like "Chapter 280 - 237";
+  only inside that run), chapters released in parts ("Part 1", "(1)",
+  "[1/2]", "Chapter 3: Chapter 3.1: …", or W.1/W.2 numbering) shown as one
+  chapter with p1/p2, and ranges ("Chapters 10-12"). A part never counts as the
+  whole chapter; a lone release that could be either stays under "Not placed".
+  Notices and extras numbered over a real chapter are not placed.
+- **Suggestions**: accept or reject a source's whole pattern at once (e.g.
+  "numbered 1 higher, its chapters 101-180"). Click any cell, or **Set…** on a
+  release that wasn't placed, to say what it is, mark it "Don't use", or clear
+  your decision. Decisions are logged per series, kept through refreshes, and
+  never changed by automation.
+- Fix Match and "Match is right" record the chosen entry as a manual catalog
+  fact; the replaced entry is recorded as wrong for that series. Sources that
+  are no longer linked stop taking part (their history is kept).
+- Settings → Catalog → **Collect the library**: collects every series with
+  linked sources, one at a time (Collect new series / Collect all / Resume /
+  Stop; resumes after a restart).
+- Wider Chapter sources view with the chapter column fixed, short source names,
+  no empty Wikipedia column and no "Unknown" group noise.
+
+### Mangarr Catalog, stage 1a (off by default)
+- Settings → **Catalog**: when on, every chapter refresh also records what each
+  linked source lists (its own chapter label, the listed name, release ID,
+  group) in a separate `catalog/catalog.db`. Off records nothing. This stage
+  never changes chapters, files or downloads.
+- Series page → **Chapter sources** (shown when the catalog is on): one row per
+  chapter label, one column per source, the source's own label in each cell,
+  filters for rows a source is missing and rows whose labels disagree, the
+  releases that couldn't be placed (e.g. a float 1.1 when another source
+  lists both "1.1" and "1.10"), and **Collect now** to ask every linked
+  source immediately.
+- MangaBaka's nightly database can be imported (download, or a
+  `series.sqlite` placed in `catalog/staging/manual/`). The identity check
+  then uses the local copy instead of the MangaBaka API. The snapshot is
+  never edited; Mangarr's lookups live in a separate index file, and the
+  previous snapshot is kept until a new one passes every check.
+- Database backups now include `catalog.db` (the MangaBaka snapshot is left
+  out: it can be re-imported). Restoring an older backup without it leaves
+  the catalog as it is.
+- New columns, added in place: `series.catalog_uuid`, `chapters.canonical_uuid`
+  (the latter stays empty until mappings are confirmed in a later stage).
+
 ### Retired source cleanup
 - System → Cleanup → **Retired source cleanup**: for a turned-off source
   (e.g. Manga Ball), preview and remove only its broken files (0 bytes or

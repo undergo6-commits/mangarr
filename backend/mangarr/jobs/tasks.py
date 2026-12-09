@@ -22,7 +22,7 @@ from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import kavita_sync, notifications, settings_service
+from .. import catalog_bridge, kavita_sync, notifications, settings_service
 from .. import placeholders as placeholder_store
 from .. import source_report
 from ..automation import (
@@ -121,7 +121,8 @@ NO_ROOT_FOLDER = "series has no root folder configured"
 
 # none of these are the source's fault, so the monitor's failed-grab block
 # leaves them out
-NOT_SOURCE_FAILURES = (LIBRARY_UNAVAILABLE, SOURCE_DISABLED, NO_ROOT_FOLDER)
+# fork: a catalog hold is a mapping question, not a source failure
+NOT_SOURCE_FAILURES = (LIBRARY_UNAVAILABLE, SOURCE_DISABLED, NO_ROOT_FOLDER, catalog_bridge.CATALOG_HOLD)
 
 ACTIVE_DOWNLOAD_STATUSES = (
     DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING,
@@ -321,13 +322,16 @@ async def _bounded(name: str, call, series_title: str = "") -> tuple[str, object
 
 async def _list_chapters_cached(
     src: DirectSource, external_id: str, cache: ChapterListCache | None,
-    series: Series,
+    series: Series, raw_out: dict | None = None,
 ) -> list[SourceChapter]:
     """A source's chapter listing, one release per chapter number: `series`
     applies its scanlation-group preferences (the cache keeps every group's
     copy, so the selection never leaks between series). A source that is
     cooling down is skipped even when its listing is cached: a volume-map or
-    metadata failure later in the pass must keep grabs off it too."""
+    metadata failure later in the pass must keep grabs off it too.
+    Fork (catalog): ``raw_out[src.name]`` receives the unfiltered listing, so
+    the catalog can tell a release the group choice skipped from one the
+    site removed."""
     if _source_cooling_down(src.name):
         raise SourceCoolingDown(f"{src.name} failed moments ago; skipped for now")
     key = (src.name, external_id)
@@ -342,6 +346,8 @@ async def _list_chapters_cached(
         _note_source_success(src.name)
         if cache is not None:
             cache[key] = chapters
+    if raw_out is not None:
+        raw_out[src.name] = chapters
     return select_for_series(chapters, series)
 
 
@@ -654,14 +660,18 @@ async def update_chapters(
     fetched: dict[str, list[SourceChapter]] = {}
     attempted = [src for src in enabled_sources if src.name in links]
 
+    raw_lists: dict[str, list[SourceChapter]] = {}
+
     async def _fetch(sources):
         return list(await asyncio.gather(*(
             _bounded(src.name, _list_chapters_cached(
-                src, links[src.name].external_id, chapter_cache, series,
+                src, links[src.name].external_id, chapter_cache, series, raw_lists,
             ), series.title)
             for src in sources
         )))
 
+    # fork (catalog): lists already in this pass's cache are recorded as cached
+    cached_keys = set(chapter_cache) if chapter_cache else set()
     preferred = None
     if preferred_first and not _full_check_due(series.id):
         preferred = next((src for src in registry.series_direct_sources(values, series)
@@ -693,6 +703,8 @@ async def update_chapters(
             log.debug("chapter list skipped on %s for %r: %s", name, series.title, exc)
         else:
             log.warning("chapter list failed on %s for %r: %s", name, series.title, exc)
+    if catalog_bridge.enabled(values):
+        _record_catalog_observations(series, links, results, cached_keys, raw_lists)
     release_data = None
     if series.mangaupdates_id is not None:
         try:
@@ -705,8 +717,33 @@ async def update_chapters(
         [s.name for s in registry.series_direct_sources(values, series) if s.name in fetched],
         set(release_data.chapters) if release_data else None,
     )
+    # fork (catalog, Batch 2): a catalog-controlled series takes its expected
+    # chapters from your confirmed mappings, and each release counts for the
+    # chapter it is mapped to, not the number the source gives it. If the
+    # catalog can't be read, nothing is created or reassigned this pass.
+    controlled = catalog_bridge.controlled(series)
+    release_map: dict = {}
+    catalog_blocked = False
+    if controlled:
+        try:
+            plan = await catalog_bridge.load_plan(series)
+        except catalog_bridge.CatalogUnavailable as exc:
+            plan = None
+            log.warning("catalog unavailable for %r (%s): chapters left as they are", series.title, exc)
+        if plan is None:
+            catalog_blocked = True
+        else:
+            synced = catalog_bridge.sync_controlled(series, plan, chapter_is_wanted)
+            added += synced["created"]
+            existing = {c.number: c for c in series.chapters}
+            for number, chapter in existing.items():
+                if not chapter.excluded:
+                    availability.setdefault(number, set())
+            release_map = catalog_bridge.release_chapters(series, plan)
+            if synced["collisions"] or synced["conflicts"]:
+                log.info("catalog: %r: %s", series.title, "; ".join(synced["collisions"] + synced["conflicts"]))
     for src in enabled_sources:
-        if src.name not in fetched:
+        if src.name not in fetched or catalog_blocked:
             continue
         source_chapters = fetched[src.name]
         # This source answered successfully, so its previous availability
@@ -715,6 +752,20 @@ async def update_chapters(
         for source_names in availability.values():
             source_names.discard(src.name)
         for sc in source_chapters:
+            if controlled:
+                ch = release_map.get((src.name, str(sc.external_id)))
+                if ch is None:
+                    continue  # not confirmed for a chapter: no row, no availability
+                number = ch.number
+                if ch.excluded:
+                    continue
+                apply_volume(ch, None if volumes_off else sc.volume, sc.source_name)
+                apply_title(ch, sc.title, sc.source_name, series.title)
+                if src.name in claimable_sources:
+                    availability.setdefault(number, set()).add(src.name)
+                elif src.name in linked_sources:
+                    unverified_numbers.add(number)
+                continue
             ch = existing.get(sc.number)
             if ch is None:
                 if allowed_new is not None and not allowed_new(src.name, sc.number) \
@@ -750,6 +801,8 @@ async def update_chapters(
         if release_data:
             for number, released_at in sorted(release_data.chapters.items()):
                 ch = existing.get(number)
+                if ch is None and controlled:
+                    continue  # fork (catalog): only confirmed chapters are expected
                 if ch is None:
                     ch = Chapter(
                         number=number,
@@ -778,7 +831,8 @@ async def update_chapters(
         _, volume_map, map_sources = await fetch_volume_map(
             series, values, skip_cooling_sources=True
         )
-        added += _add_volume_map_gap_chapters(series, existing, volume_map, map_sources)
+        if not controlled:  # fork (catalog): only confirmed chapters are expected
+            added += _add_volume_map_gap_chapters(series, existing, volume_map, map_sources)
         # refine (and its decimal reconciliation) adds inferred entries the
         # sources never claimed — those fall back to the "disk-inferred" label
         volume_map = refine_volume_map_with_disk(series, volume_map)
@@ -836,6 +890,32 @@ async def update_chapters(
 
     await session.commit()
     return added
+
+
+def _record_catalog_observations(series: Series, links: dict, results, cached_keys: set,
+                                 raw_lists: dict | None = None) -> None:
+    """Fork: hand this pass's source lists to the catalog (background,
+    read-only towards the library). Any failure is logged, never raised.
+    The unfiltered lists only tell the catalog which releases still exist,
+    so a scanlation-group choice never makes a release look removed."""
+    try:
+        observations = []
+        for name, chapters, exc in results:
+            link = links.get(name)
+            if link is None:
+                continue
+            raw = raw_lists.get(name) if raw_lists and exc is None else None
+            obs = catalog_bridge.provider_obs(
+                name, link, chapters, exc, raw=raw,
+                cached=(name, link.external_id) in cached_keys,
+                display_name=registry.display_name(name),
+            )
+            if obs is not None:
+                observations.append(obs)
+        catalog_bridge.schedule(series.id, catalog_bridge.series_ref(series), observations,
+                                [(name, str(link.external_id)) for name, link in links.items()])
+    except Exception:  # noqa: BLE001
+        log.warning("catalog: could not capture the refresh of %r", series.title, exc_info=True)
 
 
 def _has_internal_number_gap(chapters: dict[float, Chapter], threshold: int = 3) -> bool:
@@ -1430,6 +1510,11 @@ async def auto_grab_best_torrent(
         or not registry.enabled_torrent_indexers(values)
     ):
         return None
+    if catalog_bridge.controlled(series):
+        # fork (catalog): a pack's coverage is read from chapter numbers in
+        # file names, which the catalog can't vouch for: manual search only
+        log.info("Not grabbing torrents automatically for %r: the catalog controls it", series.title)
+        return None
     reason = await library_root_unavailable(session, series)
     if reason:
         log.warning("Not grabbing torrents for %r: %s", series.title, reason)
@@ -1617,6 +1702,14 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
     if values.get(f"source_{source_name}_enabled") != "true":
         dl.status = DownloadStatus.FAILED
         dl.error = f"{SOURCE_DISABLED}; enable it before retrying"
+        await session.commit()
+        return
+    # fork (catalog): a catalog-controlled series only downloads releases
+    # still confirmed for this chapter (checked again before installing)
+    held = await catalog_bridge.install_problem(series, chapter, source_name, dl.payload)
+    if held:
+        dl.status = DownloadStatus.FAILED
+        dl.error = held[:500]
         await session.commit()
         return
     series_id = series.id
@@ -1829,6 +1922,10 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             if series.root_folder is None or destination_path(series.root_folder.path) != dest:
                 raise LibraryUnavailableError("the chapter destination changed while downloading")
             expected_destination = await check_destination_owner(dest)
+            # fork (catalog): the mapping may have changed while pages downloaded
+            held = await catalog_bridge.install_problem(series, chapter, source_name, dl.payload)
+            if held:
+                raise DownloadCancelled(held)
             await finish_before_cancel(asyncio.create_task(_install_direct_download(
                 session, dl, series, chapter, staged, dest, check_still_wanted, expected_destination,
             )))
@@ -2735,6 +2832,47 @@ async def grab_missing_chapters(
             return True
         return False
 
+    # fork (catalog, Batch 2): a catalog-controlled series grabs only releases
+    # you confirmed, each for the chapter it is mapped to (a source numbering
+    # one higher still serves the right chapter); a source without a
+    # confirmed release for a chapter is skipped for it and the next one is
+    # asked. Parts never stand in for a chapter. No catalog, no grabs: never
+    # the legacy number matching. Other series: legacy matching, and a grab
+    # the catalog disagrees with is noted in the series history.
+    controlled = catalog_bridge.controlled(series)
+    plan = None
+    if controlled or catalog_bridge.enabled(values):
+        try:
+            plan = await catalog_bridge.load_plan(series)
+        except catalog_bridge.CatalogUnavailable as exc:
+            if controlled:
+                log.warning("monitor: not grabbing for %r: catalog unavailable (%s)", series.title, exc)
+                return 0
+        if controlled and plan is None:
+            log.warning("monitor: not grabbing for %r: it isn't in the catalog yet", series.title)
+            return 0
+    release_map = catalog_bridge.release_chapters(series, plan) if controlled else {}
+
+    def number_of(source_name: str, sc: SourceChapter) -> float | None:
+        if not controlled:
+            return sc.number
+        ch = release_map.get((source_name, str(sc.external_id)))
+        return ch.number if ch is not None else None
+
+    def note_disagreement(source_name: str, sc: SourceChapter, ch: Chapter) -> None:
+        if controlled:
+            return
+        labels = catalog_bridge.disagreement(plan, source_name, sc.external_id, ch.number)
+        if labels:
+            session.add(HistoryEvent(
+                series_id=series.id, chapter_id=ch.id, event="catalog_warning",
+                source_name=source_name,
+                detail=(f"grabbed {registry.display_name(source_name)}'s chapter {sc.number:g} as chapter "
+                        f"{ch.number:g}, but the catalog says it is chapter {' or '.join(labels)}"),
+            ))
+            log.warning("catalog: %r chapter %g from %s: the catalog says it is chapter %s",
+                        series.title, ch.number, source_name, " or ".join(labels))
+
     queued = 0
     upgrades_queued = 0
     blocked_groups = split_lines(series.blocked_groups)
@@ -2761,11 +2899,13 @@ async def grab_missing_chapters(
         if getattr(src, "requires_chapter_verification", False):
             candidates = []
             for sc in reversed(source_chapters):
-                ch = remaining.get(sc.number) or upgrades.get(sc.number)
+                key = number_of(src.name, sc)
+                ch = remaining.get(key) or upgrades.get(key)
                 if ch is None or has_blocking_failure(ch, sc):
                     continue
-                if sc.number in remaining or is_upgrade(ch, src.name, source_order, blocked_groups):
-                    candidates.append((sc.external_id, ch.number))
+                if key in remaining or is_upgrade(ch, src.name, source_order, blocked_groups):
+                    # the source is asked about its own numbering
+                    candidates.append((sc.external_id, sc.number))
             if not candidates:
                 continue
             try:
@@ -2782,7 +2922,10 @@ async def grab_missing_chapters(
         if not await _series_accepts_downloads(session, series.id):
             break
         for sc in source_chapters:
-            ch = remaining.get(sc.number)
+            key = number_of(src.name, sc)
+            if key is None:
+                continue
+            ch = remaining.get(key)
             if ch is not None:
                 if has_blocking_failure(ch, sc):
                     continue
@@ -2790,12 +2933,13 @@ async def grab_missing_chapters(
                     session, fallback_from, series, ch, link,
                 ):
                     return 0
-                remaining.pop(sc.number, None)
+                remaining.pop(key, None)
                 await enqueue_direct(session, series, ch, src.name, sc.external_id, sc.url,
                                      commit=False, group=sc.group)
+                note_disagreement(src.name, sc, ch)
                 queued += 1
                 continue
-            ch = upgrades.get(sc.number)
+            ch = upgrades.get(key)
             if (
                 ch is None
                 or upgrades_queued >= UPGRADES_PER_PASS
@@ -2803,9 +2947,10 @@ async def grab_missing_chapters(
                 or not is_upgrade(ch, src.name, source_order, blocked_groups)
             ):
                 continue
-            upgrades.pop(sc.number, None)
+            upgrades.pop(key, None)
             await enqueue_direct(session, series, ch, src.name, sc.external_id, sc.url,
                                  commit=False, group=sc.group, upgrade=True)
+            note_disagreement(src.name, sc, ch)
             queued += 1
             upgrades_queued += 1
         # Fork: save this source's grabs before asking the next source's

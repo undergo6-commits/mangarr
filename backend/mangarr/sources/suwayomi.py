@@ -255,6 +255,10 @@ def chapters_from_nodes(source_name: str, nodes: list[dict]) -> list[SourceChapt
             title=title,
             url=node.get("realUrl") or "",
             group=(node.get("scanlator") or "").strip(),
+            # the extension has already parsed chapterNumber into a float,
+            # so only the listed name is original text
+            raw_name=node.get("name"),
+            provider_order=node.get("sourceOrder"),
         ))
     return out
 
