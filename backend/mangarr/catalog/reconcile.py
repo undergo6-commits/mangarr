@@ -34,7 +34,7 @@ from .labels import label_from_number, normalize_label, same_number, sort_key
 from .store import utcnow
 from .titles import ParsedTitle, parse
 
-ALGORITHM_VERSION = 2
+ALGORITHM_VERSION = 3  # 3: add-ons and "extra pages" don't make an extra; chapter kind by majority
 MIN_ANCHORS = 5
 MAX_PARTS = 20
 
@@ -45,15 +45,38 @@ _KIND_PATTERNS = [
 ]
 
 
+_ADDON = re.compile(r"\s\+\s.*$")  # "Never Give Up (6) + Afterword and Extra Pages"
+_EXTRA_PAGES = re.compile(r"\bextra\s+pages?\b", re.I)
+
+
+def _kind_text(title: str) -> str:
+    """The part of a title that says what the chapter is: something added on
+    after " + " (an afterword, bonus pages) doesn't make the chapter an extra."""
+    return _EXTRA_PAGES.sub("", _ADDON.sub("", title))
+
+
 def classify(label: str, titles: list[str]) -> tuple[str, str]:
     """(kind, evidence). A decimal label alone never makes an extra."""
     for kind, pattern in _KIND_PATTERNS:
         for title in titles:
-            if title and pattern.search(title):
+            if title and pattern.search(_kind_text(title)):
                 return kind, f"title: {title[:80]}"
     if re.fullmatch(r"\d+", label):
         return "main", "whole chapter number"
     return "unknown", ""
+
+
+def chapter_kind(label: str, titles: list[str]) -> str:
+    """A chapter's kind from every source's title: a special kind needs at
+    least half of the titles, so one site's wording can't make a story
+    chapter an extra."""
+    titled = [t for t in titles if t]
+    kinds = [classify(label, [t])[0] for t in titled]
+    for kind, _ in _KIND_PATTERNS:
+        hits = kinds.count(kind)
+        if hits and hits * 2 >= len(kinds):
+            return kind
+    return classify(label, [])[0]
 
 
 def release_label(row) -> tuple[str | None, bool]:
@@ -380,7 +403,7 @@ def propose(conn: sqlite3.Connection, series_uuid: str) -> dict:
     for label in agreeing:
         cid = str(uuid.uuid5(uuid.UUID(series_uuid), f"chapter:{label}"))
         chapter_uuid[label] = cid
-        kind, _ = classify(label, titles[label])
+        kind = chapter_kind(label, titles[label])
         title = next((t for t in titles[label] if t), "")
         existing = conn.execute("SELECT * FROM catalog_chapters WHERE uuid=?", (cid,)).fetchone()
         if existing is None:

@@ -199,3 +199,15 @@ def test_unlinked_entry_stops_taking_part(tmp_path):
     assert [c["provider"] for c in matrix["columns"]] == ["a"]
     with store.read() as conn:  # kept as history
         assert conn.execute("SELECT COUNT(*) FROM catalog_releases").fetchone()[0] == 2
+
+
+def test_add_ons_and_one_sites_wording_do_not_make_an_extra():
+    from mangarr.catalog.reconcile import chapter_kind, classify
+
+    assert classify("47", ["Never Give Up (6) + Afterword and Extra Pages"])[0] == "main"
+    assert classify("100", ["Miria (3) Uncensored + Extra pages"])[0] == "main"
+    assert classify("12.5", ["Side Story: The Beach"])[0] == "extra"
+    assert classify("30", ["Side Story + Afterword"])[0] == "extra"
+    # one of four sites calls it special: still a story chapter
+    assert chapter_kind("47", ["Special Episode", "Chapter 47", "Chapter 47", "Chapter 47"]) == "main"
+    assert chapter_kind("12.5", ["Bonus Chapter", "Extra", "Chapter 12.5"]) == "extra"
