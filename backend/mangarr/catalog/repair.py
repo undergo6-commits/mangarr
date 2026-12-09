@@ -61,3 +61,35 @@ def undo_offset_conflicts(store: CatalogStore, series_uuid: str) -> int:
              reason="confirmed by plain number, but the site numbers chapters differently")
         propose(conn, series_uuid)
     return len(found)
+
+
+def undo_pattern_confirmations(store: CatalogStore, series_uuid: str, key: str = "all|agree") -> int:
+    """Undo every confirmation made by accepting a pattern question (default:
+    "sites agree") for one series: those mappings go back to undecided and are
+    proposed again with the current rules. Mappings you changed by hand since
+    are left alone. Logged."""
+    import json
+
+    from .store import utcnow
+
+    with store.write() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        ids: set[int] = set()
+        decisions = conn.execute(
+            "SELECT id, after FROM catalog_decisions WHERE series_uuid=? AND entity_type='pattern'"
+            " AND entity_id=? AND action='accept' AND revoked_at IS NULL", (series_uuid, key)).fetchall()
+        for d in decisions:
+            ids.update((json.loads(d["after"] or "{}")).get("mappings", []))
+        if not ids:
+            return 0
+        marks = ",".join("?" * len(ids))
+        changed = conn.execute(
+            f"UPDATE catalog_mappings SET state='proposed', decided_by='auto', revision=revision+1, updated_at=?"
+            f" WHERE id IN ({marks}) AND decided_by='manual' AND state='confirmed' AND method != 'manual'",
+            (utcnow(), *ids)).rowcount
+        conn.executemany("UPDATE catalog_decisions SET revoked_at=? WHERE id=?",
+                         [(utcnow(), d["id"]) for d in decisions])
+        _log(conn, series_uuid, "repair", key, "undo", after={"mappings": changed},
+             reason="undo a pattern confirmation so it is proposed again with the current rules")
+        propose(conn, series_uuid)
+    return changed

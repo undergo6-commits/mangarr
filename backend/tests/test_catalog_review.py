@@ -264,3 +264,16 @@ def test_repair_finds_and_undoes_plain_number_confirmations(tmp_path):
     assert repair.undo_offset_conflicts(store, uuid) == len(found)
     assert repair.offset_conflicts(store, uuid) == []
     assert "offset" in [i["kind"] for i in review.attention(store, uuid)]
+
+
+def test_undo_a_sites_agree_confirmation(tmp_path):
+    from mangarr.catalog import repair
+
+    store, uuid = _shifted_series(tmp_path)
+    agree = next(i for i in review.attention(store, uuid) if i["kind"] == "agree")
+    review.decide_pattern(store, uuid, agree["key"], True, agree["count"])
+    assert "agree" not in [i["kind"] for i in review.attention(store, uuid)]
+    assert repair.undo_pattern_confirmations(store, uuid) == agree["count"]
+    kinds = [i["kind"] for i in review.attention(store, uuid)]
+    assert "agree" in kinds and "offset" in kinds
+    assert repair.undo_pattern_confirmations(store, uuid) == 0  # already undone
