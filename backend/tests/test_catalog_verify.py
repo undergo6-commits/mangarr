@@ -1,0 +1,50 @@
+"""Fork: Batch 4 — automatic verification rules, measured in shadow mode."""
+
+from __future__ import annotations
+
+from mangarr.catalog import review
+from mangarr.catalog.verify import backtest
+from tests.test_catalog_review import _shifted_series
+
+
+def _accept_all(store, uuid):
+    for _ in range(3):
+        for i in review.attention(store, uuid):
+            if i["kind"] in ("agree", "offset"):
+                review.decide_pattern(store, uuid, i["key"], True, i.get("count"))
+
+
+def test_offset_rule_agrees_with_you(tmp_path):
+    store, uuid = _shifted_series(tmp_path)
+    _accept_all(store, uuid)
+    result = backtest(store, uuid)
+    assert result["stats"].get("agrees:offset", {}).get("bulk") == 8
+    assert not [k for k in result["stats"] if k.startswith("contradicts")]
+
+
+def test_a_wrong_hand_decision_shows_as_a_contradiction(tmp_path):
+    store, uuid = _shifted_series(tmp_path)
+    _accept_all(store, uuid)
+    with store.read() as conn:
+        rid = conn.execute("SELECT id FROM catalog_releases WHERE external_release_id='b3'").fetchone()[0]
+    review.map_release(store, rid, [{"label": "120"}])  # you say something else
+    result = backtest(store, uuid)
+    assert result["stats"]["contradicts:offset"]["hand"] == 1
+    assert result["examples"][0]["you_said"] == ["120"]
+
+
+def test_next_chapter_rule_on_a_trusted_site(tmp_path):
+    from mangarr.catalog.observations import SeriesRef, record
+    from mangarr.catalog.store import CatalogStore
+    from tests.test_catalog_reconcile import r, src
+
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    uuid = record(store, SeriesRef(1, title="N"), [
+        src("a", [r(float(n), raw=str(n), ext=f"a{n}") for n in range(1, 16)]),
+        src("b", [r(float(n), raw=str(n), ext=f"b{n}") for n in range(1, 16)]),
+    ])
+    _accept_all(store, uuid)
+    stats = backtest(store, uuid)["stats"]
+    # each site's latest chapter (15), judged as if new and only on that site
+    assert stats["agrees:next"]["bulk"] == 2
