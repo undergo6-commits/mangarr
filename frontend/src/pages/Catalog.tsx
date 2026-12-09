@@ -364,6 +364,8 @@ export default function Catalog() {
               )}
             </section>
 
+            <ShadowSection />
+
             <section className="settings-section">
               <h3>Series</h3>
               <div className="status-chips" style={{ marginBottom: 8 }}>
@@ -428,5 +430,89 @@ function StepRow({ n, title, text, count, busy, active, onPreview, label }: {
         {label ?? (active ? "Close preview" : count === 0 ? "Nothing to do" : `Preview (${count})`)}
       </button>
     </div>
+  );
+}
+
+interface ShadowItem {
+  series: string; site: string; release: string; chapter: string; rule: string; why: string;
+  first_seen: string; status: "waiting" | "agreed" | "contradicted"; you_said: string | null;
+}
+
+const RULE_LABEL: Record<string, string> = {
+  agree: "Sites agree",
+  next: "Next chapter on a trusted site",
+  offset: "Different numbering",
+};
+
+// Batch 4: automatic checking in shadow mode. Shows what the rules would
+// confirm and how that compares with your own decisions; changes nothing.
+function ShadowSection() {
+  const { data } = useQuery({
+    queryKey: ["catalog-shadow"],
+    queryFn: () => api.get<{
+      rules: Record<string, { waiting: number; agreed: number; contradicted: number }>;
+      recent: ShadowItem[]; contradicted: ShadowItem[]; since: string | null;
+    }>("/catalog/shadow"),
+    refetchInterval: 120000,
+  });
+  const [show, setShow] = useState<"recent" | "contradicted" | null>(null);
+  if (!data) return null;
+  const rules = Object.entries(data.rules);
+  const items = show === "contradicted" ? data.contradicted : show === "recent" ? data.recent : [];
+  return (
+    <section className="settings-section">
+      <h3>Automatic checking (trial)</h3>
+      <p className="section-hint">
+        Mangarr is trying out rules that would confirm reliable chapter matches without asking you. For now they
+        only take notes: nothing is confirmed and downloads don't change. When you decide one of these yourself,
+        it's scored. A rule goes live only after you've seen it agree with you.
+        {data.since && ` Watching since ${new Date(data.since).toLocaleDateString()}.`}
+      </p>
+      {rules.length === 0 ? <p className="section-hint">Nothing noted yet; it fills as sources are checked.</p> : (
+        <table className="data-table">
+          <thead><tr><th>Rule</th><th style={{ width: 140 }}>Would confirm</th>
+            <th style={{ width: 140 }}>Agreed with you</th><th style={{ width: 140 }}>Disagreed</th></tr></thead>
+          <tbody>
+            {rules.map(([rule, n]) => (
+              <tr key={rule}>
+                <td>{RULE_LABEL[rule] ?? rule}</td>
+                <td>{n.waiting.toLocaleString()}</td>
+                <td>{n.agreed.toLocaleString()}</td>
+                <td>{n.contradicted ? <b>{n.contradicted.toLocaleString()}</b> : 0}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <button className={`btn${show === "recent" ? " primary" : ""}`} onClick={() => setShow(show === "recent" ? null : "recent")}>
+          Latest notes</button>
+        {data.contradicted.length > 0 && (
+          <button className={`btn${show === "contradicted" ? " primary" : ""}`}
+            onClick={() => setShow(show === "contradicted" ? null : "contradicted")}>
+            Where it disagreed ({data.contradicted.length})</button>
+        )}
+      </div>
+      {items.length > 0 && (
+        <div style={{ maxHeight: 360, overflow: "auto", marginTop: 8 }}>
+          <table className="data-table">
+            <thead><tr><th>Series</th><th>Site's copy</th><th style={{ width: 80 }}>Chapter</th>
+              <th>Why</th><th style={{ width: 120 }}>Status</th></tr></thead>
+            <tbody>
+              {items.map((it, i) => (
+                <tr key={i}>
+                  <td>{it.series}</td>
+                  <td>{it.site}: {it.release}</td>
+                  <td>{it.chapter}</td>
+                  <td className="section-hint">{it.why}</td>
+                  <td>{it.status === "waiting" ? "not decided yet" : it.status === "agreed" ? "you agreed"
+                    : `you said ${it.you_said}`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

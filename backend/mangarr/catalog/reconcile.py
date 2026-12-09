@@ -394,9 +394,12 @@ def propose(conn: sqlite3.Connection, series_uuid: str) -> dict:
     # without the decided ones re-proposed an offset site by plain number once
     # the other sites were confirmed.)
     all_rels = build_rels(rows)
-    proposals, unresolved, notes = plan(all_rels)
-    proposals = {rid: p for rid, p in proposals.items() if rid not in manual}
-    unresolved = {rid: why for rid, why in unresolved.items() if rid not in manual}
+    all_proposals, all_unresolved, notes = plan(all_rels)
+    from .verify import record_shadow  # local: verify imports this module
+
+    record_shadow(conn, series_uuid, all_rels, all_proposals, all_unresolved, manual)
+    proposals = {rid: p for rid, p in all_proposals.items() if rid not in manual}
+    unresolved = {rid: why for rid, why in all_unresolved.items() if rid not in manual}
     rels = [r for r in all_rels if r.id not in manual]
 
     agreeing: dict[str, set[str]] = defaultdict(set)
