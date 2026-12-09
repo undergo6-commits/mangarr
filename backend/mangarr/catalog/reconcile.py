@@ -388,8 +388,16 @@ def propose(conn: sqlite3.Connection, series_uuid: str) -> dict:
     manual = {r["release_id"] for r in conn.execute(
         "SELECT m.release_id FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
         " WHERE c.series_uuid=? AND m.decided_by='manual'", (series_uuid,))}
-    rels = [r for r in build_rels(rows) if r.id not in manual]
-    proposals, unresolved, notes = plan(rels)
+    # Patterns (different numbering, parts) are found from every release,
+    # decided ones included: they are the anchors that show a site numbers
+    # chapters differently. Only undecided releases get proposals. (Planning
+    # without the decided ones re-proposed an offset site by plain number once
+    # the other sites were confirmed.)
+    all_rels = build_rels(rows)
+    proposals, unresolved, notes = plan(all_rels)
+    proposals = {rid: p for rid, p in proposals.items() if rid not in manual}
+    unresolved = {rid: why for rid, why in unresolved.items() if rid not in manual}
+    rels = [r for r in all_rels if r.id not in manual]
 
     agreeing: dict[str, set[str]] = defaultdict(set)
     titles: dict[str, list[str]] = defaultdict(list)

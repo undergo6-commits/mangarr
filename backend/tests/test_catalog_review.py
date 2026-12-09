@@ -209,3 +209,58 @@ def test_whole_question_is_one_per_series_and_unclear_parts_are_set_aside(tmp_pa
     # answering for every site at once
     review.decide_pattern(store, uuid, "whole|all", accept=True, expected_count=2)
     assert not [i for i in review.attention(store, uuid) if i["kind"] == "whole_or_part"]
+
+
+def _shifted_series(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    a = src("a", [r(100.0 + i, t, raw=str(100 + i), ext=f"a{i}") for i, t in enumerate(TITLES)])
+    b = src("b", [r(101.0 + i, f"Ep. {101 + i} - {t}", ext=f"b{i}") for i, t in enumerate(TITLES)])
+    return store, record(store, SeriesRef(1, title="S"), [a, b])
+
+
+def _b_labels(store):
+    with store.read() as conn:
+        return {row[0]: (row[1], row[2]) for row in conn.execute(
+            "SELECT r.external_release_id, c.label, m.relation FROM catalog_mappings m"
+            " JOIN catalog_chapters c ON c.uuid=m.chapter_uuid JOIN catalog_releases r ON r.id=m.release_id"
+            " WHERE r.external_release_id LIKE 'b%'")}
+
+
+def test_confirming_agreement_first_keeps_the_different_numbering(tmp_path):
+    store, uuid = _shifted_series(tmp_path)
+    agree = next(i for i in review.attention(store, uuid) if i["kind"] == "agree")
+    review.decide_pattern(store, uuid, agree["key"], True, agree["count"])
+    # site b still numbers one higher: its "Ep. 101" is chapter 100, not 101
+    kinds = [i["kind"] for i in review.attention(store, uuid)]
+    assert kinds == ["offset"]
+    assert _b_labels(store)["b0"] == ("100", "offset")
+
+
+def test_repair_finds_and_undoes_plain_number_confirmations(tmp_path):
+    from mangarr.catalog import repair
+
+    store, uuid = _shifted_series(tmp_path)
+    # as the old rules left it: b confirmed by plain number
+    with store.write() as conn:
+        a_ids = [row[0] for row in conn.execute(
+            "SELECT id FROM catalog_releases WHERE external_release_id LIKE 'a%'")]
+    for rid in a_ids:
+        review.map_release(store, rid, [{"label": str(100 + a_ids.index(rid))}])
+    with store.write() as conn:
+        conn.execute("UPDATE catalog_mappings SET method='label-agreement' WHERE decided_by='manual'")
+        for i in range(8):
+            rid = conn.execute("SELECT id FROM catalog_releases WHERE external_release_id=?", (f"b{i}",)).fetchone()[0]
+            cid = conn.execute("SELECT uuid FROM catalog_chapters WHERE label=?", (str(101 + i),)).fetchone()
+            if cid is None:
+                continue
+            conn.execute("DELETE FROM catalog_mappings WHERE release_id=?", (rid,))
+            conn.execute(
+                "INSERT INTO catalog_mappings (release_id, chapter_uuid, relation, state, method, evidence,"
+                " decided_by, created_at, updated_at) VALUES (?, ?, 'exact', 'confirmed', 'number-agreement',"
+                " '{}', 'manual', 'x', 'x')", (rid, cid[0]))
+    found = repair.offset_conflicts(store, uuid)
+    assert found and all(int(f["confirmed_as"]) == int(f["should_be"]) + 1 for f in found)
+    assert repair.undo_offset_conflicts(store, uuid) == len(found)
+    assert repair.offset_conflicts(store, uuid) == []
+    assert "offset" in [i["kind"] for i in review.attention(store, uuid)]

@@ -1,0 +1,63 @@
+"""One-off repairs of catalog decisions.
+
+offset_conflicts: until reconcile looked at decided releases too, confirming
+"all sites agree" before a site's "different numbering" question removed the
+clue for that numbering, and the site was re-proposed by plain number (its
+"Ep. 101" as chapter 101 instead of 100). A later "sites agree" confirmation
+then confirmed those. This finds confirmed agreement mappings that the
+current rules see as a different-numbering match to another chapter, and can
+put them back to undecided so the right question is asked again.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+from .reconcile import build_rels, plan, propose
+from .review import _log
+from .store import CatalogStore
+
+AGREEMENT_METHODS = ("label-agreement", "number-agreement")
+
+
+def offset_conflicts(store: CatalogStore, series_uuid: str) -> list[dict]:
+    with store.read() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        rows = conn.execute(
+            "SELECT r.*, ps.provider_key FROM catalog_releases r"
+            " JOIN catalog_provider_series ps ON ps.id = r.provider_series_id"
+            " WHERE ps.series_uuid=? AND ps.active=1 AND r.listed=1", (series_uuid,)).fetchall()
+        confirmed = {m["release_id"]: m for m in conn.execute(
+            "SELECT m.id, m.release_id, m.method, c.label FROM catalog_mappings m"
+            " JOIN catalog_chapters c ON c.uuid=m.chapter_uuid WHERE c.series_uuid=? AND m.decided_by='manual'"
+            " AND m.state='confirmed' AND m.method IN (?, ?)", (series_uuid, *AGREEMENT_METHODS))}
+    rels = build_rels(rows)
+    proposals, _, _ = plan(rels)
+    by_id = {r.id: r for r in rels}
+    out = []
+    for rid, m in confirmed.items():
+        props = proposals.get(rid) or []
+        if len(props) == 1 and props[0].relation == "offset" and props[0].label != m["label"]:
+            out.append({"mapping_id": m["id"], "release_id": rid, "provider": by_id[rid].provider,
+                        "confirmed_as": m["label"], "should_be": props[0].label,
+                        "text": by_id[rid].text[:80]})
+    return out
+
+
+def undo_offset_conflicts(store: CatalogStore, series_uuid: str) -> int:
+    """Put the conflicting confirmations back to undecided (logged); the
+    different-numbering question is then asked again."""
+    found = offset_conflicts(store, series_uuid)
+    if not found:
+        return 0
+    with store.write() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        conn.executemany("DELETE FROM catalog_mappings WHERE id=?", [(f["mapping_id"],) for f in found])
+        by_provider: dict[str, int] = defaultdict(int)
+        for f in found:
+            by_provider[f["provider"]] += 1
+        _log(conn, series_uuid, "repair", "offset_conflicts", "undo",
+             before={"mappings": found}, after={"by_provider": dict(by_provider)},
+             reason="confirmed by plain number, but the site numbers chapters differently")
+        propose(conn, series_uuid)
+    return len(found)
