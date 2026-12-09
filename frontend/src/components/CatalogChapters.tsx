@@ -147,13 +147,25 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
       api.post(`/catalog/series/${seriesId}/releases/${p.release_id}`, p.body),
     onSuccess: refresh,
   });
+  // Batch 2.5: a series that isn't fully ready can still be switched on,
+  // after a plain warning listing what's open
+  const [notReady, setNotReady] = useState<{ message: string; reasons: string[] } | null>(null);
   const control = useMutation({
-    mutationFn: (enabled: boolean) =>
+    mutationFn: (p: { enabled: boolean; confirm?: boolean }) =>
       api.post<{ controlled: boolean; created?: number; linked?: number; collisions?: string[]; conflicts?: string[] }>(
-        `/catalog/series/${seriesId}/control`, { enabled }),
+        `/catalog/series/${seriesId}/control`, p),
+    onMutate: () => setNotReady(null),
     onSuccess: () => {
       refresh();
       queryClient.invalidateQueries({ queryKey: ["series", seriesId] });
+    },
+    onError: (err) => {
+      try {
+        const detail = JSON.parse((err as Error).message);
+        if (detail?.needs_confirm) setNotReady({ message: detail.message, reasons: detail.reasons ?? [] });
+      } catch {
+        /* an ordinary error: shown below */
+      }
     },
   });
 
@@ -225,7 +237,18 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
               {" "}{plan.data.downloadable.length} chapters are ready for that.
             </p>
           )}
-          {control.isError && <ErrorNotice error={control.error} />}
+          {control.isError && !notReady && <ErrorNotice error={control.error} />}
+          {notReady && (
+            <div className="settings-section" style={{ marginBottom: 8 }}>
+              <p style={{ marginTop: 0 }}><b>Not fully ready.</b> {notReady.message}</p>
+              {notReady.reasons.length > 0 && (
+                <ul>{notReady.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+              )}
+              <button className="btn" disabled={control.isPending}
+                onClick={() => control.mutate({ enabled: true, confirm: true })}>Let the catalog decide anyway</button>
+              <button className="btn" style={{ marginLeft: 8 }} onClick={() => setNotReady(null)}>Not now</button>
+            </div>
+          )}
           {control.data?.controlled && (
             <p className="section-hint">
               {control.data.created ?? 0} chapter(s) added, {control.data.linked ?? 0} matched to your existing chapters
@@ -233,7 +256,7 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
             </p>
           )}
           <button className="btn" disabled={control.isPending || (!plan.data.controlled && plan.data.downloadable.length === 0)}
-            onClick={() => control.mutate(!plan.data!.controlled)}>
+            onClick={() => control.mutate({ enabled: !plan.data!.controlled })}>
             {plan.data.controlled ? "Go back to Mangarr's rules" : "Let the catalog decide"}
           </button>
           {!plan.data.controlled && items.length > 0 && (

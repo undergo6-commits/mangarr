@@ -78,6 +78,13 @@ async def lifespan(app: FastAPI):
     # Fork (review KAV-R02): save Kavita scan requests still in flight
     from . import kavita_sync
     await kavita_sync.drain()
+    # Fork (catalog): let background catalog writes (observations, Fix Match
+    # identity decisions) finish instead of dropping them
+    from . import catalog_bridge
+    try:
+        await asyncio.wait_for(catalog_bridge.drain(), timeout=30)
+    except Exception:  # noqa: BLE001
+        log.warning("catalog writes still running at shutdown were not awaited")
     scheduler.shutdown()
 
 

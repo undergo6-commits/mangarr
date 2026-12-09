@@ -235,6 +235,9 @@ class Chapter(Base):
     # fork: link to the chapter in catalog.db once it is confirmed (Batch 2).
     # Batch 1 leaves it NULL: number matches are only shown as unconfirmed.
     canonical_uuid: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    # fork (Batch 2.5): how canonical_uuid was set: number | created | verified
+    # ("" on older links = number). See catalog_bridge.file_links.
+    catalog_link: Mapped[str] = mapped_column(String, default="", server_default="")
 
     series: Mapped[Series] = relationship(back_populates="chapters")
 

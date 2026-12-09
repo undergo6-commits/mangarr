@@ -32,7 +32,8 @@ export interface CatalogStatus {
     column_count?: string;
   };
   mangabaka_import: { running: boolean; step: string; error: string; done_bytes: number; total_bytes: number };
-  backfill: { running: boolean; done: number; total: number; failed: number; error: string; remaining_saved: number };
+  backfill: { running: boolean; done: number; total: number; failed: number; error: string; remaining_saved: number;
+    failed_saved?: number };
 }
 
 export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm: (f: SettingsType) => void }) {
@@ -48,7 +49,7 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
     onSettled: () => setTimeout(() => queryClient.invalidateQueries({ queryKey: ["catalog-status"] }), 500),
   });
   const backfill = useMutation({
-    mutationFn: (scope: "missing" | "all" | "resume" | "stop") =>
+    mutationFn: (scope: "missing" | "all" | "resume" | "retry" | "stop") =>
       scope === "stop" ? api.del("/catalog/backfill") : api.post("/catalog/backfill", { scope }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["catalog-status"] }),
   });
@@ -69,8 +70,10 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
       <p className="section-hint">
         On: every chapter refresh also records each linked source's chapter list (original labels
         included) in a separate catalog database, and each series page gets <b>Chapter sources</b>,
-        a side-by-side view of how the sources number its chapters. This testing stage never
-        changes chapters, files or downloads. Off: nothing is recorded.
+        a side-by-side view of how the sources number its chapters. Recording never changes chapters, files or
+        downloads. Downloads change only for a series you switch to <b>Let the catalog decide</b> (in its Chapter
+        sources); every other series keeps Mangarr's own rules. Off: nothing is recorded, and switched series
+        wait instead of downloading.
       </p>
 
       <h4>MangaBaka snapshot</h4>
@@ -146,12 +149,17 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
         ) : (
           <>
             <button className="btn" disabled={!s?.enabled || backfill.isPending}
-              title="Series not collected yet" onClick={() => backfill.mutate("missing")}>Collect new series</button>
+              title="Series not fully collected yet" onClick={() => backfill.mutate("missing")}>Collect new series</button>
             <button className="btn" disabled={!s?.enabled || backfill.isPending}
               title="Every series with linked sources, again" onClick={() => backfill.mutate("all")}>Collect all</button>
             {(bf?.remaining_saved ?? 0) > 0 && (
               <button className="btn" disabled={!s?.enabled || backfill.isPending}
                 onClick={() => backfill.mutate("resume")}>Resume ({bf!.remaining_saved} left)</button>
+            )}
+            {(bf?.failed_saved ?? 0) > 0 && (
+              <button className="btn" disabled={!s?.enabled || backfill.isPending}
+                title="Series where a source didn't answer last time"
+                onClick={() => backfill.mutate("retry")}>Retry failed ({bf!.failed_saved})</button>
             )}
           </>
         )}

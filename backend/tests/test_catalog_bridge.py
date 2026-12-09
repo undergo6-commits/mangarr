@@ -229,3 +229,63 @@ async def test_identity_decision_is_recorded_and_linked(maker, tmp_path):
             "SELECT namespace, external_id, verification FROM catalog_external_ids"))
     assert ids[("mangaupdates", "222")] == "manual"
     assert ids[("mangaupdates", "111")] == "rejected"
+
+
+# ------------------------------------------------------------ Batch 2.5
+
+def test_provider_obs_keeps_every_listed_id():
+    link = SeriesSourceLink(source_name="a", external_id="x", external_title="", external_url="")
+    picked = SourceChapter(source_name="a", external_id="g2", number=1.0, raw_label="1")
+    other = SourceChapter(source_name="a", external_id="g1", number=1.0, raw_label="1")
+    obs = catalog_bridge.provider_obs("a", link, [picked], None, cached=False, raw=[other, picked])
+    assert [r.external_release_id for r in obs.releases] == ["g2"]
+    assert obs.present_ids == frozenset({"g1", "g2"})
+
+
+async def test_linked_series_still_counts_as_not_collected(maker, tmp_path, monkeypatch):
+    async def settings(session):
+        return {}
+
+    monkeypatch.setattr(tasks.registry, "apply_settings", settings)
+    monkeypatch.setattr(tasks.registry, "enabled_direct_sources", lambda values: [Src("a", ["1"])])
+    monkeypatch.setattr(catalog_bridge, "BACKFILL_PAUSE", 0)
+    async with maker() as session:
+        series = await _series(session, tmp_path, "Linked")
+        row = await session.get(Series, series.id)
+        row.catalog_uuid = "linked-by-a-refresh"
+        await session.commit()
+    assert (await catalog_bridge.start_backfill("missing"))["total"] == 1
+    await _wait_backfill()
+
+
+async def test_failed_and_partial_collections_are_saved_for_retry(maker, tmp_path, monkeypatch):
+    async def settings(session):
+        return {}
+
+    broken = Src("b", ["1"], error=RuntimeError("site down"))
+    monkeypatch.setattr(tasks.registry, "apply_settings", settings)
+    monkeypatch.setattr(tasks.registry, "enabled_direct_sources", lambda values: [Src("a", ["1"]), broken])
+    monkeypatch.setattr(catalog_bridge, "BACKFILL_PAUSE", 0)
+    async with maker() as session:
+        first = await _series(session, tmp_path, "One")
+        second = await _series(session, tmp_path, "Two")
+    await catalog_bridge.start_backfill("missing")
+    await _wait_backfill()
+    progress = catalog_bridge.backfill_progress()
+    assert progress["failed"] == 2 and progress["failed_saved"] == 2
+    assert progress["remaining_saved"] == 0
+    # partial collections stay "missing" too
+    assert (await catalog_bridge.start_backfill("missing"))["total"] == 2
+    await _wait_backfill()
+    # the site is back: retry clears the list
+    broken.error = None
+    tasks._source_retry_at.clear()
+    assert (await catalog_bridge.start_backfill("retry"))["total"] == 2
+    await _wait_backfill()
+    assert catalog_bridge.backfill_progress()["failed_saved"] == 0
+    async with maker() as session:
+        uuid = (await session.get(Series, first.id)).catalog_uuid
+    from mangarr.catalog.readiness import collected_complete
+
+    assert uuid in collected_complete(get_store())
+    assert second.id

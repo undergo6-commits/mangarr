@@ -38,8 +38,10 @@ def series_ref(series) -> SeriesRef:
 
 
 def provider_obs(source_name: str, link, chapters, exc, *, cached: bool,
-                 display_name: str = "") -> ProviderObs | None:
-    """One source's answer as an observation; None when it wasn't asked."""
+                 display_name: str = "", raw=None) -> ProviderObs | None:
+    """One source's answer as an observation; None when it wasn't asked.
+    ``raw`` is the source's unfiltered list (every group's copy): it only
+    tells the catalog which releases still exist."""
     from .jobs.tasks import SourceCoolingDown
 
     if isinstance(exc, SourceCoolingDown):
@@ -64,7 +66,9 @@ def provider_obs(source_name: str, link, chapters, exc, *, cached: bool,
         )
         for c in chapters or []
     ]
-    return ProviderObs(outcome=CACHED if cached else COMPLETE, releases=releases, **base)
+    present = frozenset(str(c.external_id) for c in raw) if raw is not None else None
+    return ProviderObs(outcome=CACHED if cached else COMPLETE, releases=releases,
+                       present_ids=present, **base)
 
 
 def schedule(series_id: int, ref: SeriesRef, observations: list[ProviderObs],
@@ -156,6 +160,7 @@ async def collect_series(series_id: int) -> dict:
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
 
+    from .catalog.readiness import COMPLETE as C_COMPLETE, FAILED as C_FAILED, PARTIAL as C_PARTIAL
     from .catalog.service import get_catalog
     from .db import session_scope
     from .jobs.tasks import _bounded, _list_chapters_cached
@@ -176,21 +181,33 @@ async def collect_series(series_id: int) -> dict:
         ref = series_ref(series)
         title = series.title
     # network outside any database session
+    raw_lists: dict = {}
     results = await asyncio.gather(*(
-        _bounded(src.name, _list_chapters_cached(src, links[src.name].external_id, None, series), title)
+        _bounded(src.name, _list_chapters_cached(src, links[src.name].external_id, None, series,
+                                                 raw_lists), title)
         for src in sources
     ))
     observations = [
         obs for name, chapters, exc in results
         if (obs := provider_obs(name, links[name], chapters, exc, cached=False,
-                                display_name=registry.display_name(name))) is not None
+                                display_name=registry.display_name(name),
+                                raw=raw_lists.get(name) if exc is None else None)) is not None
     ]
+    # complete only when every linked, enabled source answered
+    answered = {o.provider_key for o in observations if o.outcome != FAILED}
+    problems = [f"{name}: {type(exc).__name__}: {exc}"[:200] for name, _, exc in results if exc is not None]
+    total, ok = len(sources), len(answered)
+    outcome = (C_COMPLETE if total and ok == total else C_FAILED if ok == 0 else C_PARTIAL)
+    if not total:
+        problems.append("no enabled source is linked")
     lock = _locks.setdefault(series_id, asyncio.Lock())
     async with lock:
         series_uuid = await get_catalog().record_refresh_linked(ref, observations, linked)
         await _write_link(series_id, series_uuid, ref.catalog_uuid)
+        await get_catalog().record_collection(series_uuid, outcome, total, ok, "; ".join(problems))
     return {
         "series_uuid": series_uuid,
+        "outcome": outcome,
         "sources": [{"source": o.provider_key, "name": o.display_name or o.provider_key,
                      "outcome": o.outcome, "releases": len(o.releases), "error": o.error}
                     for o in observations],
@@ -200,6 +217,7 @@ async def collect_series(series_id: int) -> dict:
 # --------------------------------------------------------------- backfill
 
 BACKFILL_KEY = "backfill_queue"
+BACKFILL_FAILED_KEY = "backfill_failed"  # series whose collection failed or was partial
 BACKFILL_PAUSE = 2.0  # seconds between series, on top of each source's own limits
 _backfill: dict = {"running": False, "done": 0, "total": 0, "failed": 0, "current": "", "error": "",
                    "cancel": False}
@@ -209,39 +227,53 @@ def backfill_progress() -> dict:
     out = {k: v for k, v in _backfill.items() if k != "cancel"}
     try:
         out["remaining_saved"] = len(_saved_queue())
+        out["failed_saved"] = len(_saved_queue(BACKFILL_FAILED_KEY))
     except Exception:  # noqa: BLE001
         out["remaining_saved"] = 0
+        out["failed_saved"] = 0
     return out
 
 
-def _saved_queue() -> list[int]:
+def _saved_queue(key: str = BACKFILL_KEY) -> list[int]:
     import json
 
     from .catalog.service import get_catalog
 
     store = get_catalog().store
     with store.read() as conn:
-        row = conn.execute("SELECT value FROM meta WHERE key=?", (BACKFILL_KEY,)).fetchone()
+        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     return json.loads(row["value"]) if row else []
 
 
-def _save_queue(queue: list[int]) -> None:
+def _save_queue(queue: list[int], key: str = BACKFILL_KEY) -> None:
     import json
 
     from .catalog.service import get_catalog
 
     with get_catalog().store.write() as conn:
         conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET"
-                     " value=excluded.value", (BACKFILL_KEY, json.dumps(queue)))
+                     " value=excluded.value", (key, json.dumps(queue)))
+
+
+def _note_failed(series_id: int, failed: bool) -> None:
+    """Keep the saved list of series to retry up to date (durable)."""
+    current = _saved_queue(BACKFILL_FAILED_KEY)
+    if failed and series_id not in current:
+        _save_queue(current + [series_id], BACKFILL_FAILED_KEY)
+    elif not failed and series_id in current:
+        _save_queue([s for s in current if s != series_id], BACKFILL_FAILED_KEY)
 
 
 async def start_backfill(scope: str = "missing") -> dict:
     """Collect every library series with linked sources, one at a time.
-    scope: "missing" (not collected yet), "all", or "resume" (the saved
-    queue of an interrupted run). The queue is saved after each series, so
-    a restart resumes where it stopped."""
+    scope: "missing" (no complete collection yet: being linked by a normal
+    refresh doesn't count), "all", "resume" (the saved queue of an
+    interrupted run) or "retry" (series whose last collection failed or was
+    partial). The queue is saved after each series, so a restart resumes
+    where it stopped; failures are saved separately for "retry"."""
     from sqlalchemy import select
 
+    from .catalog.service import get_catalog
     from .db import session_scope
     from .models import Series, SeriesSourceLink
 
@@ -249,13 +281,19 @@ async def start_backfill(scope: str = "missing") -> dict:
         return backfill_progress()
     if scope == "resume":
         queue = await asyncio.to_thread(_saved_queue)
+    elif scope == "retry":
+        queue = await asyncio.to_thread(_saved_queue, BACKFILL_FAILED_KEY)
+        await asyncio.to_thread(_save_queue, queue)
     else:
         async with session_scope() as session:
-            stmt = (select(Series.id).where(Series.deletion_pending.is_(False))
+            stmt = (select(Series.id, Series.catalog_uuid).where(Series.deletion_pending.is_(False))
                     .where(Series.id.in_(select(SeriesSourceLink.series_id))).order_by(Series.id))
-            if scope == "missing":
-                stmt = stmt.where(Series.catalog_uuid.is_(None))
-            queue = list((await session.scalars(stmt)).all())
+            rows = (await session.execute(stmt)).all()
+        if scope == "missing":
+            done = await get_catalog().collected_complete()
+            queue = [sid for sid, uuid in rows if not uuid or uuid not in done]
+        else:
+            queue = [sid for sid, _ in rows]
         await asyncio.to_thread(_save_queue, queue)
     _backfill.update(running=True, done=0, total=len(queue), failed=0, current="", error="", cancel=False)
     _spawn(_run_backfill(queue))
@@ -272,13 +310,19 @@ async def _run_backfill(queue: list[int]) -> None:
         while queue and not _backfill["cancel"]:
             series_id = queue[0]
             _backfill["current"] = str(series_id)
+            failed = False
             try:
-                await collect_series(series_id)
+                result = await collect_series(series_id)
+                failed = result.get("outcome") != "complete"
             except LookupError:
                 pass  # deleted meanwhile
             except Exception as exc:  # noqa: BLE001 — one series never stops the run
-                _backfill["failed"] += 1
+                failed = True
                 log.warning("catalog backfill: series %s failed: %s", series_id, exc)
+            if failed:
+                _backfill["failed"] += 1
+            # saved before the queue moves on, so a crash can't lose a failure
+            await asyncio.to_thread(_note_failed, series_id, failed)
             queue.pop(0)
             _backfill["done"] += 1
             await asyncio.to_thread(_save_queue, queue)
@@ -298,6 +342,20 @@ async def _run_backfill(queue: list[int]) -> None:
 # catalog proposal is noted in the series history (warning only).
 
 CATALOG_HOLD = "held by the catalog"
+# chapters.catalog_link: how a row got its catalog chapter. "" on rows linked
+# before Batch 2.5 means the same as "number".
+LINK_NUMBER, LINK_CREATED, LINK_VERIFIED = "number", "created", "verified"
+
+
+def file_links(series) -> dict:
+    """Chapter files whose link to the catalog rests on the number alone."""
+    linked = [c for c in series.chapters if c.canonical_uuid]
+    by_number = [c for c in linked if c.downloaded and (c.catalog_link or LINK_NUMBER) == LINK_NUMBER]
+    return {
+        "linked": len(linked),
+        "files_by_number": len(by_number),
+        "files_verified": sum(1 for c in linked if c.downloaded and c.catalog_link == LINK_VERIFIED),
+    }
 
 
 class CatalogUnavailable(RuntimeError):
@@ -362,7 +420,10 @@ def sync_controlled(series, plan, wanted) -> dict:
         taken[number] = label
         chapter = by_number.get(number)
         if chapter is None:
-            chapter = Chapter(number=number, monitored=wanted(series, number), canonical_uuid=planned.uuid)
+            if planned.extra and planned.held:
+                continue  # held extras get no row until you want extras
+            chapter = Chapter(number=number, monitored=wanted(series, number), canonical_uuid=planned.uuid,
+                              catalog_link=LINK_CREATED)
             series.chapters.append(chapter)
             by_number[number] = chapter
             out["created"] += 1
@@ -370,6 +431,8 @@ def sync_controlled(series, plan, wanted) -> dict:
             out["conflicts"].append(f"chapter {number:g} is linked to another catalog chapter")
         else:
             chapter.canonical_uuid = planned.uuid
+            # by number only: nothing has checked that its file is this chapter
+            chapter.catalog_link = LINK_NUMBER
             out["linked"] += 1
         by_uuid[planned.uuid] = chapter
     return out

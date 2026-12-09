@@ -57,6 +57,9 @@ class ProviderObs:
     url: str = ""
     error: str = ""
     releases: list[ReleaseObs] = field(default_factory=list)
+    # every release id the source lists (before any group choice); when set,
+    # a release missing from ``releases`` but present here isn't gone
+    present_ids: frozenset[str] | None = None
 
 
 # --------------------------------------------------------------- identity
@@ -212,7 +215,9 @@ def _record_one(conn, series_uuid: str, obs: ProviderObs, now: str) -> None:
                 "SELECT id, external_release_id FROM catalog_releases"
                 " WHERE provider_series_id=? AND listed=1", (ps_id,)
             ).fetchall()
-            gone = [r["id"] for r in listed if r["external_release_id"] not in seen]
+            present = obs.present_ids or frozenset()
+            gone = [r["id"] for r in listed
+                    if r["external_release_id"] not in seen and r["external_release_id"] not in present]
             conn.executemany(
                 "UPDATE catalog_releases SET listed=0, revision=revision+1 WHERE id=?",
                 [(i,) for i in gone],

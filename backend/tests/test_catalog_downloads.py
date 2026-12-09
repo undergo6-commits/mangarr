@@ -219,3 +219,21 @@ async def test_controlled_series_skips_automatic_torrents(maker, tmp_path, sourc
     async with maker() as session:
         series = await load(session, series_id)
         assert await tasks.auto_grab_best_torrent(session, series, {"qbittorrent_enabled": "true"}) is None
+
+
+async def test_rows_remember_how_they_were_linked(maker, tmp_path, sources):  # noqa: F811
+    series_id = await make_series(maker, tmp_path)
+    async with maker() as session:  # a chapter you already had before the catalog
+        series = await load(session, series_id)
+        series.chapters.append(Chapter(number=100.0, monitored=True, downloaded=True, file_path="x.cbz"))
+        await session.commit()
+    collected = await catalog_bridge.collect_series(series_id)
+    assert collected["outcome"] == "complete"
+    accept(collected["series_uuid"], {"offset"})
+    await control(maker, series_id)
+    async with maker() as session:
+        series = await load(session, series_id)
+        links = {c.number: c.catalog_link for c in series.chapters}
+        assert links[100.0] == catalog_bridge.LINK_NUMBER
+        assert {v for n, v in links.items() if n != 100.0} == {catalog_bridge.LINK_CREATED}
+        assert catalog_bridge.file_links(series)["files_by_number"] == 1

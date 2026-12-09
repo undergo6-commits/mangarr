@@ -229,7 +229,7 @@ async def decide_release(series_id: int, release_id: int, body: ReleaseDecision,
 # ---------------------------------------------------------------- backfill
 
 class BackfillStart(BaseModel):
-    scope: str = "missing"  # missing | all | resume
+    scope: str = "missing"  # missing | all | resume | retry
 
 
 @router.get("/backfill")
@@ -241,8 +241,8 @@ async def backfill_status():
 async def backfill_start(body: BackfillStart, session: AsyncSession = Depends(get_session)):
     """Collect every library series with linked sources, one series at a
     time (resumable; each source keeps its own rate limits)."""
-    if body.scope not in ("missing", "all", "resume"):
-        raise HTTPException(422, "scope must be missing, all or resume")
+    if body.scope not in ("missing", "all", "resume", "retry"):
+        raise HTTPException(422, "scope must be missing, all, resume or retry")
     if not catalog_bridge.enabled(await settings_service.get_all(session)):
         raise HTTPException(409, "Turn the catalog on first (Settings -> Catalog)")
     return await catalog_bridge.start_backfill(body.scope)
@@ -257,6 +257,32 @@ async def backfill_cancel():
 
 class ControlIn(BaseModel):
     enabled: bool
+    # switch on even though the series isn't fully ready (after the warning)
+    confirm: bool = False
+
+
+async def _readiness(session: AsyncSession, series: Series) -> dict:
+    from sqlalchemy.orm import selectinload
+
+    try:
+        data = await get_catalog().readiness(series.catalog_uuid)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, f"Catalog unavailable: {type(exc).__name__}: {exc}") from None
+    loaded = await session.scalar(
+        select(Series).where(Series.id == series.id).options(selectinload(Series.chapters)))
+    data["files"] = catalog_bridge.file_links(loaded)
+    data["controlled"] = bool(series.catalog_controlled)
+    progress = catalog_bridge.backfill_progress()
+    data["checking"] = progress.get("running") and progress.get("current") == str(series.id)
+    return data
+
+
+@router.get("/series/{series_id}/readiness")
+async def series_readiness(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Whether the catalog understands this series well enough to manage its
+    downloads, with plain-language reasons. Not the same as complete."""
+    series, _ = await _linked_series(session, series_id)
+    return await _readiness(session, series)
 
 
 @router.get("/series/{series_id}/plan")
@@ -303,6 +329,16 @@ async def series_control(series_id: int, body: ControlIn, session: AsyncSession 
         raise HTTPException(503, f"Catalog unavailable: {exc}") from None
     if plan is None or not any(c.releases for c in plan.chapters.values()):
         raise HTTPException(409, "Confirm some mappings first (accept suggestions in Chapter sources)")
+    ready = await _readiness(session, series)
+    if not (ready["state"] == "ready" and ready["held_parts"] == 0) and not body.confirm:
+        # one series may still be switched on, after a plain warning; bulk
+        # switching (Catalog page) only ever picks fully ready series
+        raise HTTPException(409, {
+            "needs_confirm": True,
+            "message": "This series isn't fully ready. Chapters that aren't confirmed won't download "
+                       "until you answer the open questions.",
+            "reasons": ready["reasons"],
+        })
     lock = await acquire_series_lock(series_id)
     try:
         series = await session.scalar(
@@ -311,7 +347,8 @@ async def series_control(series_id: int, body: ControlIn, session: AsyncSession 
         series.catalog_controlled = True
         session.add(HistoryEvent(
             series_id=series_id, event="catalog_control",
-            detail=(f"on: {synced['created']} chapter(s) added, {synced['linked']} linked"
+            detail=(f"on{' (not fully ready, confirmed)' if body.confirm else ''}: "
+                    f"{synced['created']} chapter(s) added, {synced['linked']} linked"
                     + (f"; not represented: {'; '.join(synced['collisions'])}" if synced["collisions"] else "")
                     + (f"; conflicts: {'; '.join(synced['conflicts'])}" if synced["conflicts"] else ""))[:1000],
         ))

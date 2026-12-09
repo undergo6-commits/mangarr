@@ -322,13 +322,16 @@ async def _bounded(name: str, call, series_title: str = "") -> tuple[str, object
 
 async def _list_chapters_cached(
     src: DirectSource, external_id: str, cache: ChapterListCache | None,
-    series: Series,
+    series: Series, raw_out: dict | None = None,
 ) -> list[SourceChapter]:
     """A source's chapter listing, one release per chapter number: `series`
     applies its scanlation-group preferences (the cache keeps every group's
     copy, so the selection never leaks between series). A source that is
     cooling down is skipped even when its listing is cached: a volume-map or
-    metadata failure later in the pass must keep grabs off it too."""
+    metadata failure later in the pass must keep grabs off it too.
+    Fork (catalog): ``raw_out[src.name]`` receives the unfiltered listing, so
+    the catalog can tell a release the group choice skipped from one the
+    site removed."""
     if _source_cooling_down(src.name):
         raise SourceCoolingDown(f"{src.name} failed moments ago; skipped for now")
     key = (src.name, external_id)
@@ -343,6 +346,8 @@ async def _list_chapters_cached(
         _note_source_success(src.name)
         if cache is not None:
             cache[key] = chapters
+    if raw_out is not None:
+        raw_out[src.name] = chapters
     return select_for_series(chapters, series)
 
 
@@ -655,10 +660,12 @@ async def update_chapters(
     fetched: dict[str, list[SourceChapter]] = {}
     attempted = [src for src in enabled_sources if src.name in links]
 
+    raw_lists: dict[str, list[SourceChapter]] = {}
+
     async def _fetch(sources):
         return list(await asyncio.gather(*(
             _bounded(src.name, _list_chapters_cached(
-                src, links[src.name].external_id, chapter_cache, series,
+                src, links[src.name].external_id, chapter_cache, series, raw_lists,
             ), series.title)
             for src in sources
         )))
@@ -697,7 +704,7 @@ async def update_chapters(
         else:
             log.warning("chapter list failed on %s for %r: %s", name, series.title, exc)
     if catalog_bridge.enabled(values):
-        _record_catalog_observations(series, links, results, cached_keys)
+        _record_catalog_observations(series, links, results, cached_keys, raw_lists)
     release_data = None
     if series.mangaupdates_id is not None:
         try:
@@ -885,17 +892,21 @@ async def update_chapters(
     return added
 
 
-def _record_catalog_observations(series: Series, links: dict, results, cached_keys: set) -> None:
+def _record_catalog_observations(series: Series, links: dict, results, cached_keys: set,
+                                 raw_lists: dict | None = None) -> None:
     """Fork: hand this pass's source lists to the catalog (background,
-    read-only towards the library). Any failure is logged, never raised."""
+    read-only towards the library). Any failure is logged, never raised.
+    The unfiltered lists only tell the catalog which releases still exist,
+    so a scanlation-group choice never makes a release look removed."""
     try:
         observations = []
         for name, chapters, exc in results:
             link = links.get(name)
             if link is None:
                 continue
+            raw = raw_lists.get(name) if raw_lists and exc is None else None
             obs = catalog_bridge.provider_obs(
-                name, link, chapters, exc,
+                name, link, chapters, exc, raw=raw,
                 cached=(name, link.external_id) in cached_keys,
                 display_name=registry.display_name(name),
             )

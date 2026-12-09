@@ -200,6 +200,18 @@ MIGRATIONS: list[str] = [
     ALTER TABLE catalog_decisions ADD COLUMN series_uuid TEXT NOT NULL DEFAULT '';
     CREATE INDEX ix_catalog_decisions_series ON catalog_decisions (series_uuid, id);
     """,
+    # 3 (Batch 2.5): the last full collection of a series, kept apart from
+    # the series link so "linked" never stands in for "collected"
+    """
+    CREATE TABLE catalog_collection (
+        series_uuid   TEXT PRIMARY KEY,
+        collected_at  TEXT NOT NULL,
+        outcome       TEXT NOT NULL,              -- complete | partial | failed
+        sources_total INTEGER NOT NULL DEFAULT 0,
+        sources_ok    INTEGER NOT NULL DEFAULT 0,
+        detail        TEXT NOT NULL DEFAULT ''
+    );
+    """,
 ]
 
 
@@ -226,7 +238,8 @@ class CatalogStore:
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         conn.execute(f"PRAGMA journal_mode={'WAL' if self.wal else 'DELETE'}")
         conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA synchronous=NORMAL" if self.wal else "PRAGMA synchronous=FULL")
+        # FULL even with WAL: a power cut must not lose a committed decision
+        conn.execute("PRAGMA synchronous=FULL")
         return conn
 
     def ensure_schema(self) -> int:
