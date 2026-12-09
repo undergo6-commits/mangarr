@@ -385,7 +385,34 @@ async def edit_series_bulk(body: SeriesEditorIn, session: AsyncSession = Depends
             _apply_monitoring(series, body.monitored, body.monitor_mode, body.monitor_from)
         out.updated += 1
     await session.commit()
+    if new_root is not None:
+        for series in series_list:
+            await ensure_series_folder(session, series.id)
     return out
+
+
+async def ensure_series_folder(session: AsyncSession, series_id: int) -> Path | None:
+    """Fork: create the series' folder in its root folder when it doesn't
+    exist yet (a series with no files had no folder until its first
+    download). Only the series folder is created, never the root itself.
+    Problems are logged, never raised: the edit itself already succeeded."""
+    series = await session.scalar(
+        select(Series).options(selectinload(Series.root_folder)).where(Series.id == series_id))
+    if series is None or series.root_folder is None or not series.folder_name:
+        return None
+    root = Path(series.root_folder.path)
+    folder = root / series.folder_name
+    try:
+        if not await asyncio.to_thread(root.is_dir):
+            log.warning("root folder %s is not reachable; %r's folder wasn't created", root, series.title)
+            return None
+        if not await asyncio.to_thread(folder.exists):
+            await asyncio.to_thread(folder.mkdir)
+            log.info("created series folder %s", folder)
+    except OSError as exc:
+        log.warning("couldn't create series folder %s: %s", folder, exc)
+        return None
+    return folder
 
 
 @router.post("/editor/refresh", response_model=SeriesBulkOut, status_code=202)
@@ -584,6 +611,7 @@ async def update_series(
             await locks.enter_async_context(manual_archive_lock)
         await _apply_series_edit(series_id, body, session)
         if changes_layout:
+            await ensure_series_folder(session, series_id)
             await _refresh_issues(session, series_id)
     if changes_title and not changes_layout:
         # A title edit must not wait behind a refresh holding the series.

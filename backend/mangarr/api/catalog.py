@@ -366,6 +366,7 @@ async def _readiness(session: AsyncSession, series: Series) -> dict:
         raise HTTPException(503, f"Catalog unavailable: {type(exc).__name__}: {exc}") from None
     loaded = await session.scalar(
         select(Series).where(Series.id == series.id).options(selectinload(Series.chapters)))
+    catalog_bridge.apply_root_check(data, loaded.root_folder_id is not None)
     data["files"] = catalog_bridge.file_links(loaded)
     data["controlled"] = bool(series.catalog_controlled)
     progress = catalog_bridge.backfill_progress()

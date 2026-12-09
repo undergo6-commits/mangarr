@@ -111,7 +111,7 @@ async def test_a_deleted_root_folder_does_not_block_once_a_root_is_set(
     # the user deletes the root folder while the chapter is still queued
     dl_id = dl.id
     series = await tasks._load_series(db_session, sid)
-    await delete_root_folder(series.root_folder_id, db_session)
+    await delete_root_folder(series.root_folder_id, db_session, force=True)
     # the worker runs in its own session, which sees the series without a root
     db_session.expire_all()
     dl = await _run(db_session, await db_session.get(Download, dl_id))
