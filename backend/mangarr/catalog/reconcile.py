@@ -458,6 +458,28 @@ def propose(conn: sqlite3.Connection, series_uuid: str) -> dict:
         "DELETE FROM catalog_chapters WHERE series_uuid=? AND decided_by='auto' AND state='proposed'"
         " AND NOT EXISTS (SELECT 1 FROM catalog_mappings m WHERE m.chapter_uuid=catalog_chapters.uuid)",
         (series_uuid,))
+    _reclassify(conn, series_uuid, now)
     conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET"
                  " value=excluded.value", (f"notes:{series_uuid}", json.dumps(notes)))
     return {"chapters": len(chapter_uuid), "mapped": len(proposals), "unresolved": len(unresolved)}
+
+
+def _reclassify(conn: sqlite3.Connection, series_uuid: str, now: str) -> None:
+    """Every automatic chapter's kind, from all its sources' titles, including
+    releases you confirmed by hand (those aren't re-proposed, so without this
+    a chapter whose releases are all confirmed would keep an outdated kind).
+    Only the kind changes; chapters you made by hand are untouched."""
+    texts: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+    for row in conn.execute(
+            "SELECT c.uuid, c.label, c.kind, r.raw_name, r.title FROM catalog_chapters c"
+            " JOIN catalog_mappings m ON m.chapter_uuid=c.uuid"
+            " JOIN catalog_releases r ON r.id=m.release_id"
+            " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id"
+            " WHERE c.series_uuid=? AND c.decided_by='auto' AND c.state != 'rejected'"
+            " AND m.state != 'rejected' AND ps.active=1 AND r.listed=1", (series_uuid,)):
+        texts[(row["uuid"], row["label"], row["kind"])].append(row["raw_name"] or row["title"] or "")
+    for (cid, label, old), titles in texts.items():
+        kind = chapter_kind(label, titles)
+        if kind != old:
+            conn.execute("UPDATE catalog_chapters SET kind=?, revision=revision+1, updated_at=? WHERE uuid=?",
+                         (kind, now, cid))

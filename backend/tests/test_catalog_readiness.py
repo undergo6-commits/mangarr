@@ -112,3 +112,17 @@ def test_group_choice_never_makes_a_release_look_removed(tmp_path):
     record(store, ref, [ProviderObs(provider_key="mangadex", external_series_id="x", outcome="complete",
                                     releases=[b], present_ids=frozenset({"groupB"}))])
     assert _listed(store, "groupA") == 0
+
+
+def test_hand_confirmed_chapters_get_their_kind_corrected(tmp_path):
+    store, uuid = clean(tmp_path)
+    accept_all(store, uuid)
+    with store.write() as conn:  # as an older rule left it
+        conn.execute("UPDATE catalog_chapters SET kind='extra' WHERE label='3'")
+    assert build_plan(store, uuid).chapters["3"].held == HELD_EXTRA
+    record(store, SeriesRef(1, catalog_uuid=uuid, title="Clean", mangaupdates_id=42), [
+        src("mangadex", [r(float(n), raw=str(n), ext=f"md{n}") for n in range(1, 6)]),
+        src("suwa-1", [r(float(n), f"Chapter {n}", ext=f"s{n}") for n in range(1, 6)]),
+    ])
+    plan = build_plan(store, uuid)
+    assert not plan.chapters["3"].held and plan.chapters["3"].releases
