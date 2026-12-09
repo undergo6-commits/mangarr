@@ -184,8 +184,24 @@ function RootFolders() {
     },
   });
 
+  // fork: a root folder that series still use is only deleted after a warning
   const remove = useMutation({
-    mutationFn: (id: number) => api.del(`/rootfolders/${id}`),
+    mutationFn: async (id: number) => {
+      try {
+        await api.del(`/rootfolders/${id}`);
+      } catch (err) {
+        let detail: { needs_confirm?: boolean; message?: string } | null = null;
+        try {
+          detail = JSON.parse((err as Error).message);
+        } catch {
+          throw err;
+        }
+        if (!detail?.needs_confirm) throw err;
+        if (window.confirm(`${detail.message}\n\nDelete it anyway?`)) {
+          await api.del(`/rootfolders/${id}?force=true`);
+        }
+      }
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rootfolders"] }),
   });
 
@@ -193,6 +209,7 @@ function RootFolders() {
     <div className="settings-section">
       <h3>Root Folders</h3>
       <p className="section-hint">Library locations where series folders and CBZ files are created.</p>
+      {remove.isError && <div className="error-banner">{(remove.error as Error).message}</div>}
       {data?.map((rf) => <RootFolderRow key={rf.id} rf={rf} onRemove={() => remove.mutate(rf.id)} />)}
       <p className="section-hint">
         <strong>Edit</strong> a folder to give it its own file naming (blank uses Media Management's)

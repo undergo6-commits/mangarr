@@ -153,7 +153,7 @@ async def test_primary_layout_and_title_edits_wait_for_archive_repairs(tmp_path,
                 if change == "bulk_title":
                     return await series_api.apply_title_preference(session)
                 if change == "delete_root":
-                    return await system_api.delete_root_folder(old_root_id, session)
+                    return await system_api.delete_root_folder(old_root_id, session, force=True)
                 fields = {
                     "root": {"root_folder_id": new_root_id},
                     "folder": {"folder_name": "Other Folder"},

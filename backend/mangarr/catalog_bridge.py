@@ -526,7 +526,7 @@ async def _library() -> list[dict]:
 
     async with session_scope() as session:
         series = (await session.execute(
-            select(Series.id, Series.title, Series.catalog_uuid, Series.catalog_controlled)
+            select(Series.id, Series.title, Series.catalog_uuid, Series.catalog_controlled, Series.root_folder_id)
             .where(Series.deletion_pending.is_(False)).where(Series.catalog_uuid.is_not(None))
             .order_by(Series.title))).all()
         chapters = (await session.execute(select(
@@ -555,7 +555,21 @@ async def _library() -> list[dict]:
         if kept:
             leftovers[sid] = kept
     return [{"id": s.id, "title": s.title, "uuid": s.catalog_uuid, "controlled": bool(s.catalog_controlled),
-             "owned": owned.get(s.id, set()), "leftovers": leftovers.get(s.id, [])} for s in series]
+             "owned": owned.get(s.id, set()), "leftovers": leftovers.get(s.id, []),
+             "has_root": s.root_folder_id is not None} for s in series]
+
+
+NO_ROOT = "No root folder: downloads have nowhere to go. Set one in the series' Edit."
+
+
+def apply_root_check(r: dict, has_root: bool) -> dict:
+    """A series without a root folder is never ready (catalog side can't know)."""
+    if not has_root:
+        r["bulk_ok"] = False
+        r["reasons"] = [*r.get("reasons", []), NO_ROOT]
+        if r.get("state") == "ready":
+            r["state"] = "needs_review"
+    return r
 
 
 def _readiness_rows(library: list[dict]) -> list[dict]:
@@ -571,6 +585,7 @@ def _readiness_rows(library: list[dict]) -> list[dict]:
             r = {"state": "error", "bulk_ok": False, "reasons": [f"{type(exc).__name__}: {exc}"],
                  "questions": 0, "put_off": 0, "set_aside": 0, "kinds": {}, "agree": None, "split": None,
                  "whole": None, "downloadable": 0, "held_parts": 0, "identity": "unknown", "collection": None}
+        r = apply_root_check(dict(r), s.get("has_root", True))
         out.append({
             "id": s["id"], "title": s["title"], "controlled": s["controlled"],
             "leftovers": s["leftovers"], "owned": len(s["owned"]),
@@ -760,6 +775,8 @@ async def _bulk_control(series_id: int, item) -> str | None:
                 return "not in the catalog"
             if series.catalog_controlled:
                 return "already managed by the catalog"
+            if series.root_folder_id is None:
+                return NO_ROOT
             ready = await get_catalog().readiness(series.catalog_uuid, owned_labels(series.chapters))
             if not ready["bulk_ok"]:
                 return "not fully ready: " + " ".join(ready["reasons"])

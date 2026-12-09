@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,6 +11,7 @@ from ..metadata_issues import manual_archive_lock
 from ..models import Chapter, Download, DownloadStatus, RootFolder, Series
 from ..schemas import RootFolderIn, RootFolderOut, RootFolderUpdateIn, SystemStatus, WantedItemOut
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["system"])
 
 
@@ -168,10 +170,24 @@ async def update_root_folder(
 
 
 @router.delete("/rootfolders/{folder_id}", status_code=204)
-async def delete_root_folder(folder_id: int, session: AsyncSession = Depends(get_session)):
+async def delete_root_folder(folder_id: int, session: AsyncSession = Depends(get_session),
+                             force: bool = False):
     async with manual_archive_lock:
         folder = await session.get(RootFolder, folder_id)
         if folder is None:
             raise HTTPException(404, "Root folder not found")
+        # Fork: deleting a root used to silently leave its series with no
+        # folder (found 2026-12-09: three series downloading nowhere)
+        used = await session.scalar(select(func.count()).select_from(Series).where(
+            Series.root_folder_id == folder_id))
+        if used and not force:
+            raise HTTPException(409, {
+                "needs_confirm": True, "series": used,
+                "message": f"{used} series still use {folder.path}. If you delete it, they are left without "
+                           "a root folder and can't download until you give them another one. Move them "
+                           "first (Library → select → Edit), or delete it anyway.",
+            })
+        log.warning("root folder deleted: %s (id %s, %s series left without a root folder)",
+                    folder.path, folder_id, used)
         await session.delete(folder)
         await session.commit()
