@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import mangabaka, observations, queries, readiness, review
+from . import mangabaka, observations, queries, readiness, review, verify
 from .store import CatalogStore
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,9 @@ class Catalog:
 
     async def clear_release(self, release_id: int) -> dict:
         return await self.store.run(review.clear_release, self.store, release_id)
+
+    async def shadow_report(self) -> dict:
+        return await self.store.run(verify.shadow_report, self.store)
 
     async def readiness(self, series_uuid: str, owned: set[str] | None = None) -> dict:
         return await self.store.run(lambda: readiness.readiness(self.store, series_uuid, owned=owned))

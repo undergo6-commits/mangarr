@@ -231,6 +231,13 @@ def _overview_stale() -> bool:
     return data["computed_at"] is None and not data["computing"]
 
 
+@router.get("/shadow")
+async def automatic_checking_trial():
+    """Automatic verification in shadow mode: what the rules would confirm
+    and how that compares with your own decisions. Changes nothing."""
+    return await get_catalog().shadow_report()
+
+
 @router.post("/overview/refresh")
 async def refresh_library_overview():
     catalog_bridge.start_overview()

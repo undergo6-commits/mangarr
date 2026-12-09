@@ -48,3 +48,32 @@ def test_next_chapter_rule_on_a_trusted_site(tmp_path):
     stats = backtest(store, uuid)["stats"]
     # each site's latest chapter (15), judged as if new and only on that site
     assert stats["agrees:next"]["bulk"] == 2
+
+
+def test_shadow_records_new_chapters_and_scores_your_decisions(tmp_path):
+    from mangarr.catalog.observations import SeriesRef, record
+    from mangarr.catalog.store import CatalogStore
+    from mangarr.catalog.verify import shadow_report
+    from tests.test_catalog_reconcile import r, src
+
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    lists = lambda last_a, last_b: [  # noqa: E731
+        src("a", [r(float(n), raw=str(n), ext=f"a{n}") for n in range(1, last_a + 1)]),
+        src("b", [r(float(n), raw=str(n), ext=f"b{n}") for n in range(1, last_b + 1)]),
+    ]
+    uuid = record(store, SeriesRef(1, title="N"), lists(12, 12))
+    report = shadow_report(store)
+    assert report["rules"]["agree"]["waiting"] == 24  # nothing decided yet: all would be confirmed
+    _accept_all(store, uuid)
+    assert shadow_report(store)["rules"]["agree"]["agreed"] == 24
+    # a new chapter appears on site a only: the "next" rule would confirm it
+    record(store, SeriesRef(1, catalog_uuid=uuid, title="N"), lists(13, 12))
+    report = shadow_report(store)
+    assert report["rules"]["next"]["waiting"] == 1 and report["recent"][0]["chapter"] == "13"
+    # you say it's something else: a contradiction
+    with store.read() as conn:
+        rid = conn.execute("SELECT id FROM catalog_releases WHERE external_release_id='a13'").fetchone()[0]
+    review.reject_release(store, rid)
+    report = shadow_report(store)
+    assert report["rules"]["next"]["contradicted"] == 1 and report["contradicted"][0]["you_said"] == "rejected"

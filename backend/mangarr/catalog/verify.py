@@ -25,7 +25,7 @@ import math
 from collections import defaultdict
 
 from .reconcile import Proposal, Rel, build_rels, plan
-from .store import CatalogStore
+from .store import CatalogStore, utcnow
 
 RULE_VERSION = 1
 MIN_SITES = 2
@@ -165,3 +165,62 @@ def backtest(store: CatalogStore, series_uuid: str) -> dict:
             if rid in nxt:
                 judge(rid, ms, nxt[rid])
     return {"stats": {k: dict(v) for k, v in stats.items()}, "examples": examples}
+
+
+# ------------------------------------------------------------ forward shadow
+
+def record_shadow(conn, series_uuid: str, rels: list[Rel], proposals: dict[int, list[Proposal]],
+                  unresolved: dict[int, str], decided: set[int]) -> int:
+    """During reconcile: note what the rules would confirm among releases you
+    haven't decided. A release keeps its first verdict (when it was first
+    judged); a verdict that no longer holds is dropped while still undecided."""
+    verdict = verdicts(rels, proposals, unresolved, _track(conn, series_uuid))
+    now = utcnow()
+    open_ids = {r.id for r in rels if r.id not in decided}
+    conn.executemany(
+        "INSERT INTO catalog_shadow (release_id, series_uuid, chapter_label, rule, why, rule_version, first_seen)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (release_id) DO NOTHING",
+        [(rid, series_uuid, proposals[rid][0].label, rule, why, RULE_VERSION, now)
+         for rid, (rule, why) in verdict.items() if rid in open_ids])
+    stale = [(rid,) for rid in open_ids if rid not in verdict]
+    conn.executemany("DELETE FROM catalog_shadow WHERE release_id=?", stale)
+    return len(verdict)
+
+
+def shadow_report(store: CatalogStore, limit: int = 50) -> dict:
+    """Per rule: how its shadow verdicts compare with what you then decided.
+    agreed: you confirmed the same chapter; contradicted: you confirmed
+    another chapter or rejected it; waiting: not decided by you yet."""
+    with store.read() as conn:
+        rows = conn.execute(
+            "SELECT s.*, cs.title AS series_title, ps.provider_key, p.display_name,"
+            " coalesce(nullif(r.raw_name,''), nullif(r.title,''), r.raw_label) AS text,"
+            " (SELECT group_concat(CASE WHEN m.state='confirmed' THEN c.label ELSE 'rejected' END)"
+            "    FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
+            "   WHERE m.release_id=s.release_id AND m.decided_by='manual') AS decided"
+            " FROM catalog_shadow s JOIN catalog_releases r ON r.id=s.release_id"
+            " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id"
+            " JOIN catalog_providers p ON p.key=ps.provider_key"
+            " LEFT JOIN catalog_series cs ON cs.uuid=s.series_uuid"
+            " ORDER BY s.first_seen DESC, s.release_id DESC").fetchall()
+    rules: dict[str, dict[str, int]] = defaultdict(lambda: {"waiting": 0, "agreed": 0, "contradicted": 0})
+    recent, wrong = [], []
+    for r in rows:
+        if r["decided"] is None:
+            status = "waiting"
+        elif r["decided"] == r["chapter_label"]:
+            status = "agreed"
+        else:
+            status = "contradicted"
+        rules[r["rule"]][status] += 1
+        item = {"series": r["series_title"] or "", "series_uuid": r["series_uuid"],
+                "site": (r["display_name"] or r["provider_key"]).removesuffix(" · Suwayomi"),
+                "release": (r["text"] or "")[:80], "chapter": r["chapter_label"], "rule": r["rule"],
+                "why": r["why"], "first_seen": r["first_seen"], "status": status,
+                "you_said": r["decided"]}
+        if status == "contradicted" and len(wrong) < limit:
+            wrong.append(item)
+        if len(recent) < limit:
+            recent.append(item)
+    return {"rule_version": RULE_VERSION, "rules": dict(rules), "recent": recent, "contradicted": wrong,
+            "since": rows[-1]["first_seen"] if rows else None}

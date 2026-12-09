@@ -212,6 +212,20 @@ MIGRATIONS: list[str] = [
         detail        TEXT NOT NULL DEFAULT ''
     );
     """,
+    # 4 (Batch 4): what the automatic rules would confirm (shadow mode), to be
+    # compared with your decisions before they go live
+    """
+    CREATE TABLE catalog_shadow (
+        release_id    INTEGER PRIMARY KEY REFERENCES catalog_releases(id) ON DELETE CASCADE,
+        series_uuid   TEXT NOT NULL,
+        chapter_label TEXT NOT NULL,
+        rule          TEXT NOT NULL,
+        why           TEXT NOT NULL DEFAULT '',
+        rule_version  INTEGER NOT NULL,
+        first_seen    TEXT NOT NULL
+    );
+    CREATE INDEX ix_catalog_shadow_series ON catalog_shadow (series_uuid);
+    """,
 ]
 
 
