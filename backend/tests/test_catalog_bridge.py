@@ -289,3 +289,16 @@ async def test_failed_and_partial_collections_are_saved_for_retry(maker, tmp_pat
 
     assert uuid in collected_complete(get_store())
     assert second.id
+
+
+async def test_no_chapters_found_is_an_answer_not_a_failure(maker, tmp_path, monkeypatch):
+    async def settings(session):
+        return {}
+
+    empty = Src("b", ["1"], error=RuntimeError("Suwayomi: Exception while fetching data: No chapters found"))
+    monkeypatch.setattr(tasks.registry, "apply_settings", settings)
+    monkeypatch.setattr(tasks.registry, "enabled_direct_sources", lambda values: [Src("a", ["1"]), empty])
+    async with maker() as session:
+        series = await _series(session, tmp_path, "Empty on b")
+    result = await catalog_bridge.collect_series(series.id)
+    assert result["outcome"] == "complete"

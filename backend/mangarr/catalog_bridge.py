@@ -154,6 +154,11 @@ async def _identity(series_id: int, ref: SeriesRef, namespace: str, value: str,
 
 # ------------------------------------------------------------- collecting
 
+def _empty_listing(exc: BaseException) -> bool:
+    """A source saying it has no chapters for the series (not an error)."""
+    return "no chapters found" in str(exc).lower()
+
+
 async def collect_series(series_id: int) -> dict:
     """Ask every linked, enabled source for its chapter list now and record
     the answers (catalog only: chapters, files and downloads are untouched)."""
@@ -193,9 +198,14 @@ async def collect_series(series_id: int) -> dict:
                                 display_name=registry.display_name(name),
                                 raw=raw_lists.get(name) if exc is None else None)) is not None
     ]
-    # complete only when every linked, enabled source answered
+    # complete only when every linked, enabled source answered. "No chapters
+    # found" is an answer (the site has the series but no chapters), so it
+    # doesn't make the collection partial; its observation stays a failure,
+    # so nothing already matched is dropped on what may be a site hiccup.
     answered = {o.provider_key for o in observations if o.outcome != FAILED}
-    problems = [f"{name}: {type(exc).__name__}: {exc}"[:200] for name, _, exc in results if exc is not None]
+    answered |= {name for name, _, exc in results if exc is not None and _empty_listing(exc)}
+    problems = [f"{name}: {type(exc).__name__}: {exc}"[:200] for name, _, exc in results
+                if exc is not None and not _empty_listing(exc)]
     total, ok = len(sources), len(answered)
     outcome = (C_COMPLETE if total and ok == total else C_FAILED if ok == 0 else C_PARTIAL)
     if not total:
