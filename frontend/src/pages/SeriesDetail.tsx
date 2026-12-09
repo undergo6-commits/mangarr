@@ -978,7 +978,8 @@ export default function SeriesDetail() {
   const [showCleanup, setShowCleanup] = useState(false);
   const [showAutomation, setShowAutomation] = useState(false);
   const [showFixMatch, setShowFixMatch] = useState(false);
-  const [showCatalog, setShowCatalog] = useState(false);
+  // fork: the Catalog page links here with ?sources to open Chapter sources
+  const [showCatalog, setShowCatalog] = useState(() => new URLSearchParams(window.location.search).has("sources"));
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [volumeResult, setVolumeResult] = useState<VolumeResyncResult | null>(null);
   const [resyncPreview, setResyncPreview] = useState<VolumeResyncPreview | null>(null);

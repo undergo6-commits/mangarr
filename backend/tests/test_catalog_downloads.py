@@ -237,3 +237,76 @@ async def test_rows_remember_how_they_were_linked(maker, tmp_path, sources):  # 
         assert links[100.0] == catalog_bridge.LINK_NUMBER
         assert {v for n, v in links.items() if n != 100.0} == {catalog_bridge.LINK_CREATED}
         assert catalog_bridge.file_links(series)["files_by_number"] == 1
+
+
+# ------------------------------------------------------------ Batch 3
+
+async def _job_done():
+    import asyncio
+
+    for _ in range(500):  # the action, then the recount it starts
+        if not catalog_bridge.job_progress()["running"] and not catalog_bridge.overview()["computing"]:
+            return catalog_bridge.job_progress()
+        await asyncio.sleep(0.02)
+    raise AssertionError("bulk action didn't finish")
+
+
+def _row(series_id):
+    return next(r for r in catalog_bridge.overview()["series"] if r["id"] == series_id)
+
+
+async def _recount():
+    """A recount that reflects everything up to now (one may still be
+    running after a bulk action: then another follows it)."""
+    import asyncio
+
+    await catalog_bridge.refresh_overview()
+    for _ in range(500):
+        if not catalog_bridge.overview()["computing"]:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("recount didn't finish")
+
+
+async def test_library_overview_and_bulk_actions(maker, tmp_path, sources):  # noqa: F811
+    series_id = await make_series(maker, tmp_path)
+    async with maker() as session:
+        series = await load(session, series_id)
+        series.mangaupdates_id = 77  # a matched identity
+        series.chapters.append(Chapter(number=1.1, monitored=True))  # old numbering
+        await session.commit()
+    collected = await catalog_bridge.collect_series(series_id)
+    await catalog_bridge.refresh_overview()
+    row = _row(series_id)
+    assert row["agree"] and row["state"] == "needs_review" and not row["bulk_ok"]
+    assert row["leftovers"] == []  # only managed series have leftovers
+
+    # accept where all sites agree: only if unchanged since the preview
+    catalog_bridge.start_job("agree", [{"series_id": series_id, "expected": row["agree"]["count"] + 1}])
+    done = await _job_done()
+    assert done["ok"] == 0 and done["skipped_count"] == 1
+    catalog_bridge.start_job("agree", [{"series_id": series_id, "expected": row["agree"]["count"]}])
+    assert (await _job_done())["ok"] == 1
+
+    # switching picks only fully ready series
+    catalog_bridge.start_job("control", [series_id])
+    done = await _job_done()
+    assert done["ok"] == 0 and "not fully ready" in done["skipped"][0]["reason"]
+    accept(collected["series_uuid"], {"offset"})
+    await _recount()
+    assert _row(series_id)["bulk_ok"], _row(series_id)["reasons"]
+    catalog_bridge.start_job("control", [series_id])
+    assert (await _job_done())["ok"] == 1
+    assert _row(series_id)["controlled"] and _row(series_id)["leftovers"] == ["1.1"]
+
+    # leftovers: excluded, not deleted, and logged
+    catalog_bridge.start_job("leftovers", [series_id])
+    assert (await _job_done())["ok"] == 1
+    async with maker() as session:
+        series = await load(session, series_id)
+        old = next(c for c in series.chapters if c.number == 1.1)
+        assert old.excluded and not old.monitored
+        events = (await session.scalars(select(HistoryEvent.event).where(
+            HistoryEvent.series_id == series_id))).all()
+    assert "catalog_leftovers" in events and "catalog_control" in events
+    assert _row(series_id)["leftovers"] == []

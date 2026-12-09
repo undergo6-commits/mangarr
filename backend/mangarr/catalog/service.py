@@ -34,8 +34,8 @@ class Catalog:
     async def patterns(self, series_uuid: str) -> list[dict]:
         return await self.store.run(review.patterns, self.store, series_uuid)
 
-    async def attention(self, series_uuid: str) -> list[dict]:
-        return await self.store.run(review.attention, self.store, series_uuid)
+    async def attention(self, series_uuid: str, owned: set[str] | None = None) -> list[dict]:
+        return await self.store.run(lambda: review.attention(self.store, series_uuid, owned=owned))
 
     async def decide_pattern(self, series_uuid: str, key: str, accept: bool,
                              expected_count: int | None = None) -> dict:
@@ -51,8 +51,11 @@ class Catalog:
     async def clear_release(self, release_id: int) -> dict:
         return await self.store.run(review.clear_release, self.store, release_id)
 
-    async def readiness(self, series_uuid: str) -> dict:
-        return await self.store.run(readiness.readiness, self.store, series_uuid)
+    async def readiness(self, series_uuid: str, owned: set[str] | None = None) -> dict:
+        return await self.store.run(lambda: readiness.readiness(self.store, series_uuid, owned=owned))
+
+    async def set_deferred(self, series_uuid: str, key: str, deferred: bool) -> dict:
+        return await self.store.run(review.set_deferred, self.store, series_uuid, key, deferred)
 
     async def record_collection(self, series_uuid: str, outcome: str, sources_total: int,
                                 sources_ok: int, detail: str = "") -> None:

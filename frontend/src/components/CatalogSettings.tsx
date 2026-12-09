@@ -136,11 +136,12 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
           </p>
         </>
       )}
-      <h4>Collect the library</h4>
+      <h4>Analyze my library</h4>
       <p className="section-hint">
-        Refreshes record series as they come up. To fill the catalog now, collect every series with linked
-        sources: one series at a time, each source keeping its own rate limits, so a large library takes a
-        while. It can be stopped and resumed, and survives a restart.
+        Normal refreshes record series as they come up. To analyze the whole library now, Mangarr checks
+        every series with linked sources: one series at a time, each source keeping its own rate limits, so a
+        large library takes a while. It can be stopped and resumed, and survives a restart. Results and the
+        next steps are on the <a href="/catalog">Catalog</a> page.
       </p>
       {backfill.isError && <ErrorNotice error={backfill.error} />}
       <div className="form-row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -149,9 +150,9 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
         ) : (
           <>
             <button className="btn" disabled={!s?.enabled || backfill.isPending}
-              title="Series not fully collected yet" onClick={() => backfill.mutate("missing")}>Collect new series</button>
+              title="Series not fully collected yet" onClick={() => backfill.mutate("missing")}>Analyze new series</button>
             <button className="btn" disabled={!s?.enabled || backfill.isPending}
-              title="Every series with linked sources, again" onClick={() => backfill.mutate("all")}>Collect all</button>
+              title="Every series with linked sources, again" onClick={() => backfill.mutate("all")}>Analyze all again</button>
             {(bf?.remaining_saved ?? 0) > 0 && (
               <button className="btn" disabled={!s?.enabled || backfill.isPending}
                 onClick={() => backfill.mutate("resume")}>Resume ({bf!.remaining_saved} left)</button>
@@ -166,7 +167,7 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
       </div>
       {bf && (bf.running || bf.done > 0) && (
         <p className="section-hint">
-          {bf.running ? "Collecting: " : "Last run: "}{bf.done} of {bf.total} series
+          {bf.running ? "Analyzing: " : "Last run: "}{bf.done} of {bf.total} series
           {bf.failed > 0 && `, ${bf.failed} failed`}{bf.error && ` — ${bf.error}`}
         </p>
       )}

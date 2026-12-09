@@ -74,7 +74,10 @@ def _stale(collected_at: str, now: datetime) -> bool:
     return now - when > STALE_AFTER
 
 
-def readiness(store: CatalogStore, series_uuid: str, *, now: datetime | None = None) -> dict:
+def readiness(store: CatalogStore, series_uuid: str, *, now: datetime | None = None,
+              owned: set[str] | None = None) -> dict:
+    """``owned``: chapter labels you have (None = unknown): a chapter only one
+    source lists is asked about only when you're missing it."""
     now = now or datetime.now(timezone.utc)
     with store.read() as conn:
         series_uuid = store.resolve_uuid(conn, series_uuid)
@@ -83,7 +86,19 @@ def readiness(store: CatalogStore, series_uuid: str, *, now: datetime | None = N
         known = conn.execute(
             "SELECT COUNT(*) FROM catalog_chapters WHERE series_uuid=? AND state != 'rejected'",
             (series_uuid,)).fetchone()[0]
-    items = attention(store, series_uuid)
+    all_items = attention(store, series_uuid, owned=owned, now=now)
+    items = [i for i in all_items if not i.get("deferred") and not i.get("set_aside")]
+    put_off = sum(1 for i in all_items if i.get("deferred"))
+    set_aside = sum(1 for i in all_items if i.get("set_aside") and not i.get("deferred"))
+    kinds: dict[str, int] = {}
+    for i in items:
+        kinds[i["kind"]] = kinds.get(i["kind"], 0) + 1
+    agree = next(({k: i.get(k) for k in ("count", "chapters", "sources")}
+                  for i in items if i["kind"] == "agree"), None)
+    split = next(({k: i.get(k) for k in ("count", "chapters")}
+                  for i in items if i["kind"] == "split"), None)
+    whole = next(({k: i.get(k) for k in ("key", "count", "chapters", "sites", "sentence", "answers")}
+                  for i in items if i["kind"] == "whole_or_part"), None)
     plan = build_plan(store, series_uuid)
     chapters = list(plan.chapters.values())
     held_parts = sum(1 for c in chapters if c.held == HELD_PARTS)
@@ -121,6 +136,8 @@ def readiness(store: CatalogStore, series_uuid: str, *, now: datetime | None = N
     if state == "ready" and downloadable == 0:
         state = "needs_review"
         reasons.append("No chapter has a confirmed release to download.")
+    if put_off:
+        reasons.append(f"{put_off} question{'s' if put_off != 1 else ''} put off for later.")
     if held_parts:
         reasons.append(f"{held_parts} chapter{'s are' if held_parts != 1 else ' is'} only available in parts.")
     return {
@@ -130,9 +147,35 @@ def readiness(store: CatalogStore, series_uuid: str, *, now: datetime | None = N
         "identity": identity,
         "collection": collection,
         "questions": len(items),
+        "put_off": put_off,
+        "set_aside": set_aside,
+        "split": split,
+        "whole": whole,
+        "kinds": kinds,
+        "agree": agree,
         "releases_to_review": sum(int(i.get("count", 1)) for i in items),
         "chapters": len(chapters),
         "downloadable": downloadable,
         "held_parts": held_parts,
         "held_extras": held_extras,
     }
+
+
+def known_labels(store: CatalogStore, series_uuid: str) -> set[str]:
+    """Every chapter label any source lists for the series, decided or not
+    (waiting for a second source, unplaced, proposed). A wanted chapter that
+    isn't in here is one no site lists: only those are leftovers."""
+    from .labels import label_from_number
+
+    with store.read() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        labels = {r["label"] for r in conn.execute(
+            "SELECT label FROM catalog_chapters WHERE series_uuid=? AND state != 'rejected'", (series_uuid,))}
+        for r in conn.execute(
+                "SELECT r.parsed_number FROM catalog_releases r"
+                " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id"
+                " WHERE ps.series_uuid=? AND ps.active=1 AND r.listed=1", (series_uuid,)):
+            label = label_from_number(r["parsed_number"])
+            if label:
+                labels.add(label)
+    return labels

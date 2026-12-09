@@ -12,6 +12,7 @@ import Activity from "./pages/Activity";
 import Wanted from "./pages/Wanted";
 import Settings from "./pages/Settings";
 import Issues from "./pages/Issues";
+import Catalog from "./pages/Catalog";
 import Database from "./pages/Database";
 import { SystemBlocklist, SystemCleanup, SystemLogs, SystemStatus, SystemStats, SystemTasks } from "./pages/System";
 import { SystemSources } from "./pages/SystemSources";
@@ -36,6 +37,7 @@ export default function App() {
           <Route path="/series/:id" element={<SeriesDetail />} />
           <Route path="/activity" element={<Activity />} />
           <Route path="/wanted" element={<Wanted />} />
+          <Route path="/catalog" element={<Catalog />} />
           <Route path="/issues" element={<Issues />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/system" element={<Navigate to="/system/status" replace />} />

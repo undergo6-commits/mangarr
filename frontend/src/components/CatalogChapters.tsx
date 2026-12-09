@@ -66,12 +66,15 @@ interface Matrix {
 
 interface Item {
   key: string;
-  kind: "agree" | "offset" | "split" | "combined" | "lonely" | "unplaced";
+  kind: "agree" | "offset" | "split" | "combined" | "whole_or_part" | "lonely" | "unplaced";
   sentence: string;
   count?: number;
   release_id?: number;
   label?: string | null;
   part_hint?: boolean;
+  deferred?: boolean;
+  set_aside?: boolean;
+  answers?: { accept: string; reject: string };
 }
 
 interface Review {
@@ -173,9 +176,18 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
   const columns = (data?.columns ?? []).filter((c) => c.listed > 0);
   const nameOf = (provider: string) =>
     shortSourceName(data?.columns?.find((c) => c.provider === provider)?.name ?? provider);
-  const items = review.data?.items ?? [];
+  const allItems = review.data?.items ?? [];
+  // put-off questions ("Not sure — decide later") are listed after the rest
+  const items = allItems.filter((it) => !it.deferred && !it.set_aside);
+  const putOff = allItems.filter((it) => it.deferred);
+  // parts whose numbering doesn't say which part they are, for chapters available whole
+  const setAside = allItems.filter((it) => it.set_aside && !it.deferred);
   const history = review.data?.history ?? [];
-  const busy = decidePattern.isPending || decideRelease.isPending;
+  const defer = useMutation({
+    mutationFn: (p: { key: string; deferred: boolean }) => api.post(`/catalog/series/${seriesId}/defer`, p),
+    onSuccess: refresh,
+  });
+  const busy = decidePattern.isPending || decideRelease.isPending || defer.isPending;
   const lastChecked = columns.map((c) => c.last_success).filter(Boolean).sort().pop();
   const failed = columns.filter((c) => c.last_outcome?.outcome === "failed");
 
@@ -269,15 +281,26 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
         <div className="settings-section" style={{ marginBottom: 12 }}>
           <h4 style={{ marginTop: 0 }}>
             {items.length === 0 ? "Nothing needs your decision" : `Needs your decision (${items.length})`}
+            {putOff.length > 0 && <span className="section-hint"> · {putOff.length} put off</span>}
           </h4>
           {items.length === 0 && (
             <p className="section-hint">Every release from every source is matched to a chapter. New chapters will show up here.</p>
           )}
-          {items.map((it) => (
+          {[...items, ...putOff].map((it) => (
             <div key={it.key} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap",
-              padding: "8px 0", borderTop: "1px solid var(--border)" }}>
-              <span style={{ flex: "1 1 420px" }}>{it.sentence}</span>
+              padding: "8px 0", borderTop: "1px solid var(--border)", opacity: it.deferred ? 0.7 : 1 }}>
+              <span style={{ flex: "1 1 420px" }}>{it.deferred && <i>Put off: </i>}{it.sentence}</span>
               <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {it.kind === "whole_or_part" && (
+                  <>
+                    <button className="btn primary" disabled={busy}
+                      onClick={() => decidePattern.mutate({ key: it.key, accept: true, expected_count: it.count })}>
+                      {it.answers?.accept ?? "Yes"}</button>
+                    <button className="btn" disabled={busy}
+                      onClick={() => decidePattern.mutate({ key: it.key, accept: false, expected_count: it.count })}>
+                      {it.answers?.reject ?? "No"}</button>
+                  </>
+                )}
                 {it.kind === "agree" && (
                   <button className="btn primary" disabled={busy}
                     onClick={() => decidePattern.mutate({ key: it.key, accept: true, expected_count: it.count })}>Confirm</button>
@@ -309,9 +332,28 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
                     <button className="btn" disabled={busy} onClick={() => ignore(it.release_id!)}>Ignore it</button>
                   </>
                 )}
+                <button className="btn" disabled={busy}
+                  title={it.deferred ? "Ask again" : "Nothing is decided; this stops blocking the series"}
+                  onClick={() => defer.mutate({ key: it.key, deferred: !it.deferred })}>
+                  {it.deferred ? "Bring back" : "Not sure — decide later"}</button>
               </span>
             </div>
           ))}
+          {defer.isError && <ErrorNotice error={defer.error} />}
+          {setAside.length > 0 && (
+            <details style={{ marginTop: 8 }}>
+              <summary>Parts not needed ({setAside.length})</summary>
+              <p className="section-hint">These parts' numbering doesn't say which part they are, and their
+                chapters are available whole, so they aren't asked about or used. You can still place one.</p>
+              {setAside.map((it) => (
+                <div key={it.key} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap",
+                  padding: "4px 0" }}>
+                  <span style={{ flex: "1 1 420px" }} className="section-hint">{it.sentence}</span>
+                  <button className="btn" disabled={busy} onClick={() => ignore(it.release_id!)}>Ignore it</button>
+                </div>
+              ))}
+            </details>
+          )}
         </div>
       )}
 

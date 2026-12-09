@@ -126,3 +126,16 @@ def test_hand_confirmed_chapters_get_their_kind_corrected(tmp_path):
     ])
     plan = build_plan(store, uuid)
     assert not plan.chapters["3"].held and plan.chapters["3"].releases
+
+
+def test_known_labels_include_unconfirmed_and_unplaced_chapters(tmp_path):
+    from mangarr.catalog.readiness import known_labels
+
+    store, uuid = clean(tmp_path)
+    ref = SeriesRef(1, catalog_uuid=uuid, title="Clean", mangaupdates_id=42)
+    record(store, ref, [  # chapter 6 appears on one site only: waiting, not confirmed
+        src("mangadex", [r(float(n), raw=str(n), ext=f"md{n}") for n in range(1, 7)]),
+        src("suwa-1", [r(float(n), f"Chapter {n}", ext=f"s{n}") for n in range(1, 6)]),
+    ])
+    known = known_labels(store, uuid)
+    assert {"1", "5", "6"} <= known and "7" not in known and "1.1" not in known
