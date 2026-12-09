@@ -487,16 +487,21 @@ def owned_labels(chapters) -> set[str]:
     return {label for c in chapters if c.downloaded and (label := label_from_number(c.number))}
 
 
-def is_leftover(series, chapter) -> bool:
-    """A wanted chapter row the catalog doesn't expect, on a catalog-managed
-    series: old numbering that will never download."""
+def is_leftover(series, chapter, known: set[str]) -> bool:
+    """A wanted chapter row on a catalog-managed series that no site lists at
+    all (``known``: every label any source lists, decided or not): old
+    numbering that will never download. A chapter a site lists but that
+    isn't confirmed yet (e.g. waiting for a second site) is never one."""
+    from .catalog.labels import label_from_number
+
     return bool(series.catalog_controlled and chapter.monitored and not chapter.excluded
-                and not chapter.downloaded and not chapter.canonical_uuid)
+                and not chapter.downloaded and not chapter.canonical_uuid
+                and label_from_number(chapter.number) not in known)
 
 
 _overview: dict = {"computing": False, "computed_at": None, "series": [], "error": ""}
 _job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "skipped": [], "error": ""}
-JOB_KINDS = ("agree", "control", "leftovers")
+JOB_KINDS = ("agree", "split", "control", "leftovers")
 
 
 async def _library() -> list[dict]:
@@ -516,16 +521,26 @@ async def _library() -> list[dict]:
             Chapter.excluded, Chapter.canonical_uuid))).all()
     from .catalog.labels import label_from_number
 
+    from .catalog.readiness import known_labels
+    from .catalog.service import get_catalog
+
     owned: dict[int, set[str]] = {}
-    leftovers: dict[int, list[str]] = {}
-    controlled = {s.id for s in series if s.catalog_controlled}
+    candidates: dict[int, list[str]] = {}
+    controlled = {s.id: s.catalog_uuid for s in series if s.catalog_controlled}
     for c in chapters:
         if c.downloaded:
             label = label_from_number(c.number)
             if label:
                 owned.setdefault(c.series_id, set()).add(label)
         elif (c.series_id in controlled and c.monitored and not c.excluded and not c.canonical_uuid):
-            leftovers.setdefault(c.series_id, []).append(label_from_number(c.number) or "?")
+            candidates.setdefault(c.series_id, []).append(label_from_number(c.number) or "?")
+    store = get_catalog().store
+    leftovers: dict[int, list[str]] = {}
+    for sid, labels in candidates.items():
+        known = await asyncio.to_thread(known_labels, store, controlled[sid])
+        kept = [label for label in labels if label not in known]
+        if kept:
+            leftovers[sid] = kept
     return [{"id": s.id, "title": s.title, "uuid": s.catalog_uuid, "controlled": bool(s.catalog_controlled),
              "owned": owned.get(s.id, set()), "leftovers": leftovers.get(s.id, [])} for s in series]
 
@@ -541,13 +556,14 @@ def _readiness_rows(library: list[dict]) -> list[dict]:
             r = readiness(store, s["uuid"], owned=s["owned"])
         except Exception as exc:  # noqa: BLE001 — one series never breaks the overview
             r = {"state": "error", "bulk_ok": False, "reasons": [f"{type(exc).__name__}: {exc}"],
-                 "questions": 0, "put_off": 0, "kinds": {}, "agree": None, "downloadable": 0,
-                 "held_parts": 0, "identity": "unknown", "collection": None}
+                 "questions": 0, "put_off": 0, "set_aside": 0, "kinds": {}, "agree": None, "split": None,
+                 "whole": None, "downloadable": 0, "held_parts": 0, "identity": "unknown", "collection": None}
         out.append({
             "id": s["id"], "title": s["title"], "controlled": s["controlled"],
             "leftovers": s["leftovers"], "owned": len(s["owned"]),
-            **{k: r.get(k) for k in ("state", "bulk_ok", "reasons", "questions", "put_off", "kinds",
-                                     "agree", "downloadable", "held_parts", "identity")},
+            **{k: r.get(k) for k in ("state", "bulk_ok", "reasons", "questions", "put_off", "set_aside",
+                                     "kinds", "agree", "split", "whole", "downloadable", "held_parts",
+                                     "identity")},
             "collected": (r.get("collection") or {}).get("outcome"),
         })
     return out
@@ -572,6 +588,22 @@ async def refresh_overview() -> None:
         _overview["computing"] = False
 
 
+async def refresh_row(series_id: int) -> dict | None:
+    """Recompute one series' row (after you answer one of its questions)."""
+    library = [s for s in await _library() if s["id"] == series_id]
+    if not library:
+        return None
+    row = (await asyncio.to_thread(_readiness_rows, library))[0]
+    rows = _overview["series"]
+    for i, existing in enumerate(rows):
+        if existing["id"] == series_id:
+            rows[i] = row
+            break
+    else:
+        rows.append(row)
+    return row
+
+
 def start_overview() -> None:
     if not _overview["computing"]:
         _spawn(refresh_overview())
@@ -590,6 +622,9 @@ def overview() -> dict:
         "put_off": sum(r["put_off"] or 0 for r in rows),
         "ready_to_switch": sum(1 for r in rows if r["bulk_ok"] and not r["controlled"]),
         "agree_series": sum(1 for r in rows if r["agree"]),
+        "split_series": sum(1 for r in rows if r.get("split")),
+        "whole_series": sum(1 for r in rows if r.get("whole")),
+        "set_aside": sum(r.get("set_aside") or 0 for r in rows),
         "leftovers": sum(len(r["leftovers"]) for r in rows),
     }
     return {"computing": _overview["computing"], "computed_at": _overview["computed_at"],
@@ -621,7 +656,7 @@ async def _run_job(kind: str, items: list) -> None:
         for item in items:
             sid = item["series_id"] if isinstance(item, dict) else int(item)
             try:
-                problem = await {"agree": _bulk_agree, "control": _bulk_control,
+                problem = await {"agree": _bulk_agree, "split": _bulk_split, "control": _bulk_control,
                                  "leftovers": _bulk_leftovers}[kind](sid, item)
             except Exception as exc:  # noqa: BLE001
                 problem = f"{type(exc).__name__}: {exc}"
@@ -646,10 +681,10 @@ async def _series_uuid(series_id: int) -> str | None:
         return series.catalog_uuid if series is not None else None
 
 
-async def _bulk_agree(series_id: int, item) -> str | None:
-    """Accept "all sites agree" for one series, only if it is still exactly
-    what the preview showed."""
-    from .catalog.review import AGREE_KEY, ReviewError
+async def _bulk_pattern(series_id: int, item, key: str) -> str | None:
+    """Accept one pattern question for one series, only if it is still
+    exactly what the preview showed."""
+    from .catalog.review import ReviewError
     from .catalog.service import get_catalog
 
     uuid = await _series_uuid(series_id)
@@ -657,10 +692,24 @@ async def _bulk_agree(series_id: int, item) -> str | None:
         return "not in the catalog"
     expected = item.get("expected") if isinstance(item, dict) else None
     try:
-        await get_catalog().decide_pattern(uuid, AGREE_KEY, True, expected)
+        await get_catalog().decide_pattern(uuid, key, True, expected)
     except ReviewError as exc:
         return str(exc)
     return None
+
+
+async def _bulk_agree(series_id: int, item) -> str | None:
+    """Accept "all sites agree" for one series."""
+    from .catalog.review import AGREE_KEY
+
+    return await _bulk_pattern(series_id, item, AGREE_KEY)
+
+
+async def _bulk_split(series_id: int, item) -> str | None:
+    """Accept "chapters released in parts" for one series."""
+    from .catalog.review import SPLIT_KEY
+
+    return await _bulk_pattern(series_id, item, SPLIT_KEY)
 
 
 async def _bulk_control(series_id: int, item) -> str | None:
@@ -715,9 +764,13 @@ async def _bulk_leftovers(series_id: int, item) -> str | None:
         async with session_scope() as session:
             series = await session.scalar(
                 select(Series).where(Series.id == series_id).options(selectinload(Series.chapters)))
-            if series is None:
+            if series is None or not series.catalog_uuid:
                 return "series not found"
-            rows = [c for c in series.chapters if is_leftover(series, c)]
+            from .catalog.readiness import known_labels
+            from .catalog.service import get_catalog
+
+            known = await asyncio.to_thread(known_labels, get_catalog().store, series.catalog_uuid)
+            rows = [c for c in series.chapters if is_leftover(series, c, known)]
             if not rows:
                 return "nothing left over"
             for c in rows:

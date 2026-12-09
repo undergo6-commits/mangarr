@@ -24,6 +24,10 @@ interface SeriesRow {
   put_off: number;
   kinds: Record<string, number>;
   agree: { count: number; chapters: number; sources: number } | null;
+  split: { count: number; chapters: number } | null;
+  whole: { key: string; count: number; chapters: number; sites: number; sentence: string;
+    answers: { accept: string; reject: string } } | null;
+  set_aside: number;
   downloadable: number;
   held_parts: number;
   identity: string;
@@ -53,6 +57,9 @@ interface Overview {
     put_off: number;
     ready_to_switch: number;
     agree_series: number;
+    split_series: number;
+    whole_series: number;
+    set_aside: number;
     leftovers: number;
   };
   series: SeriesRow[];
@@ -71,6 +78,7 @@ const STATE_LABEL: Record<State, string> = {
 
 const JOB_LABEL: Record<string, string> = {
   agree: "Confirming chapters where the sites agree",
+  split: "Matching chapters released in parts",
   control: "Letting the catalog decide",
   leftovers: "Stopping leftover chapters",
 };
@@ -85,7 +93,7 @@ const KIND_LABEL: Record<string, string> = {
   unplaced: "couldn't place",
 };
 
-type Step = "agree" | "control" | "leftovers" | null;
+type Step = "agree" | "split" | "control" | "leftovers" | null;
 
 export default function Catalog() {
   const queryClient = useQueryClient();
@@ -107,6 +115,25 @@ export default function Catalog() {
       queryClient.invalidateQueries({ queryKey: ["catalog-overview"] });
     },
   });
+  const [answering, setAnswering] = useState<number | null>(null);
+  const answer = useMutation({
+    mutationFn: async (p: { row: SeriesRow; choice: "accept" | "reject" | "later" }) => {
+      setAnswering(p.row.id);
+      const q = p.row.whole!;
+      if (p.choice === "later") {
+        await api.post(`/catalog/series/${p.row.id}/defer`, { key: q.key, deferred: true });
+      } else {
+        await api.post(`/catalog/series/${p.row.id}/review`,
+          { key: q.key, accept: p.choice === "accept", expected_count: q.count });
+      }
+      return api.post<SeriesRow>(`/catalog/overview/series/${p.row.id}`);
+    },
+    onSettled: () => {
+      setAnswering(null);
+      queryClient.invalidateQueries({ queryKey: ["catalog-overview"] });
+    },
+  });
+  const [wholeShown, setWholeShown] = useState(20);
   const [step, setStep] = useState<Step>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [filter, setFilter] = useState<State | "managed" | "all">("needs_review");
@@ -115,6 +142,7 @@ export default function Catalog() {
   const rows = data?.series ?? [];
   const candidates = useMemo(() => ({
     agree: rows.filter((r) => r.agree),
+    split: rows.filter((r) => r.split),
     control: rows.filter((r) => r.bulk_ok && !r.controlled),
     leftovers: rows.filter((r) => r.leftovers.length > 0),
   }), [rows]);
@@ -137,6 +165,9 @@ export default function Catalog() {
     if (step === "agree") {
       bulk.mutate({ kind: "agree", items: candidates.agree.filter((r) => picked.has(r.id))
         .map((r) => ({ series_id: r.id, expected: r.agree!.count })) });
+    } else if (step === "split") {
+      bulk.mutate({ kind: "split", items: candidates.split.filter((r) => picked.has(r.id))
+        .map((r) => ({ series_id: r.id, expected: r.split!.count })) });
     } else if (step) {
       bulk.mutate({ kind: step, items: candidates[step].filter((r) => picked.has(r.id)).map((r) => r.id) });
     }
@@ -146,6 +177,7 @@ export default function Catalog() {
     .filter((r) => filter === "all" || (filter === "managed" ? r.controlled : r.state === filter))
     .sort((a, b) => b.questions - a.questions || a.title.localeCompare(b.title));
   const t = data?.totals;
+  const wholeRows = rows.filter((r) => r.whole).sort((a, b) => a.title.localeCompare(b.title));
   const job = data?.job;
   const busy = bulk.isPending || !!job?.running;
 
@@ -157,7 +189,7 @@ export default function Catalog() {
         </button>
       </Toolbar>
       <div className="content">
-        <ErrorNotice error={error || refresh.error || bulk.error} />
+        <ErrorNotice error={error || refresh.error || bulk.error || answer.error} />
         <p className="section-hint" style={{ marginTop: 0 }}>
           The catalog compares what every site lists, so Mangarr downloads the right chapter even when sites
           number them differently. This page shows how far along your library is and does the big steps in one
@@ -174,7 +206,8 @@ export default function Catalog() {
               <div><span>Ready</span><strong>{(t!.states.ready ?? 0).toLocaleString()}</strong>
                 <small>{t!.managed.toLocaleString()} managed by the catalog</small></div>
               <div><span>Need your decision</span><strong>{(t!.states.needs_review ?? 0).toLocaleString()}</strong>
-                <small>{t!.questions.toLocaleString()} questions{t!.put_off ? ` · ${t!.put_off} put off` : ""}</small></div>
+                <small>{t!.questions.toLocaleString()} questions{t!.put_off ? ` · ${t!.put_off} put off` : ""}
+                  {t!.set_aside ? ` · ${t!.set_aside.toLocaleString()} unclear parts set aside` : ""}</small></div>
               <div><span>Not checked / not enough info</span>
                 <strong>{((t!.states.not_checked ?? 0) + (t!.states.update_needed ?? 0) + (t!.states.insufficient ?? 0)).toLocaleString()}</strong>
                 <small>run Analyze in Settings → Catalog</small></div>
@@ -209,17 +242,55 @@ export default function Catalog() {
                 count={candidates.agree.length} busy={busy} active={step === "agree"}
                 onPreview={() => open(step === "agree" ? null : "agree")} />
               <StepRow
-                n={2} title="Let the catalog decide for ready series"
+                n={2} title="Match chapters released in parts"
+                text={`${candidates.split.length} series have sites that release some chapters in parts (like
+                  12.1, 12.2). Matching them makes each part count toward its chapter. Mangarr still prefers a
+                  whole copy when one exists; parts whose numbering doesn't say which part they are are set
+                  aside when the chapter is available whole.`}
+                count={candidates.split.length} busy={busy} active={step === "split"}
+                onPreview={() => open(step === "split" ? null : "split")} />
+              <div style={{ padding: "8px 0", borderTop: "1px solid var(--border)" }}>
+                <strong>3. Whole chapter or only part 1?</strong>
+                <br /><span className="section-hint">
+                  {wholeRows.length} series have sites that list a chapter as one release while other sites
+                  release it in parts. Only you can tell if the single copy is the whole chapter. Answer here, one
+                  series at a time; "Not sure" puts it off without deciding anything.
+                </span>
+                {wholeRows.slice(0, wholeShown).map((r) => (
+                  <div key={r.id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap",
+                    padding: "6px 0 6px 16px" }}>
+                    <span style={{ flex: "1 1 420px" }}>
+                      <Link to={`/series/${r.id}?sources`}>{r.title}</Link>: {r.whole!.sentence}
+                    </span>
+                    <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button className="btn primary" disabled={answer.isPending}
+                        onClick={() => answer.mutate({ row: r, choice: "accept" })}>{r.whole!.answers.accept}</button>
+                      <button className="btn" disabled={answer.isPending}
+                        onClick={() => answer.mutate({ row: r, choice: "reject" })}>{r.whole!.answers.reject}</button>
+                      <button className="btn" disabled={answer.isPending}
+                        onClick={() => answer.mutate({ row: r, choice: "later" })}>Not sure — decide later</button>
+                      {answering === r.id && <span className="section-hint">saving…</span>}
+                    </span>
+                  </div>
+                ))}
+                {wholeRows.length > wholeShown && (
+                  <button className="btn" onClick={() => setWholeShown(wholeShown + 20)}>
+                    Show more ({wholeRows.length - wholeShown} left)</button>
+                )}
+              </div>
+              <StepRow
+                n={4} title="Let the catalog decide for ready series"
                 text={`${candidates.control.length} series are fully ready: nothing open, nothing waiting for a
                   whole release. Their downloads will follow the confirmed chapters only. "Go back to Mangarr's
                   rules" in a series undoes it; nothing downloaded is touched.`}
                 count={candidates.control.length} busy={busy} active={step === "control"}
                 onPreview={() => open(step === "control" ? null : "control")} />
               <StepRow
-                n={3} title="Stop wanting leftover chapters"
+                n={5} title="Stop wanting leftover chapters"
                 text={`${t!.leftovers} wanted chapters in ${candidates.leftovers.length} catalog-managed series
-                  are old numbering the catalog doesn't expect, so they will never download. They are excluded,
-                  not deleted.`}
+                  aren't listed by any site (usually old numbering like 1.1), so they will never download. They
+                  are excluded, not deleted, and can be included again on the series page. Chapters a site lists
+                  but that aren't confirmed yet are never included here.`}
                 count={candidates.leftovers.length} busy={busy} active={step === "leftovers"}
                 onPreview={() => open(step === "leftovers" ? null : "leftovers")} />
 
@@ -231,6 +302,7 @@ export default function Catalog() {
                     <button className="btn" onClick={() => setPicked(new Set())}>Pick none</button>
                     <button className="btn primary" disabled={busy || picked.size === 0} onClick={apply}>
                       {step === "agree" ? `Confirm for ${picked.size} series`
+                        : step === "split" ? `Match parts for ${picked.size} series`
                         : step === "control" ? `Let the catalog decide for ${picked.size} series`
                         : `Stop wanting leftovers in ${picked.size} series`}
                     </button>
@@ -246,6 +318,7 @@ export default function Catalog() {
                         <th style={{ width: 36 }} />
                         <th>Series</th>
                         {step === "agree" && <><th style={{ width: 100 }}>Chapters</th><th style={{ width: 80 }}>Sites</th></>}
+                        {step === "split" && <th style={{ width: 160 }}>Chapters in parts</th>}
                         {step === "control" && <th style={{ width: 160 }}>Can download</th>}
                         {step === "leftovers" && <th>Chapters it stops wanting</th>}
                       </tr></thead>
@@ -255,6 +328,7 @@ export default function Catalog() {
                             <td><input type="checkbox" checked={picked.has(r.id)} onChange={() => toggle(r.id)} /></td>
                             <td><Link to={`/series/${r.id}?sources`}>{r.title}</Link></td>
                             {step === "agree" && <><td>{r.agree!.chapters}</td><td>{r.agree!.sources}</td></>}
+                            {step === "split" && <td>{r.split!.chapters}</td>}
                             {step === "control" && <td>{r.downloadable} chapters</td>}
                             {step === "leftovers" && <td>{r.leftovers.slice(0, 12).join(", ")}{r.leftovers.length > 12 ? "…" : ""}</td>}
                           </tr>

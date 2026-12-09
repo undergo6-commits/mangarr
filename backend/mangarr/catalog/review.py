@@ -19,7 +19,10 @@ RELATIONS = ("exact", "offset", "split_part", "combined", "partial", "extra")
 NAMESPACES = ("mangaupdates", "anilist", "mangabaka", "myanimelist", "kitsu", "animeplanet")
 
 
-WHOLE_PREFIX = "whole|"  # grouped "whole chapter or only part 1?" per source
+WHOLE_PREFIX = "whole|"  # grouped "whole chapter or only part 1?": whole|all (or whole|<ps> per source)
+WHOLE_ALL = "all"
+# a part whose position is unclear is set aside (not asked) when its chapter is available whole
+UNCLEAR_PART = ("doesn't say which part", "claim part")
 LONELY_WAIT = timedelta(days=14)  # a chapter only one source lists waits this long for a second source
 
 
@@ -172,7 +175,7 @@ def attention(store: CatalogStore, series_uuid: str, *, owned: set[str] | None =
         shown = ", ".join(f"{c} ({parts[c]} parts)" for c in chapters[:6]) + ("…" if len(chapters) > 6 else "")
         ex = sorted(split, key=lambda r: (sort_key(r["label"]), r["part_index"] or 0))[0]
         items.append({
-            "key": SPLIT_KEY, "kind": "split", "count": len(split),
+            "key": SPLIT_KEY, "kind": "split", "count": len(split), "chapters": len(chapters),
             "sentence": (f"Some sources release chapter{'s' if len(chapters) != 1 else ''} {shown} in parts. "
                          f"For example, {_short(ex['display_name'] or ex['provider_key'])}'s “{_text(ex)}” is "
                          f"part {ex['part_index']} of chapter {ex['label']}. Match the parts that way?"),
@@ -213,24 +216,27 @@ def attention(store: CatalogStore, series_uuid: str, *, owned: set[str] | None =
                          f"the other {answered - 1} sources still don't after two weeks. Keep it?"),
         })
 
-    wholes: dict[int, list] = defaultdict(list)
-    for u in unresolved:
-        if "whole chapter or only part 1" in u["reason"] and _whole_label(u["parsed_number"]):
-            wholes[u["ps_id"]].append(u)
-    for ps_id, group in wholes.items():
-        name = _short(group[0]["display_name"] or group[0]["provider_key"])
-        labels = sorted({_whole_label(u["parsed_number"]) for u in group}, key=sort_key)
+    # one question per series: "are the single copies the whole chapters?"
+    wholes = [u for u in unresolved
+              if "whole chapter or only part 1" in u["reason"] and _whole_label(u["parsed_number"])]
+    whole_labels = {_whole_label(u["parsed_number"]) for u in wholes}
+    if wholes:
+        names = sorted({_short(u["display_name"] or u["provider_key"]) for u in wholes})
+        labels = sorted(whole_labels, key=sort_key)
         shown = ", ".join(labels[:8]) + ("…" if len(labels) > 8 else "")
+        sites = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
         items.append({
-            "key": f"{WHOLE_PREFIX}{ps_id}", "kind": "whole_or_part", "count": len(group),
-            "chapters": len(labels),
-            "sentence": (f"{name} lists {len(labels)} chapter{'s' if len(labels) != 1 else ''} as a single "
-                         f"release each ({shown}), but other sources release "
-                         f"{'them' if len(labels) != 1 else 'it'} in parts. Are {name}'s copies the whole "
-                         "chapters?"),
+            "key": f"{WHOLE_PREFIX}{WHOLE_ALL}", "kind": "whole_or_part", "count": len(wholes),
+            "chapters": len(labels), "sites": len(names),
+            "sentence": (f"{sites} list{'s' if len(names) == 1 else ''} {len(labels)} "
+                         f"chapter{'s' if len(labels) != 1 else ''} as a single release each ({shown}), "
+                         "while other sites release them in parts. Are the single copies the whole chapters?"),
             "answers": {"accept": "Yes, whole chapters", "reject": "No, only part 1"},
         })
-    grouped = {u["release_id"] for g in wholes.values() for u in g}
+    grouped = {u["release_id"] for u in wholes}
+    # chapters available whole: a part whose position is unclear isn't needed for them
+    whole_labels |= {r["label"] for r in rows
+                     if r["relation"] in ("exact", "offset") and r["state"] != "rejected"}
 
     for u in unresolved:
         if u["release_id"] in grouped:
@@ -244,9 +250,14 @@ def attention(store: CatalogStore, series_uuid: str, *, owned: set[str] | None =
         sentence = (f"{name} lists “{_text(u)}”, but other sources release chapter {guess} in parts. "
                     "Is this the whole chapter, or only part 1?" if part_hint
                     else f"{name}'s “{_text(u)}” couldn't be placed: {u['reason']}.")
+        unclear_part = any(t in u["reason"] for t in UNCLEAR_PART)
+        set_aside = unclear_part and guess in whole_labels
+        if set_aside:
+            sentence = (f"{name}'s “{_text(u)}” is one part of chapter {guess}, but its numbering doesn't say "
+                        f"which part. Set aside: chapter {guess} is available whole.")
         items.append({
             "key": f"release|{u['release_id']}", "kind": "unplaced", "release_id": u["release_id"],
-            "label": guess, "part_hint": part_hint, "sentence": sentence,
+            "label": guess, "part_hint": part_hint, "sentence": sentence, "set_aside": set_aside,
         })
     for item in items:
         item["deferred"] = item["key"] in deferred
@@ -258,18 +269,19 @@ def patterns(store: CatalogStore, series_uuid: str) -> list[dict]:
     return [i for i in attention(store, series_uuid) if i["kind"] in ("agree", "offset", "split", "combined")]
 
 
-def decide_whole(store: CatalogStore, series_uuid: str, ps_id: int, whole: bool,
+def decide_whole(store: CatalogStore, series_uuid: str, ps_id: int | None, whole: bool,
                  expected_count: int | None = None) -> dict:
-    """Answer the grouped "whole chapter or only part 1?" question for one
-    source: every such release becomes the whole chapter, or its part 1."""
+    """Answer the grouped "whole chapter or only part 1?" question, for one
+    source or (ps_id None) every source: each such release becomes the
+    whole chapter, or its part 1."""
     with store.write() as conn:
         series_uuid = store.resolve_uuid(conn, series_uuid)
         rows = [u for u in conn.execute(
             "SELECT u.reason, r.id AS release_id, r.parsed_number FROM catalog_unresolved u"
             " JOIN catalog_releases r ON r.id=u.release_id"
             " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id"
-            " WHERE ps.series_uuid=? AND ps.id=? AND ps.active=1 AND r.listed=1",
-            (series_uuid, ps_id)).fetchall()
+            " WHERE ps.series_uuid=? AND (? IS NULL OR ps.id=?) AND ps.active=1 AND r.listed=1",
+            (series_uuid, ps_id, ps_id)).fetchall()
             if "whole chapter or only part 1" in u["reason"] and _whole_label(u["parsed_number"])]
         if not rows:
             raise ReviewError("nothing left to decide for this question (it may have changed)")
@@ -292,7 +304,7 @@ def decide_whole(store: CatalogStore, series_uuid: str, ps_id: int, whole: bool,
                 " VALUES (?, ?, ?, ?, 'confirmed', 'manual', ?, 'manual', ?, ?)",
                 (u["release_id"], cid, relation, part,
                  json.dumps({"reason": "whole chapter" if whole else "part 1 only"}), now, now))
-        key = f"{WHOLE_PREFIX}{ps_id}"
+        key = f"{WHOLE_PREFIX}{WHOLE_ALL if ps_id is None else ps_id}"
         _log(conn, series_uuid, "pattern", key, "accept" if whole else "reject",
              after={"releases": [u["release_id"] for u in rows], "count": len(rows),
                     "as": "whole" if whole else "part 1"})
@@ -303,8 +315,9 @@ def decide_whole(store: CatalogStore, series_uuid: str, ps_id: int, whole: bool,
 def decide_pattern(store: CatalogStore, series_uuid: str, key: str, accept: bool,
                    expected_count: int | None = None) -> dict:
     if key.startswith(WHOLE_PREFIX):
+        rest = key[len(WHOLE_PREFIX):]
         try:
-            ps_id = int(key[len(WHOLE_PREFIX):])
+            ps_id = None if rest == WHOLE_ALL else int(rest)
         except ValueError:
             raise ReviewError("unknown question") from None
         return decide_whole(store, series_uuid, ps_id, accept, expected_count)

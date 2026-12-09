@@ -73,6 +73,7 @@ interface Item {
   label?: string | null;
   part_hint?: boolean;
   deferred?: boolean;
+  set_aside?: boolean;
   answers?: { accept: string; reject: string };
 }
 
@@ -177,8 +178,10 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
     shortSourceName(data?.columns?.find((c) => c.provider === provider)?.name ?? provider);
   const allItems = review.data?.items ?? [];
   // put-off questions ("Not sure — decide later") are listed after the rest
-  const items = allItems.filter((it) => !it.deferred);
+  const items = allItems.filter((it) => !it.deferred && !it.set_aside);
   const putOff = allItems.filter((it) => it.deferred);
+  // parts whose numbering doesn't say which part they are, for chapters available whole
+  const setAside = allItems.filter((it) => it.set_aside && !it.deferred);
   const history = review.data?.history ?? [];
   const defer = useMutation({
     mutationFn: (p: { key: string; deferred: boolean }) => api.post(`/catalog/series/${seriesId}/defer`, p),
@@ -337,6 +340,20 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
             </div>
           ))}
           {defer.isError && <ErrorNotice error={defer.error} />}
+          {setAside.length > 0 && (
+            <details style={{ marginTop: 8 }}>
+              <summary>Parts not needed ({setAside.length})</summary>
+              <p className="section-hint">These parts' numbering doesn't say which part they are, and their
+                chapters are available whole, so they aren't asked about or used. You can still place one.</p>
+              {setAside.map((it) => (
+                <div key={it.key} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap",
+                  padding: "4px 0" }}>
+                  <span style={{ flex: "1 1 420px" }} className="section-hint">{it.sentence}</span>
+                  <button className="btn" disabled={busy} onClick={() => ignore(it.release_id!)}>Ignore it</button>
+                </div>
+              ))}
+            </details>
+          )}
         </div>
       )}
 

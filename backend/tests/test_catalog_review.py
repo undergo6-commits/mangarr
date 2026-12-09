@@ -184,3 +184,28 @@ def test_whole_copies_can_be_part_one(tmp_path):
             "SELECT m.relation, m.part_index FROM catalog_mappings m JOIN catalog_releases r ON r.id=m.release_id"
             " WHERE r.external_release_id LIKE 'w%'")}
     assert parts == {("split_part", 1)}
+
+
+def test_whole_question_is_one_per_series_and_unclear_parts_are_set_aside(tmp_path):
+    from mangarr.catalog.readiness import readiness, record_collection
+
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    uuid = record(store, SeriesRef(1, title="W", mangaupdates_id=5), [
+        src("three", [r(5 + p / 10, raw=f"5.{p}", ext=f"t{p}") for p in (1, 2, 3)]),
+        src("two", [r(5 + p / 10, raw=f"5.{p}", ext=f"o{p}") for p in (1, 2)]),
+        src("wholeA", [r(5.0, raw="5", ext="wa")]),
+        src("wholeB", [r(5.0, raw="5", ext="wb")]),
+    ])
+    items = review.attention(store, uuid)
+    whole = [i for i in items if i["kind"] == "whole_or_part"]
+    assert len(whole) == 1 and whole[0]["key"] == "whole|all" and whole[0]["sites"] == 2
+    unclear = [i for i in items if i["kind"] == "unplaced"]
+    assert unclear and all(i["set_aside"] for i in unclear)  # chapter 5 is available whole
+    record_collection(store, uuid, "complete", 4, 4)
+    state = readiness(store, uuid)
+    assert state["set_aside"] == len(unclear) and state["whole"]["key"] == "whole|all"
+    assert state["split"]["chapters"] == 1
+    # answering for every site at once
+    review.decide_pattern(store, uuid, "whole|all", accept=True, expected_count=2)
+    assert not [i for i in review.attention(store, uuid) if i["kind"] == "whole_or_part"]

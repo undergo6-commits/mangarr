@@ -237,9 +237,18 @@ async def refresh_library_overview():
     return catalog_bridge.overview()
 
 
+@router.post("/overview/series/{series_id}")
+async def refresh_overview_row(series_id: int):
+    """Recompute one series' row (after answering one of its questions)."""
+    row = await catalog_bridge.refresh_row(series_id)
+    if row is None:
+        raise HTTPException(404, "Series not in the catalog")
+    return row
+
+
 class BulkIn(BaseModel):
-    kind: str  # agree | control | leftovers
-    # agree: [{"series_id": 1, "expected": 80}]; control / leftovers: [1, 2, 3]
+    kind: str  # agree | split | control | leftovers
+    # agree / split: [{"series_id": 1, "expected": 80}]; control / leftovers: [1, 2, 3]
     items: list
 
 
@@ -259,7 +268,7 @@ async def start_bulk(body: BulkIn):
     if not body.items:
         raise HTTPException(422, "Pick at least one series")
     try:
-        if body.kind == "agree":
+        if body.kind in ("agree", "split"):
             items = [{"series_id": int(i["series_id"]), "expected": int(i["expected"])} for i in body.items]
         else:
             items = [int(i) for i in body.items]
