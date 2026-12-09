@@ -10,6 +10,7 @@ from mangarr import catalog_bridge
 from mangarr.api.series import ensure_series_folder
 from mangarr.api.system import delete_root_folder
 from mangarr.models import RootFolder, Series
+from tests.test_not_source_failures import db_session  # noqa: F401 (fixture)
 
 
 async def _series(db_session, root_path, folder="Horror RPG Maker Survival Story"):
