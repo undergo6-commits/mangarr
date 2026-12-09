@@ -9,6 +9,7 @@ const items: { to: string; label: string; icon: IconName }[] = [
   { to: "/", label: "Library", icon: "library" },
   { to: "/add", label: "Add New", icon: "add" },
   { to: "/calendar", label: "Calendar", icon: "calendar" },
+  { to: "/catalog", label: "Catalog", icon: "bookmark" },
   { to: "/activity", label: "Activity", icon: "activity" },
   { to: "/wanted", label: "Wanted", icon: "wanted" },
   { to: "/issues", label: "Issues", icon: "warning" },

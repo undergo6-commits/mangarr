@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,8 @@ from mangarr.catalog import queries, review
 from mangarr.catalog.observations import SeriesRef, record
 from mangarr.catalog.store import CatalogStore
 from tests.test_catalog_reconcile import TITLES, cells_by_row, r, src
+
+LATER = datetime.now(timezone.utc) + timedelta(days=15)  # past the wait for a second source
 
 
 def store_with_offset(tmp_path: Path):
@@ -115,14 +118,18 @@ def test_agreeing_sources_are_one_question_and_lonely_chapters_are_asked_about(t
     lists = [src(k, [r(float(n), raw=str(n), ext=f"{k}{n}") for n in (1, 2, 3)]) for k in ("a", "b", "c")]
     lists[2].releases.append(r(2.5, "Chapter 2.5", ext="c25"))
     uuid = record(store, SeriesRef(1, title="A"), lists)
-    items = review.attention(store, uuid)
+    # a chapter only one source lists first waits for a second source
+    assert [i["kind"] for i in review.attention(store, uuid)] == ["agree"]
+    # after two weeks it's asked about, unless you already have it
+    assert [i["kind"] for i in review.attention(store, uuid, now=LATER, owned={"2.5"})] == ["agree"]
+    items = review.attention(store, uuid, now=LATER, owned={"1"})
     kinds = [i["kind"] for i in items]
     assert kinds == ["agree", "lonely"]
     assert "3 sources agree on 3 chapters" in items[0]["sentence"]
     assert "Only c lists chapter 2.5" in items[1]["sentence"]
     review.decide_pattern(store, uuid, review.AGREE_KEY, accept=True, expected_count=items[0]["count"])
     review.reject_release(store, items[1]["release_id"])  # "Ignore"
-    assert review.attention(store, uuid) == []
+    assert review.attention(store, uuid, now=LATER) == []
 
 
 def test_kept_lonely_chapter_stops_asking(tmp_path):
@@ -131,6 +138,49 @@ def test_kept_lonely_chapter_stops_asking(tmp_path):
     lists = [src(k, [r(1.0, raw="1", ext=f"{k}1")]) for k in ("a", "b", "c")]
     lists[0].releases.append(r(1.5, "Chapter 1.5", ext="a15"))
     uuid = record(store, SeriesRef(1, title="A"), lists)
-    lonely = next(i for i in review.attention(store, uuid) if i["kind"] == "lonely")
+    lonely = next(i for i in review.attention(store, uuid, now=LATER) if i["kind"] == "lonely")
     review.map_release(store, lonely["release_id"], [{"label": lonely["label"]}])  # "Keep"
-    assert all(i["kind"] != "lonely" for i in review.attention(store, uuid))
+    assert all(i["kind"] != "lonely" for i in review.attention(store, uuid, now=LATER))
+
+
+
+def test_whole_copies_are_one_question_per_source(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    uuid = record(store, SeriesRef(1, title="W"), [
+        src("splitter", [r(n + p / 10, raw=f"{n}.{p}", ext=f"s{n}{p}") for n in (1, 2, 3) for p in (1, 2)]),
+        src("whole", [r(float(n), raw=str(n), ext=f"w{n}") for n in (1, 2, 3)]),
+    ])
+    items = review.attention(store, uuid)
+    whole = [i for i in items if i["kind"] == "whole_or_part"]
+    assert len(whole) == 1 and whole[0]["count"] == 3 and whole[0]["chapters"] == 3
+    assert not [i for i in items if i["kind"] == "unplaced"]
+    # "Not sure — decide later": still listed, marked put off
+    review.set_deferred(store, uuid, whole[0]["key"], True)
+    assert next(i for i in review.attention(store, uuid) if i["kind"] == "whole_or_part")["deferred"]
+    review.set_deferred(store, uuid, whole[0]["key"], False)
+    review.decide_pattern(store, uuid, whole[0]["key"], accept=True, expected_count=3)
+    assert not [i for i in review.attention(store, uuid) if i["kind"] == "whole_or_part"]
+    with store.read() as conn:
+        rel = {row[0] for row in conn.execute(
+            "SELECT m.relation FROM catalog_mappings m JOIN catalog_releases r ON r.id=m.release_id"
+            " WHERE r.external_release_id LIKE 'w%' AND m.state='confirmed' AND m.decided_by='manual'")}
+    assert rel == {"exact"}
+
+
+def test_whole_copies_can_be_part_one(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    uuid = record(store, SeriesRef(1, title="W"), [
+        src("splitter", [r(n + p / 10, raw=f"{n}.{p}", ext=f"s{n}{p}") for n in (1, 2) for p in (1, 2)]),
+        src("whole", [r(float(n), raw=str(n), ext=f"w{n}") for n in (1, 2)]),
+    ])
+    key = next(i["key"] for i in review.attention(store, uuid) if i["kind"] == "whole_or_part")
+    with pytest.raises(review.ReviewError):
+        review.decide_pattern(store, uuid, key, accept=False, expected_count=5)
+    review.decide_pattern(store, uuid, key, accept=False)
+    with store.read() as conn:
+        parts = {(row[0], row[1]) for row in conn.execute(
+            "SELECT m.relation, m.part_index FROM catalog_mappings m JOIN catalog_releases r ON r.id=m.release_id"
+            " WHERE r.external_release_id LIKE 'w%'")}
+    assert parts == {("split_part", 1)}

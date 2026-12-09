@@ -182,10 +182,90 @@ async def _linked_series(session: AsyncSession, series_id: int) -> tuple[Series,
 @router.get("/series/{series_id}/review")
 async def series_review(series_id: int, session: AsyncSession = Depends(get_session)):
     """Open proposals grouped by source and pattern, and recent decisions."""
-    _, series_uuid = await _linked_series(session, series_id)
+    series, series_uuid = await _linked_series(session, series_id)
     catalog = get_catalog()
-    return {"items": await catalog.attention(series_uuid),
+    return {"items": await catalog.attention(series_uuid, await _owned(session, series)),
             "history": await catalog.history(series_uuid)}
+
+
+async def _owned(session: AsyncSession, series: Series) -> set[str]:
+    from ..models import Chapter
+
+    numbers = (await session.scalars(select(Chapter.number).where(
+        Chapter.series_id == series.id, Chapter.downloaded.is_(True)))).all()
+    from ..catalog.labels import label_from_number
+
+    return {label for n in numbers if (label := label_from_number(n))}
+
+
+class DeferIn(BaseModel):
+    key: str
+    deferred: bool = True
+
+
+@router.post("/series/{series_id}/defer")
+async def defer_question(series_id: int, body: DeferIn, session: AsyncSession = Depends(get_session)):
+    """"Not sure — decide later": the question stays, put off, and stops
+    blocking readiness. Nothing is decided."""
+    _, series_uuid = await _linked_series(session, series_id)
+    return await get_catalog().set_deferred(series_uuid, body.key, body.deferred)
+
+
+# ----------------------------------------------------- library (Batch 3)
+
+@router.get("/overview")
+async def library_overview(summary: bool = False):
+    """Readiness of every linked series, worked out in the background; the
+    last result is returned while a new one is computed. ``summary``: totals
+    only (for badges and banners)."""
+    if _overview_stale():
+        catalog_bridge.start_overview()
+    data = catalog_bridge.overview()
+    if summary:
+        data.pop("series")
+    return data
+
+
+def _overview_stale() -> bool:
+    data = catalog_bridge.overview()
+    return data["computed_at"] is None and not data["computing"]
+
+
+@router.post("/overview/refresh")
+async def refresh_library_overview():
+    catalog_bridge.start_overview()
+    return catalog_bridge.overview()
+
+
+class BulkIn(BaseModel):
+    kind: str  # agree | control | leftovers
+    # agree: [{"series_id": 1, "expected": 80}]; control / leftovers: [1, 2, 3]
+    items: list
+
+
+@router.get("/bulk")
+async def bulk_progress():
+    return catalog_bridge.job_progress()
+
+
+@router.post("/bulk")
+async def start_bulk(body: BulkIn):
+    """Apply one action to the series you picked in its preview. agree:
+    accept where all sites agree (only if unchanged since the preview);
+    control: let the catalog decide (fully ready series only); leftovers:
+    stop wanting chapter rows the catalog doesn't expect."""
+    if catalog_bridge.job_progress()["running"]:
+        raise HTTPException(409, "Another bulk action is still running")
+    if not body.items:
+        raise HTTPException(422, "Pick at least one series")
+    try:
+        if body.kind == "agree":
+            items = [{"series_id": int(i["series_id"]), "expected": int(i["expected"])} for i in body.items]
+        else:
+            items = [int(i) for i in body.items]
+        return catalog_bridge.start_job(body.kind, items)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, f"Bad request: {exc}") from None
 
 
 @router.post("/series/{series_id}/review")
@@ -265,7 +345,7 @@ async def _readiness(session: AsyncSession, series: Series) -> dict:
     from sqlalchemy.orm import selectinload
 
     try:
-        data = await get_catalog().readiness(series.catalog_uuid)
+        data = await get_catalog().readiness(series.catalog_uuid, await _owned(session, series))
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"Catalog unavailable: {type(exc).__name__}: {exc}") from None
     loaded = await session.scalar(

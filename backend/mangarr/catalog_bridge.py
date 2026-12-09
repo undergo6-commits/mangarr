@@ -476,3 +476,258 @@ async def install_problem(series, chapter, source: str, release_id: str) -> str 
     if chapter.canonical_uuid != plan.chapters[label].uuid:
         return f"{CATALOG_HOLD}: the catalog now maps this release to chapter {label}; review it in Chapter sources"
     return None
+
+
+# ------------------------------------------------- Batch 3: library overview
+
+def owned_labels(chapters) -> set[str]:
+    """Chapter labels you have a file for (what "missing" is measured against)."""
+    from .catalog.labels import label_from_number
+
+    return {label for c in chapters if c.downloaded and (label := label_from_number(c.number))}
+
+
+def is_leftover(series, chapter) -> bool:
+    """A wanted chapter row the catalog doesn't expect, on a catalog-managed
+    series: old numbering that will never download."""
+    return bool(series.catalog_controlled and chapter.monitored and not chapter.excluded
+                and not chapter.downloaded and not chapter.canonical_uuid)
+
+
+_overview: dict = {"computing": False, "computed_at": None, "series": [], "error": ""}
+_job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "skipped": [], "error": ""}
+JOB_KINDS = ("agree", "control", "leftovers")
+
+
+async def _library() -> list[dict]:
+    """Every linked series with what the operational side knows about it."""
+    from sqlalchemy import select
+
+    from .db import session_scope
+    from .models import Chapter, Series
+
+    async with session_scope() as session:
+        series = (await session.execute(
+            select(Series.id, Series.title, Series.catalog_uuid, Series.catalog_controlled)
+            .where(Series.deletion_pending.is_(False)).where(Series.catalog_uuid.is_not(None))
+            .order_by(Series.title))).all()
+        chapters = (await session.execute(select(
+            Chapter.series_id, Chapter.number, Chapter.downloaded, Chapter.monitored,
+            Chapter.excluded, Chapter.canonical_uuid))).all()
+    from .catalog.labels import label_from_number
+
+    owned: dict[int, set[str]] = {}
+    leftovers: dict[int, list[str]] = {}
+    controlled = {s.id for s in series if s.catalog_controlled}
+    for c in chapters:
+        if c.downloaded:
+            label = label_from_number(c.number)
+            if label:
+                owned.setdefault(c.series_id, set()).add(label)
+        elif (c.series_id in controlled and c.monitored and not c.excluded and not c.canonical_uuid):
+            leftovers.setdefault(c.series_id, []).append(label_from_number(c.number) or "?")
+    return [{"id": s.id, "title": s.title, "uuid": s.catalog_uuid, "controlled": bool(s.catalog_controlled),
+             "owned": owned.get(s.id, set()), "leftovers": leftovers.get(s.id, [])} for s in series]
+
+
+def _readiness_rows(library: list[dict]) -> list[dict]:
+    from .catalog.readiness import readiness
+    from .catalog.service import get_catalog
+
+    store = get_catalog().store
+    out = []
+    for s in library:
+        try:
+            r = readiness(store, s["uuid"], owned=s["owned"])
+        except Exception as exc:  # noqa: BLE001 — one series never breaks the overview
+            r = {"state": "error", "bulk_ok": False, "reasons": [f"{type(exc).__name__}: {exc}"],
+                 "questions": 0, "put_off": 0, "kinds": {}, "agree": None, "downloadable": 0,
+                 "held_parts": 0, "identity": "unknown", "collection": None}
+        out.append({
+            "id": s["id"], "title": s["title"], "controlled": s["controlled"],
+            "leftovers": s["leftovers"], "owned": len(s["owned"]),
+            **{k: r.get(k) for k in ("state", "bulk_ok", "reasons", "questions", "put_off", "kinds",
+                                     "agree", "downloadable", "held_parts", "identity")},
+            "collected": (r.get("collection") or {}).get("outcome"),
+        })
+    return out
+
+
+async def refresh_overview() -> None:
+    """Recompute readiness for the whole library (background; a minute or
+    two for ~1,000 series). The last result stays visible meanwhile."""
+    from .catalog.store import utcnow
+
+    if _overview["computing"]:
+        return
+    _overview.update(computing=True, error="")
+    try:
+        library = await _library()
+        _overview["series"] = await asyncio.to_thread(_readiness_rows, library)
+        _overview["computed_at"] = utcnow()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("catalog overview failed: %s", exc)
+        _overview["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        _overview["computing"] = False
+
+
+def start_overview() -> None:
+    if not _overview["computing"]:
+        _spawn(refresh_overview())
+
+
+def overview() -> dict:
+    rows = _overview["series"]
+    states: dict[str, int] = {}
+    for r in rows:
+        states[r["state"]] = states.get(r["state"], 0) + 1
+    totals = {
+        "series": len(rows),
+        "states": states,
+        "managed": sum(1 for r in rows if r["controlled"]),
+        "questions": sum(r["questions"] or 0 for r in rows),
+        "put_off": sum(r["put_off"] or 0 for r in rows),
+        "ready_to_switch": sum(1 for r in rows if r["bulk_ok"] and not r["controlled"]),
+        "agree_series": sum(1 for r in rows if r["agree"]),
+        "leftovers": sum(len(r["leftovers"]) for r in rows),
+    }
+    return {"computing": _overview["computing"], "computed_at": _overview["computed_at"],
+            "error": _overview["error"], "totals": totals, "series": rows,
+            "job": job_progress(), "collection": backfill_progress()}
+
+
+# ------------------------------------------------------ Batch 3: bulk actions
+
+def job_progress() -> dict:
+    return {**_job, "skipped": list(_job["skipped"][-50:]), "skipped_count": len(_job["skipped"])}
+
+
+def start_job(kind: str, items: list) -> dict:
+    """One bulk action at a time, in the background, then the overview is
+    recomputed. Each series is its own decision: one failing never stops
+    the rest, and everything is logged per series and can be undone there."""
+    if kind not in JOB_KINDS:
+        raise ValueError(f"unknown bulk action {kind!r}")
+    if _job["running"]:
+        return job_progress()
+    _job.update(running=True, kind=kind, done=0, total=len(items), ok=0, skipped=[], error="")
+    _spawn(_run_job(kind, items))
+    return job_progress()
+
+
+async def _run_job(kind: str, items: list) -> None:
+    try:
+        for item in items:
+            sid = item["series_id"] if isinstance(item, dict) else int(item)
+            try:
+                problem = await {"agree": _bulk_agree, "control": _bulk_control,
+                                 "leftovers": _bulk_leftovers}[kind](sid, item)
+            except Exception as exc:  # noqa: BLE001
+                problem = f"{type(exc).__name__}: {exc}"
+            if problem:
+                _job["skipped"].append({"series_id": sid, "reason": problem[:300]})
+            else:
+                _job["ok"] += 1
+            _job["done"] += 1
+    except Exception as exc:  # noqa: BLE001
+        _job["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        _job["running"] = False
+        await refresh_overview()
+
+
+async def _series_uuid(series_id: int) -> str | None:
+    from .db import session_scope
+    from .models import Series
+
+    async with session_scope() as session:
+        series = await session.get(Series, series_id)
+        return series.catalog_uuid if series is not None else None
+
+
+async def _bulk_agree(series_id: int, item) -> str | None:
+    """Accept "all sites agree" for one series, only if it is still exactly
+    what the preview showed."""
+    from .catalog.review import AGREE_KEY, ReviewError
+    from .catalog.service import get_catalog
+
+    uuid = await _series_uuid(series_id)
+    if not uuid:
+        return "not in the catalog"
+    expected = item.get("expected") if isinstance(item, dict) else None
+    try:
+        await get_catalog().decide_pattern(uuid, AGREE_KEY, True, expected)
+    except ReviewError as exc:
+        return str(exc)
+    return None
+
+
+async def _bulk_control(series_id: int, item) -> str | None:
+    """Let the catalog decide for one series, only if it is fully ready."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from .automation import chapter_is_wanted
+    from .catalog.service import get_catalog
+    from .db import session_scope
+    from .jobs.tasks import acquire_series_lock
+    from .models import HistoryEvent, Series
+
+    lock = await acquire_series_lock(series_id)
+    try:
+        async with session_scope() as session:
+            series = await session.scalar(
+                select(Series).where(Series.id == series_id).options(selectinload(Series.chapters)))
+            if series is None or not series.catalog_uuid:
+                return "not in the catalog"
+            if series.catalog_controlled:
+                return "already managed by the catalog"
+            ready = await get_catalog().readiness(series.catalog_uuid, owned_labels(series.chapters))
+            if not ready["bulk_ok"]:
+                return "not fully ready: " + " ".join(ready["reasons"])
+            plan = await load_plan(series)
+            synced = sync_controlled(series, plan, chapter_is_wanted)
+            series.catalog_controlled = True
+            session.add(HistoryEvent(
+                series_id=series_id, event="catalog_control",
+                detail=(f"on (bulk): {synced['created']} chapter(s) added, {synced['linked']} linked"
+                        + (f"; conflicts: {'; '.join(synced['conflicts'])}" if synced["conflicts"] else ""))[:1000]))
+            await session.commit()
+    finally:
+        lock.release()
+    return None
+
+
+async def _bulk_leftovers(series_id: int, item) -> str | None:
+    """Stop wanting the chapter rows the catalog doesn't expect (excluded,
+    not deleted: nothing on disk is touched and it can be undone per chapter)."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from .catalog.labels import label_from_number
+    from .db import session_scope
+    from .jobs.tasks import acquire_series_lock
+    from .models import HistoryEvent, Series
+
+    lock = await acquire_series_lock(series_id)
+    try:
+        async with session_scope() as session:
+            series = await session.scalar(
+                select(Series).where(Series.id == series_id).options(selectinload(Series.chapters)))
+            if series is None:
+                return "series not found"
+            rows = [c for c in series.chapters if is_leftover(series, c)]
+            if not rows:
+                return "nothing left over"
+            for c in rows:
+                c.excluded = True
+                c.monitored = False
+            labels = ", ".join(label_from_number(c.number) or "?" for c in sorted(rows, key=lambda c: c.number))
+            session.add(HistoryEvent(series_id=series_id, event="catalog_leftovers",
+                                     detail=f"stopped wanting {len(rows)} chapter(s) the catalog doesn't expect: "
+                                            f"{labels}"[:1000]))
+            await session.commit()
+    finally:
+        lock.release()
+    return None
