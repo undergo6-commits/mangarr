@@ -116,6 +116,10 @@ export default function Catalog() {
     },
   });
   const [answering, setAnswering] = useState<number | null>(null);
+  // answered questions disappear at once (by series and wording), even if
+  // the list on screen is a moment behind; a new question for the series shows
+  const [answered, setAnswered] = useState<Set<string>>(new Set());
+  const [answerErrors, setAnswerErrors] = useState<Record<number, string>>({});
   const answer = useMutation({
     mutationFn: async (p: { row: SeriesRow; choice: "accept" | "reject" | "later" }) => {
       setAnswering(p.row.id);
@@ -126,8 +130,17 @@ export default function Catalog() {
         await api.post(`/catalog/series/${p.row.id}/review`,
           { key: q.key, accept: p.choice === "accept", expected_count: q.count });
       }
+      setAnswered((prev) => new Set(prev).add(`${p.row.id}|${q.sentence}`));
       return api.post<SeriesRow>(`/catalog/overview/series/${p.row.id}`);
     },
+    onSuccess: (_data, p) => setAnswerErrors((prev) => {
+      const next = { ...prev };
+      delete next[p.row.id];
+      return next;
+    }),
+    onError: (err, p) => setAnswerErrors((prev) => ({
+      ...prev, [p.row.id]: err instanceof Error ? err.message : "Couldn't save the answer",
+    })),
     onSettled: () => {
       setAnswering(null);
       queryClient.invalidateQueries({ queryKey: ["catalog-overview"] });
@@ -178,7 +191,8 @@ export default function Catalog() {
     .filter((r) => filter === "all" || (filter === "managed" ? r.controlled : r.state === filter))
     .sort((a, b) => b.questions - a.questions || a.title.localeCompare(b.title));
   const t = data?.totals;
-  const wholeRows = rows.filter((r) => r.whole).sort((a, b) => a.title.localeCompare(b.title));
+  const wholeRows = rows.filter((r) => r.whole && !answered.has(`${r.id}|${r.whole.sentence}`))
+    .sort((a, b) => a.title.localeCompare(b.title));
   const job = data?.job;
   const busy = bulk.isPending || !!job?.running;
 
@@ -190,7 +204,7 @@ export default function Catalog() {
         </button>
       </Toolbar>
       <div className="content">
-        <ErrorNotice error={error || refresh.error || bulk.error || answer.error} />
+        <ErrorNotice error={error || refresh.error || bulk.error} />
         <p className="section-hint" style={{ marginTop: 0 }}>
           The catalog compares what every site lists, so Mangarr downloads the right chapter even when sites
           number them differently. This page shows how far along your library is and does the big steps in one
@@ -275,6 +289,11 @@ export default function Catalog() {
                           onClick={() => answer.mutate({ row: r, choice: "later" })}>Not sure — decide later</button>
                         {answering === r.id && <span className="section-hint">saving…</span>}
                       </span>
+                      {answerErrors[r.id] && (
+                        <div className="error-banner" style={{ flexBasis: "100%" }}>
+                          {answerErrors[r.id]}. Open the series to answer it there, or click "Check again" at the top.
+                        </div>
+                      )}
                     </div>
                   ))}
                   {wholeRows.length > wholeShown && (

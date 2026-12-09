@@ -500,6 +500,9 @@ def is_leftover(series, chapter, known: set[str]) -> bool:
 
 
 _overview: dict = {"computing": False, "computed_at": None, "series": [], "error": ""}
+# when each row was last recomputed on its own (after an answer): a full
+# recount that started earlier must not put back what it read before that
+_row_touched: dict[int, float] = {}
 _job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "skipped": [], "error": ""}
 JOB_KINDS = ("agree", "split", "control", "leftovers")
 
@@ -574,12 +577,17 @@ async def refresh_overview() -> None:
     two for ~1,000 series). The last result stays visible meanwhile."""
     from .catalog.store import utcnow
 
+    import time
+
     if _overview["computing"]:
         return
     _overview.update(computing=True, error="")
+    started = time.monotonic()
     try:
         library = await _library()
-        _overview["series"] = await asyncio.to_thread(_readiness_rows, library)
+        rows = await asyncio.to_thread(_readiness_rows, library)
+        fresher = {r["id"]: r for r in _overview["series"] if _row_touched.get(r["id"], 0) > started}
+        _overview["series"] = [fresher.get(r["id"], r) for r in rows]
         _overview["computed_at"] = utcnow()
     except Exception as exc:  # noqa: BLE001
         log.warning("catalog overview failed: %s", exc)
@@ -593,7 +601,10 @@ async def refresh_row(series_id: int) -> dict | None:
     library = [s for s in await _library() if s["id"] == series_id]
     if not library:
         return None
+    import time
+
     row = (await asyncio.to_thread(_readiness_rows, library))[0]
+    _row_touched[series_id] = time.monotonic()
     rows = _overview["series"]
     for i, existing in enumerate(rows):
         if existing["id"] == series_id:
