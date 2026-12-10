@@ -258,9 +258,9 @@ async def test_duplicate_page_check_reads_archives_off_the_event_loop(tmp_path, 
     threads = []
     real = direct.archive_source_page_signature
 
-    def spy(path):
+    def spy(path, *args):
         threads.append(threading.current_thread())
-        return real(path)
+        return real(path, *args)
 
     monkeypatch.setattr(direct, "archive_source_page_signature", spy)
     with pytest.raises(direct.DuplicateChapterPagesError, match="chapter 1"):
