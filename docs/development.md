@@ -49,6 +49,23 @@ docker run --rm -t --user root --entrypoint sh -v "$PWD":/repo:ro mangarr-dev -c
 `npm run build` writes the production bundle to `backend/static/`, which the
 FastAPI app serves when present.
 
+## Performance baseline
+
+`scripts/perf_baseline.py` measures the slow paths named in the performance
+review on a fake library built in a temporary folder (your data is never
+touched). Run it on a branch and on `dev` and compare:
+
+```sh
+python scripts/perf_baseline.py                              # 300 series x 150 chapters
+python scripts/perf_baseline.py --series 1000 --archives 1000 --json before.json
+python scripts/perf_baseline.py --library /mnt/share/tmp      # duplicate check on a network share
+```
+
+Each line reports the median time, queries to mangarr.db, catalog.db opens and
+(for the file check) `open`/`stat`/`lstat` calls. Times are for comparing code
+versions on the same machine, not real-library timings; the counts are the
+same everywhere.
+
 ## Backend dependency lock
 
 `backend/requirements.txt` is the pinned dependency lock file for the backend, which also pins the build backend.

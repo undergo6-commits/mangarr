@@ -655,6 +655,7 @@ async def refresh_overview() -> None:
             fresher = {r["id"]: r for r in _overview["series"] if _row_touched.get(r["id"], 0) > started}
             _overview["series"] = [fresher.get(r["id"], r) for r in rows]
             _overview["computed_at"] = utcnow()
+            log.info("Catalog overview: %d series in %.1fs", len(rows), time.monotonic() - started)
             if not _overview["again"]:
                 break
     except Exception as exc:  # noqa: BLE001
@@ -731,6 +732,9 @@ def start_job(kind: str, items: list) -> dict:
 
 
 async def _run_job(kind: str, items: list) -> None:
+    import time
+
+    started = time.monotonic()
     try:
         for item in items:
             sid = item["series_id"] if isinstance(item, dict) else int(item)
@@ -749,6 +753,8 @@ async def _run_job(kind: str, items: list) -> None:
         _job["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         _job["running"] = False
+        log.info("Catalog bulk action %s: %d of %d done, %d skipped, in %.1fs", kind, _job["ok"],
+                 _job["total"], len(_job["skipped"]), time.monotonic() - started)
         await refresh_overview()
 
 
