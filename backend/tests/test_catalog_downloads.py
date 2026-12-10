@@ -136,19 +136,44 @@ async def test_unconfirmed_preferred_source_falls_through_to_a_confirmed_one(mak
     assert grabs[101.0] == ("b", "b1")
 
 
-async def test_chapter_only_confirmed_in_parts_is_held(maker, tmp_path, sources):  # noqa: F811
+async def test_chapter_only_confirmed_in_parts_is_combined_from_its_parts(maker, tmp_path, sources):  # noqa: F811
     sources["list"] = [Listing("a", [(3.1, "p1", "3.1", "Chapter 3.1"), (3.2, "p2", "3.2", "Chapter 3.2")]),
                        Listing("b", [])]
     series_id = await make_series(maker, tmp_path)
     collected = await catalog_bridge.collect_series(series_id)
     accept(collected["series_uuid"], {"split"})
     result = await control(maker, series_id)
-    assert result["held"] == ["3"]
+    assert result["held"] == []
     async with maker() as session:
-        assert await tasks.grab_missing_chapters(session, await load(session, series_id), {}, only_monitored=False) == 0
-        # the chapter is expected (shown as missing), just not grabbed from parts
+        series = await load(session, series_id)
+        plan = await catalog_bridge.load_plan(series)
+        assert [ps.release_ids for ps in plan.chapters["3"].part_sets] == [["p1", "p2"]]
+        assert await tasks.grab_missing_chapters(session, series, {}, only_monitored=False) == 1
         numbers = {c.number for c in (await load(session, series_id)).chapters}
     assert numbers == {3.0}
+    # one download for chapter 3, made of both parts in order
+    assert await queued(maker) == [(3.0, "a", 'parts:["p1", "p2"]')]
+    async with maker() as session:
+        series = await load(session, series_id)
+        chapter = series.chapters[0]
+        assert await catalog_bridge.install_problem(series, chapter, "a", 'parts:["p1", "p2"]') is None
+        assert await catalog_bridge.install_problem(series, chapter, "a", 'parts:["p2", "p1"]')
+
+
+async def test_a_whole_release_beats_combining_parts(maker, tmp_path, sources):  # noqa: F811
+    sources["list"] = [Listing("a", [(3.1, "p1", "3.1", "Chapter 3.1"), (3.2, "p2", "3.2", "Chapter 3.2")]),
+                       Listing("b", [(3.0, "w3", "3", "Chapter 3")])]
+    series_id = await make_series(maker, tmp_path)
+    collected = await catalog_bridge.collect_series(series_id)
+    accept(collected["series_uuid"], {"split", "agree"})
+    store = get_store()
+    with store.read() as conn:
+        w3 = conn.execute("SELECT id FROM catalog_releases WHERE external_release_id='w3'").fetchone()[0]
+    review.map_release(store, w3, [{"label": "3"}])
+    await control(maker, series_id)
+    async with maker() as session:
+        await tasks.grab_missing_chapters(session, await load(session, series_id), {}, only_monitored=False)
+    assert await queued(maker) == [(3.0, "b", "w3")]
 
 
 async def test_no_catalog_means_no_grabs_not_legacy_matching(maker, tmp_path, sources, monkeypatch):  # noqa: F811

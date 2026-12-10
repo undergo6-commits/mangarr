@@ -32,6 +32,9 @@ DEFAULTS: dict[str, str] = {
     # refreshes record each source's list in catalog.db and the series page
     # can compare sources. Batch 1 never changes chapters, files or downloads.
     "catalog_enabled": "false",
+    # Fork: catalog-managed series download confirmed extras (bonus chapters,
+    # omakes, specials) only when this is on; until then they are held
+    "catalog_extras": "false",
     # Fork: group names shown as "Official" on the series page (one per line)
     "official_groups": "\n".join([
         "MANGA UP!", "MANGA Plus", "VIZ Media", "VIZ", "Yen Press", "Seven Seas",
@@ -203,6 +206,8 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("torrent_monitor_enabled must be true or false")
     if values.get("catalog_enabled", "false") not in {"true", "false"}:
         raise ValueError("catalog_enabled must be true or false")
+    if values.get("catalog_extras", "false") not in {"true", "false"}:
+        raise ValueError("catalog_extras must be true or false")
     if values.get("chapters_only", "false") not in {"true", "false"}:
         raise ValueError("chapters_only must be true or false")
     if values.get("reject_duplicate_chapters", "true") not in {"true", "false"}:
@@ -354,3 +359,7 @@ async def set_many(session: AsyncSession, values: dict[str, str]) -> None:
         else:
             row.value = value
     await session.commit()
+    if "catalog_extras" in values:
+        from .catalog_bridge import forget_extras_setting
+
+        forget_extras_setting()

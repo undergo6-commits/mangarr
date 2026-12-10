@@ -47,17 +47,20 @@ def test_confirmed_offset_release_is_usable_for_its_chapter(tmp_path):
     assert mapping_current(store, usable.mapping_id, usable.revision)
 
 
-def test_parts_only_chapter_is_held_until_a_whole_release_is_confirmed(tmp_path):
+def test_parts_only_chapter_is_combined_until_a_whole_release_is_confirmed(tmp_path):
     store, uuid = make(tmp_path)
     accept_all(store, uuid, {"split"})
     plan = build_plan(store, uuid)
-    assert plan.chapters["3"].held and not plan.chapters["3"].releases
+    # not held: one site has every part, so the parts are combined into one file
+    assert not plan.chapters["3"].held and not plan.chapters["3"].releases
+    assert [(ps.provider, ps.release_ids) for ps in plan.chapters["3"].part_sets] == [("weeb", ["p1", "p2"])]
+    assert plan.label_for("weeb", 'parts:["p1", "p2"]') == "3"
     assert ("weeb", "p1") not in plan.release
     # mangadex's lone "3" was left unplaced (whole or part 1?): you say it is the whole chapter
     rid = _release_id(store, "md3")
     review.map_release(store, rid, [{"label": "3", "relation": "exact"}])
     plan = build_plan(store, uuid)
-    assert not plan.chapters["3"].held
+    assert not plan.chapters["3"].held and not plan.chapters["3"].part_sets
     assert [u.provider for u in plan.chapters["3"].releases] == ["mangadex"]
 
 

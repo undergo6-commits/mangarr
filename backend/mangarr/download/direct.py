@@ -187,7 +187,20 @@ async def download_chapter_to_cbz(
     if proxy_enabled:
         validate_proxy_url(proxy_url, f"{source.name} content proxy")
 
-    page_urls = await source.get_pages_for_chapter(chapter_external_id, chapter.number)
+    from ..catalog.acquisition import parse_parts_payload
+
+    part_ids = parse_parts_payload(chapter_external_id)
+    if part_ids:
+        # fork (catalog): a chapter combined from its parts, in order
+        page_urls = []
+        for n, part_id in enumerate(part_ids, 1):
+            part_pages = await source.get_pages(part_id)  # parts carry their own numbers
+            if not part_pages:
+                raise RuntimeError(f"{source.name} returned no pages for chapter {chapter.number} "
+                                   f"(part {n} of {len(part_ids)})")
+            page_urls.extend(part_pages)
+    else:
+        page_urls = await source.get_pages_for_chapter(chapter_external_id, chapter.number)
     if not page_urls:
         raise RuntimeError(f"{source.name} returned no pages for chapter {chapter.number}")
     if len(page_urls) > MAX_CHAPTER_PAGES:

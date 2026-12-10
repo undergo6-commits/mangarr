@@ -84,3 +84,14 @@ async def test_a_new_file_drops_the_old_check(maker, tmp_path, sources):  # noqa
         assert catalog_bridge.file_flag(ch) is None   # the check was about the old file
         catalog_bridge.note_installed(series, ch, checked=True)
         assert catalog_bridge.file_verified(ch) and ch.catalog_link != "verified"
+
+
+async def test_extras_setting_is_read_for_plans(maker):  # noqa: F811
+    from mangarr import settings_service
+
+    catalog_bridge.forget_extras_setting()
+    assert await catalog_bridge.extras_wanted() is False
+    async with maker() as session:
+        await settings_service.set_many(session, {"catalog_extras": "true"})
+    assert await catalog_bridge.extras_wanted() is True
+    catalog_bridge.forget_extras_setting()

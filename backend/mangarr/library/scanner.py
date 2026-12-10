@@ -211,8 +211,20 @@ def _title_only_volume(media: list[MediaFile], series: Series) -> list[MediaFile
     ]
 
 
+def scan_options(series: Series, values: dict[str, str]) -> dict:
+    """Fork: per-series scan options. ``no_sources``: no source is linked yet,
+    so files named as whole chapters create their rows (otherwise they'd sit
+    unmatched until a source is linked). Never true when source_links isn't
+    loaded."""
+    from sqlalchemy import inspect
+
+    loaded = "source_links" not in inspect(series).unloaded
+    return {"no_sources": bool(loaded and not series.source_links),
+            "chapters_only": values.get("chapters_only", "false") == "true"}
+
+
 def _add_disk_chapters(
-    series: Series, chapters: list[Chapter], media: list[MediaFile]
+    series: Series, chapters: list[Chapter], media: list[MediaFile], *, no_sources: bool = False,
 ) -> int:
     """Create only chapter rows that disk evidence makes unambiguous.
 
@@ -248,7 +260,7 @@ def _add_disk_chapters(
     # span proves that chapter exists (chapter_list module docstring)
     span = active_span(chapter.number for chapter in chapters if not chapter.excluded)
     for item in media:
-        whole = disk_whole_number(item, known, span)
+        whole = disk_whole_number(item, known, span, unbounded=no_sources)
         if whole is None:
             continue
         if comicinfo_number(item.path) in known:
@@ -304,7 +316,7 @@ def preview_whole_chapters(
     span = active_span(chapter.number for chapter in chapters if not chapter.excluded)
     found: dict[float, str] = {}
     for item in media:
-        whole = disk_whole_number(item, known, span)
+        whole = disk_whole_number(item, known, span, unbounded=no_sources)
         if whole is None or whole in found:
             continue
         if comicinfo_number(item.path) in known:
@@ -320,6 +332,9 @@ def scan_series(
     volume_offsets: dict[str, int] | None = None,
     root: Path | None = None,
     expect_content: bool | None = None,
+    *,
+    no_sources: bool = False,
+    chapters_only: bool = False,
 ) -> ScanResult:
     """Mark chapters present across `folders` as downloaded (in place).
 
@@ -356,8 +371,8 @@ def scan_series(
     automatic_media = [item for item in media if not (
         manual_pdfs and item.is_pdf and pdf_file_identity(item.path) in manual_pdfs
     )]
-    result.added_chapters = _add_disk_chapters(series, chapters, automatic_media)
-    match = match_files(media, chapters, manual_pdfs=manual_pdfs)
+    result.added_chapters = _add_disk_chapters(series, chapters, automatic_media, no_sources=no_sources)
+    match = match_files(media, chapters, manual_pdfs=manual_pdfs, chapters_only=chapters_only)
     scanned_paths = {item.path.resolve() for item in (*media, *pdf_conflicts)}
     conflicting_paths = {item.path.resolve() for item in pdf_conflicts}
 

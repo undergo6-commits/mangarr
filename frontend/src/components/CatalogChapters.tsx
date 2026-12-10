@@ -291,7 +291,7 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
               padding: "8px 0", borderTop: "1px solid var(--border)", opacity: it.deferred ? 0.7 : 1 }}>
               <span style={{ flex: "1 1 420px" }}>{it.deferred && <i>Put off: </i>}{it.sentence}</span>
               <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {it.kind === "whole_or_part" && (
+                {(it.kind === "whole_or_part" || it.kind === "reset") && (
                   <>
                     <button className="btn primary" disabled={busy}
                       onClick={() => decidePattern.mutate({ key: it.key, accept: true, expected_count: it.count })}>

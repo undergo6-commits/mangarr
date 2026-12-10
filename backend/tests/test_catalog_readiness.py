@@ -82,12 +82,23 @@ def test_partial_failed_and_old_collections(tmp_path):
     assert readiness(store, uuid, now=later)["state"] == "update_needed"
 
 
-def test_chapters_only_in_parts_block_bulk_switching(tmp_path):
+def test_chapters_combinable_from_parts_are_not_held(tmp_path):
     store, uuid = make(tmp_path)
     accept_all(store, uuid, {"split"})
     record_collection(store, uuid, "complete", 3, 3)
     state = readiness(store, uuid)
-    assert state["held_parts"] >= 1 and not state["bulk_ok"]
+    assert state["held_parts"] == 0 and not state["bulk_ok"]  # other questions still open
+
+
+def test_parts_with_an_unknown_count_stay_held(tmp_path):
+    from mangarr.catalog.acquisition import HELD_PARTS
+
+    store, uuid = make(tmp_path)
+    accept_all(store, uuid, {"split"})
+    with store.write() as conn:  # nobody says how many parts there are
+        conn.execute("UPDATE catalog_mappings SET evidence='{}' WHERE relation='split_part'")
+    plan = build_plan(store, uuid)
+    assert plan.chapters["3"].held == HELD_PARTS and not plan.chapters["3"].part_sets
 
 
 # ------------------------------------------------------- removal checks

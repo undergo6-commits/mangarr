@@ -389,16 +389,49 @@ def label_number(label: str) -> float | None:
         return None
 
 
-async def load_plan(series):
+EXTRAS_KEY = "catalog_extras"
+_extras_cache: dict = {"value": False, "at": None}
+
+
+async def extras_wanted() -> bool:
+    """Settings -> Catalog -> download extras (bonus chapters, omakes,
+    specials). Read at most every 30 s; off until you choose."""
+    import time
+
+    now = time.monotonic()
+    if _extras_cache["at"] is not None and now - _extras_cache["at"] < 30:
+        return _extras_cache["value"]
+    from sqlalchemy import select
+
+    from .db import session_scope
+    from .models import Setting
+
+    try:
+        async with session_scope() as session:
+            value = await session.scalar(select(Setting.value).where(Setting.key == EXTRAS_KEY))
+    except Exception:  # noqa: BLE001 - keep the last known answer
+        return _extras_cache["value"]
+    _extras_cache.update(value=(value == "true"), at=now)
+    return _extras_cache["value"]
+
+
+def forget_extras_setting() -> None:
+    _extras_cache["at"] = None
+
+
+async def load_plan(series, *, extras: bool | None = None):
     """The series' download plan, or None when it isn't in the catalog.
-    Raises CatalogUnavailable when the catalog can't be read."""
+    Raises CatalogUnavailable when the catalog can't be read. Extras are
+    held unless you chose to download them (``extras`` overrides)."""
     from .catalog.acquisition import build_plan
     from .catalog.service import get_catalog
 
     if not getattr(series, "catalog_uuid", None):
         return None
+    if extras is None:
+        extras = await extras_wanted()
     try:
-        return await asyncio.to_thread(build_plan, get_catalog().store, series.catalog_uuid)
+        return await asyncio.to_thread(build_plan, get_catalog().store, series.catalog_uuid, extras=extras)
     except Exception as exc:  # noqa: BLE001
         raise CatalogUnavailable(f"{type(exc).__name__}: {exc}") from None
 
@@ -483,7 +516,7 @@ async def install_problem(series, chapter, source: str, release_id: str) -> str 
         return f"{CATALOG_HOLD}: catalog unavailable ({exc})"
     if plan is None:
         return f"{CATALOG_HOLD}: the series isn't in the catalog"
-    label = plan.release_label.get((source, str(release_id)))
+    label = plan.label_for(source, str(release_id))
     if label is None:
         return f"{CATALOG_HOLD}: this release is no longer confirmed for any chapter; review it in Chapter sources"
     if chapter.canonical_uuid != plan.chapters[label].uuid:

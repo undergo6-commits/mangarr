@@ -92,6 +92,7 @@ const KIND_LABEL: Record<string, string> = {
   combined: "combined releases",
   lonely: "only one site",
   unplaced: "couldn't place",
+  reset: "numbering restarts",
 };
 
 type Step = "agree" | "split" | "control" | "leftovers" | null;

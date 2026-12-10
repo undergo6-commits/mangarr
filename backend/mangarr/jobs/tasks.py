@@ -1171,7 +1171,7 @@ async def scan_series_folder(
     The caller holds the series lock. Commit adoptions before releasing the
     archive lock so an editor sees all owners when it checks an archive.
     """
-    from ..library.scanner import resolve_volume_offsets, scan_series
+    from ..library.scanner import resolve_volume_offsets, scan_options, scan_series
     from ..metadata_issues import detect_series_issues, manual_archive_lock
 
     async with manual_archive_lock:
@@ -1180,6 +1180,7 @@ async def scan_series_folder(
             return False
         root = Path(series.root_folder.path)
         expect_content = await root_expects_content(session, series)
+        options = scan_options(series, await settings_service.get_all(session))
         # Fork: the folder walk touches every file on the (often SMB) library
         # share, so it runs in a worker thread instead of freezing the event
         # loop (and with it the web UI and every download).
@@ -1190,6 +1191,7 @@ async def scan_series_folder(
             folders, offsets,
             root=root,
             expect_content=expect_content,
+            **options,
         )
         # Fork: commit the adoptions now. Issue detection below reads every
         # archive in the series; with these changes still pending, its flush
@@ -2960,6 +2962,9 @@ async def grab_missing_chapters(
         # slow, Cloudflare-fronted) request and starve running downloads.
         if queued:
             await session.commit()
+    if controlled and plan is not None and remaining and fallback_from is None:
+        queued += await _grab_combined_parts(session, series, plan, remaining, sources, links,
+                                             chapter_cache, has_blocking_failure)
     if upgrades_queued:
         log.info("monitor: queued %d upgrade(s) for %r", upgrades_queued, series.title)
     if queued:
@@ -2969,6 +2974,51 @@ async def grab_missing_chapters(
         # say so instead of failing silently
         log.info("monitor: no linked source serves any of the %d missing chapter(s) of %r",
                  len(remaining), series.title)
+    return queued
+
+
+async def _grab_combined_parts(session, series, plan, remaining, sources, links, chapter_cache,
+                               has_blocking_failure) -> int:
+    """Fork (catalog): chapters no source has whole, but one site has every
+    part of (confirmed): queue one download that combines the parts into a
+    single file. Sources are tried best-first; the parts must all still be
+    listed. Sources that check each chapter's identity are skipped."""
+    from ..catalog.acquisition import parts_payload
+
+    by_uuid = {c.canonical_uuid: c for c in remaining.values() if c.canonical_uuid}
+    wanted = [(ch, by_uuid[ch.uuid]) for ch in plan.chapters.values()
+              if ch.part_sets and ch.uuid in by_uuid]
+    if not wanted:
+        return 0
+    queued = 0
+    for src in sources:
+        if not wanted:
+            break
+        link = links.get(src.name)
+        if link is None or getattr(src, "requires_chapter_verification", False):
+            continue
+        sets = [(planned, row, ps) for planned, row in wanted for ps in planned.part_sets
+                if ps.provider == src.name and ps.external_series_id == link.external_id]
+        if not sets:
+            continue
+        try:
+            listed = {str(sc.external_id): sc for sc in
+                      await _list_chapters_cached(src, link.external_id, chapter_cache, series)}
+        except Exception as exc:  # noqa: BLE001 - the next source may have them
+            log.debug("monitor: %s list failed for %r: %s", src.name, series.title, exc)
+            continue
+        for planned, row, ps in sets:
+            if row.number not in remaining or not all(rid in listed for rid in ps.release_ids):
+                continue
+            if has_blocking_failure(row, listed[ps.release_ids[0]]):
+                continue
+            remaining.pop(row.number, None)
+            await enqueue_direct(session, series, row, src.name, parts_payload(ps.release_ids),
+                                 commit=False, group=listed[ps.release_ids[0]].group or "")
+            queued += 1
+        wanted = [(p_, r) for p_, r in wanted if r.number in remaining]
+    if queued:
+        log.info("monitor: queued %d chapter(s) of %r combined from parts", queued, series.title)
     return queued
 
 

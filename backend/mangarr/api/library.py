@@ -22,6 +22,7 @@ from ..library.scanner import (
     find_existing_folder,
     resolve_folders,
     resolve_volume_offsets,
+    scan_options,
     scan_series,
     series_dir,
     unavailable_extra_folders,
@@ -168,7 +169,7 @@ async def scan(series_id: int, session: AsyncSession = Depends(get_session)):
                 folders = _folders_of(series)
         result = scan_series(
             series, _active_chapters(series), folders, _volume_offsets_of(series),
-            root=root,
+            root=root, **scan_options(series, await settings_service.get_all(session)),
         )
         if result.root_unavailable:
             raise HTTPException(409, result.root_unavailable)
@@ -1056,6 +1057,7 @@ async def _scan_now(session: AsyncSession, series: Series) -> int:
     result = scan_series(
         series, _active_chapters(series), _folders_of(series),
         _volume_offsets_of(series), root=_root_of(series),
+        **scan_options(series, await settings_service.get_all(session)),
     )
     if not result.root_unavailable:
         await detect_series_issues(session, series)
