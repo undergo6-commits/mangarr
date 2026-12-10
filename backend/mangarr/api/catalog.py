@@ -227,8 +227,10 @@ async def library_overview(summary: bool = False):
 
 
 def _overview_stale() -> bool:
+    """Never checked, or showing the overview saved before a restart (fork:
+    then only series that changed since are recalculated)."""
     data = catalog_bridge.overview()
-    return data["computed_at"] is None and not data["computing"]
+    return (data["computed_at"] is None or data["from_disk"]) and not data["computing"]
 
 
 @router.get("/shadow")
@@ -239,8 +241,9 @@ async def automatic_checking_trial():
 
 
 @router.post("/overview/refresh")
-async def refresh_library_overview():
-    catalog_bridge.start_overview()
+async def refresh_library_overview(full: bool = False):
+    """Recount the library: series that changed, or every series (``full``)."""
+    catalog_bridge.start_overview(full)
     return catalog_bridge.overview()
 
 

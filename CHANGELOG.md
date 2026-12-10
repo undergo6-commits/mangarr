@@ -5,6 +5,15 @@ repository.
 
 ## December 2026
 
+### Performance: Catalog checks only redo what changed
+- The Catalog page's results are saved, so after a restart they show at
+  once, and **Check again** only recounts series that changed since the last
+  check (about 9 times faster when little changed). **Recheck everything**
+  recounts every series.
+- catalog.db keeps a change counter per series (updated automatically by
+  the database on every change, including fixes run by hand). Everything is
+  recounted once a day and after each update of Mangarr.
+
 ### Performance: fewer file lookups per download
 - Before saving a download, Mangarr checks it isn't a copy of another
   chapter in the series. That check now makes one file lookup per chapter
