@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.test_catalog_reconcile import auto_split  # noqa: F401 (fixture)
+
 from pathlib import Path
 
 from mangarr.catalog import review
@@ -47,7 +49,7 @@ def test_confirmed_offset_release_is_usable_for_its_chapter(tmp_path):
     assert mapping_current(store, usable.mapping_id, usable.revision)
 
 
-def test_parts_only_chapter_is_combined_until_a_whole_release_is_confirmed(tmp_path):
+def test_parts_only_chapter_is_combined_until_a_whole_release_is_confirmed(tmp_path, auto_split):
     store, uuid = make(tmp_path)
     accept_all(store, uuid, {"split"})
     plan = build_plan(store, uuid)

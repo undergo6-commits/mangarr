@@ -986,6 +986,10 @@ async def check_series_files(series_id: int, *, read_titles: bool = True, rechec
                             facts.title = read_comicinfo(Path(c.file_path)).title
                         except Exception:  # noqa: BLE001 - unreadable archive: no evidence
                             facts.title = None
+                        if facts.title and not _independent_title(facts.title, c):
+                            # Mangarr wrote it from the row's title, which a source gave
+                            # by number: it says what the number says, nothing more
+                            facts.title = None
                         if facts.title:
                             verdict = check(idx, facts)
                     out.append((c, verdict))
@@ -999,6 +1003,14 @@ async def check_series_files(series_id: int, *, read_titles: bool = True, rechec
     finally:
         lock.release()
     return counts
+
+
+def _independent_title(title: str, chapter) -> bool:
+    """A ComicInfo title is evidence only when it didn't come from the row:
+    a different title, or the row's title was itself read from the file."""
+    from .catalog.filecheck import norm
+
+    return norm(title) != norm(chapter.title) or (chapter.title_source or "") == "comicinfo"
 
 
 async def _bulk_files(series_id: int, item) -> str | None:

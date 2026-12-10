@@ -5,6 +5,18 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog: no automatic chapter parts
+- The sites this library uses don't split chapters. A decimal release (45.5,
+  3.1) is now its own chapter (a special, side story or announcement), and a
+  story-arc title like "Rift (1)" is just a title. Parts are never proposed, the
+  "whole chapter or only part 1?" questions are gone, and nothing is held as
+  "only available in parts". A release can still be marked as a part by hand.
+- Repair (run once): part confirmations from the "chapters in parts" step or the
+  grouped "whole or part 1?" answer go back to undecided and are proposed again
+  as their own chapters; parts you set by hand on a single release are kept.
+- File check: a ComicInfo title Mangarr wrote from the chapter's own title is no
+  longer counted as evidence (it only repeated the number).
+
 ### Mangarr Catalog: extras, chapters combined from parts, numbering restarts
 - Settings → Catalog → **Extras**: catalog-managed series download confirmed
   bonus chapters, omakes and specials when on; off (default) keeps holding them.
