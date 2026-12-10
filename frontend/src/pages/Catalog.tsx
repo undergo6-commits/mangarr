@@ -47,6 +47,7 @@ interface Job {
 
 interface Overview {
   computing: boolean;
+  revision: number; // goes up whenever any row changes
   computed_at: string | null;
   error: string;
   totals: {
@@ -102,7 +103,7 @@ type Step = "agree" | "split" | "control" | "leftovers" | null;
 export default function Catalog() {
   const queryClient = useQueryClient();
   // Fork: progress is polled from the small summary (no series rows); the
-  // full list (hundreds of KB) is fetched again only when its result changed.
+  // full list (hundreds of KB) is fetched again only when a row changed.
   const status = useQuery({
     queryKey: ["catalog-overview", "summary"],
     queryFn: () => api.get<OverviewSummary>("/catalog/overview?summary=true"),
@@ -117,8 +118,7 @@ export default function Catalog() {
   const { isLoading, error } = full;
   const live = status.data;
   const stale = !!live && !!full.data && !full.isFetching
-    && ((!!live.computed_at && (!full.data.computed_at || live.computed_at > full.data.computed_at))
-      || (full.data.computing && !live.computing));
+    && (live.revision > full.data.revision || (full.data.computing && !live.computing));
   useEffect(() => {
     if (stale) queryClient.invalidateQueries({ queryKey: ["catalog-overview", "full"], exact: true });
   }, [stale, queryClient]);

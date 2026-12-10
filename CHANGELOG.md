@@ -5,6 +5,13 @@ repository.
 
 ## December 2026
 
+### Performance: faster Catalog recounts
+- After a bulk action on the Catalog page, only the series it touched are
+  recounted, not the whole library. **Check again** still recounts
+  everything.
+- The whole-library check does less repeated work (about 20% faster on a
+  1,000-series test library).
+
 ### Performance: less wasted Catalog work
 - Answering a question on the Catalog page recalculates only that series'
   row instead of reading the whole library first (about 85 times faster on a

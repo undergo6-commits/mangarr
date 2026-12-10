@@ -545,7 +545,9 @@ def is_leftover(series, chapter, known: set[str]) -> bool:
                 and label_from_number(chapter.number) not in known)
 
 
-_overview: dict = {"computing": False, "again": False, "computed_at": None, "series": [], "error": ""}
+# revision: goes up whenever any row changes (the page reloads the list then)
+_overview: dict = {"computing": False, "again": False, "computed_at": None, "series": [], "error": "",
+                   "revision": 0}
 # when each row was last recomputed on its own (after an answer): a full
 # recount that started earlier must not put back what it read before that
 _row_touched: dict[int, float] = {}
@@ -553,10 +555,10 @@ _job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "ski
 JOB_KINDS = ("agree", "split", "control", "leftovers", "files", "fixfiles")
 
 
-async def _library(series_id: int | None = None) -> list[dict]:
+async def _library(series_id: int | None = None, *, series_ids: set[int] | None = None) -> list[dict]:
     """Every linked series with what the operational side knows about it
-    (``series_id``: just that one; fork: it no longer reads the whole
-    library to recompute one row)."""
+    (``series_id`` / ``series_ids``: just those; fork: it no longer reads
+    the whole library to recompute a few rows)."""
     from sqlalchemy import select
 
     from .db import session_scope
@@ -570,8 +572,10 @@ async def _library(series_id: int | None = None) -> list[dict]:
         chapters_q = select(Chapter.series_id, Chapter.number, Chapter.downloaded, Chapter.monitored,
                             Chapter.excluded, Chapter.canonical_uuid)
         if series_id is not None:
-            series_q = series_q.where(Series.id == series_id)
-            chapters_q = chapters_q.where(Chapter.series_id == series_id)
+            series_ids = {series_id}
+        if series_ids is not None:
+            series_q = series_q.where(Series.id.in_(series_ids))
+            chapters_q = chapters_q.where(Chapter.series_id.in_(series_ids))
         series = (await session.execute(series_q)).all()
         chapters = (await session.execute(chapters_q)).all() if series else []
     from .catalog.labels import label_from_number
@@ -672,6 +676,7 @@ async def refresh_overview() -> None:
             fresher = {r["id"]: r for r in _overview["series"] if _row_touched.get(r["id"], 0) > started}
             _overview["series"] = [fresher.get(r["id"], r) for r in rows]
             _overview["computed_at"] = utcnow()
+            _overview["revision"] += 1
             log.info("Catalog overview: %d series in %.1fs", len(rows), time.monotonic() - started)
             if not _overview["again"]:
                 break
@@ -684,21 +689,31 @@ async def refresh_overview() -> None:
 
 async def refresh_row(series_id: int) -> dict | None:
     """Recompute one series' row (after you answer one of its questions)."""
-    library = await _library(series_id)
-    if not library:
-        return None
+    return (await refresh_rows({series_id})).get(series_id)
+
+
+async def refresh_rows(series_ids: set[int]) -> dict[int, dict]:
+    """Recompute just these series' rows (fork: after a bulk action, instead
+    of the whole library). A series no longer linked loses its row."""
     import time
 
-    row = (await asyncio.to_thread(_readiness_rows, library))[0]
-    _row_touched[series_id] = time.monotonic()
+    library = await _library(series_ids=set(series_ids))
+    fresh = {r["id"]: r for r in await asyncio.to_thread(_readiness_rows, library)} if library else {}
+    now = time.monotonic()
+    for sid in series_ids:
+        _row_touched[sid] = now
     rows = _overview["series"]
-    for i, existing in enumerate(rows):
-        if existing["id"] == series_id:
-            rows[i] = row
-            break
-    else:
-        rows.append(row)
-    return row
+    kept = []
+    for existing in rows:
+        if existing["id"] in fresh:
+            kept.append(fresh[existing["id"]])
+        elif existing["id"] not in series_ids:
+            kept.append(existing)
+    seen = {r["id"] for r in kept}
+    kept.extend(r for sid, r in fresh.items() if sid not in seen)
+    _overview["series"] = kept
+    _overview["revision"] += 1
+    return fresh
 
 
 def start_overview() -> None:
@@ -725,6 +740,7 @@ def overview() -> dict:
         "leftovers": sum(len(r["leftovers"]) for r in rows),
     }
     return {"computing": _overview["computing"], "computed_at": _overview["computed_at"],
+            "revision": _overview["revision"],
             "error": _overview["error"], "totals": totals, "series": rows,
             "job": job_progress(), "collection": backfill_progress()}
 
@@ -752,9 +768,11 @@ async def _run_job(kind: str, items: list) -> None:
     import time
 
     started = time.monotonic()
+    touched: set[int] = set()
     try:
         for item in items:
             sid = item["series_id"] if isinstance(item, dict) else int(item)
+            touched.add(sid)
             try:
                 problem = await {"agree": _bulk_agree, "split": _bulk_split, "control": _bulk_control,
                                  "leftovers": _bulk_leftovers, "files": _bulk_files,
@@ -769,10 +787,21 @@ async def _run_job(kind: str, items: list) -> None:
     except Exception as exc:  # noqa: BLE001
         _job["error"] = f"{type(exc).__name__}: {exc}"
     finally:
-        _job["running"] = False
         log.info("Catalog bulk action %s: %d of %d done, %d skipped, in %.1fs", kind, _job["ok"],
                  _job["total"], len(_job["skipped"]), time.monotonic() - started)
-        await refresh_overview()
+        # Fork: only the series the action touched are recounted (the rest
+        # didn't change); a full recount if there is no overview yet. The job
+        # shows as running until its rows are up to date.
+        try:
+            if _overview["computed_at"] is None or _overview["computing"]:
+                _job["running"] = False
+                await refresh_overview()
+            else:
+                await refresh_rows(touched)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("catalog overview rows after %s failed: %s", kind, exc)
+        finally:
+            _job["running"] = False
 
 
 async def _series_uuid(series_id: int) -> str | None:
