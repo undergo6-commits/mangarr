@@ -19,7 +19,7 @@ DOCS = ROOT / "docs"
 # Order shown on Home and in the sidebar.
 ORDER = [
     "features", "installation", "configuration", "sources",
-    "library-management", "integrations", "torrent-integration",
+    "library-management", "catalog", "integrations", "torrent-integration",
     "advanced", "troubleshooting", "development", "upstream-roadmap",
 ]
 
