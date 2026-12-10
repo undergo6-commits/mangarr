@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.test_catalog_reconcile import auto_split  # noqa: F401 (fixture)
+
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -144,7 +146,7 @@ def test_kept_lonely_chapter_stops_asking(tmp_path):
 
 
 
-def test_whole_copies_are_one_question_per_source(tmp_path):
+def test_whole_copies_are_one_question_per_source(tmp_path, auto_split):
     store = CatalogStore(tmp_path / "catalog.db")
     store.ensure_schema()
     uuid = record(store, SeriesRef(1, title="W"), [
@@ -168,7 +170,7 @@ def test_whole_copies_are_one_question_per_source(tmp_path):
     assert rel == {"exact"}
 
 
-def test_whole_copies_can_be_part_one(tmp_path):
+def test_whole_copies_can_be_part_one(tmp_path, auto_split):
     store = CatalogStore(tmp_path / "catalog.db")
     store.ensure_schema()
     uuid = record(store, SeriesRef(1, title="W"), [
@@ -186,7 +188,7 @@ def test_whole_copies_can_be_part_one(tmp_path):
     assert parts == {("split_part", 1)}
 
 
-def test_whole_question_is_one_per_series_and_unclear_parts_are_set_aside(tmp_path):
+def test_whole_question_is_one_per_series_and_unclear_parts_are_set_aside(tmp_path, auto_split):
     from mangarr.catalog.readiness import readiness, record_collection
 
     store = CatalogStore(tmp_path / "catalog.db")

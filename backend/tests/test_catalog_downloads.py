@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.test_catalog_reconcile import auto_split  # noqa: F401 (fixture)
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -136,7 +138,7 @@ async def test_unconfirmed_preferred_source_falls_through_to_a_confirmed_one(mak
     assert grabs[101.0] == ("b", "b1")
 
 
-async def test_chapter_only_confirmed_in_parts_is_combined_from_its_parts(maker, tmp_path, sources):  # noqa: F811
+async def test_chapter_only_confirmed_in_parts_is_combined_from_its_parts(maker, tmp_path, sources, auto_split):  # noqa: F811
     sources["list"] = [Listing("a", [(3.1, "p1", "3.1", "Chapter 3.1"), (3.2, "p2", "3.2", "Chapter 3.2")]),
                        Listing("b", [])]
     series_id = await make_series(maker, tmp_path)
@@ -160,7 +162,7 @@ async def test_chapter_only_confirmed_in_parts_is_combined_from_its_parts(maker,
         assert await catalog_bridge.install_problem(series, chapter, "a", 'parts:["p2", "p1"]')
 
 
-async def test_a_whole_release_beats_combining_parts(maker, tmp_path, sources):  # noqa: F811
+async def test_a_whole_release_beats_combining_parts(maker, tmp_path, sources, auto_split):  # noqa: F811
     sources["list"] = [Listing("a", [(3.1, "p1", "3.1", "Chapter 3.1"), (3.2, "p2", "3.2", "Chapter 3.2")]),
                        Listing("b", [(3.0, "w3", "3", "Chapter 3")])]
     series_id = await make_series(maker, tmp_path)

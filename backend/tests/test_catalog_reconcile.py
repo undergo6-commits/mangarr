@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from mangarr.catalog import queries
 from mangarr.catalog.observations import ProviderObs, ReleaseObs, SeriesRef, record
 from mangarr.catalog.reconcile import part_like
@@ -15,6 +17,14 @@ def make_store(tmp_path: Path) -> CatalogStore:
     store = CatalogStore(tmp_path / "catalog.db")
     store.ensure_schema()
     return store
+
+
+@pytest.fixture
+def auto_split(monkeypatch):
+    """The split rules, for libraries whose sites split chapters (off by default)."""
+    from mangarr.catalog import reconcile
+
+    monkeypatch.setattr(reconcile, "AUTO_SPLIT", True)
 
 
 def r(number, name=None, raw=None, ext=None, title=""):
@@ -81,7 +91,7 @@ def harem(tmp_path):
     return store, uuid
 
 
-def test_split_chapter_is_one_row_with_parts(tmp_path):
+def test_split_chapter_is_one_row_with_parts(tmp_path, auto_split):
     store, uuid = harem(tmp_path)
     matrix = queries.series_matrix(store, uuid)
     rows = cells_by_row(matrix)
@@ -97,7 +107,7 @@ def test_split_chapter_is_one_row_with_parts(tmp_path):
     assert "whole chapter or only part 1" in unresolved["mangafreak"]
 
 
-def test_split_parts_never_count_as_the_whole_chapter(tmp_path):
+def test_split_parts_never_count_as_the_whole_chapter(tmp_path, auto_split):
     store, uuid = harem(tmp_path)
     with store.read() as conn:
         relations = {row[0] for row in conn.execute(

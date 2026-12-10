@@ -34,7 +34,13 @@ from .labels import label_from_number, normalize_label, same_number, sort_key
 from .store import utcnow
 from .titles import ParsedTitle, parse
 
-ALGORITHM_VERSION = 3  # 3: add-ons and "extra pages" don't make an extra; chapter kind by majority
+# Fork (user, 2026-12-10): the sites this library uses don't split chapters
+# into parts; a decimal release (45.5) is its own chapter (a special or side
+# story) and "Rift (1)" is a story-arc title. So parts are never proposed;
+# a release can still be marked as a part by hand. The split rules stay
+# below, switched off, for libraries whose sites do split chapters.
+AUTO_SPLIT = False
+ALGORITHM_VERSION = 5  # 5: no automatic splits (AUTO_SPLIT); 4: a part marker alone ("Rift (1)") isn't a split; 3: add-ons and "extra pages" don't make an extra; chapter kind by majority
 MIN_ANCHORS = 5
 MAX_PARTS = 20
 
@@ -230,6 +236,10 @@ def split_group(whole: int, rels: list[Rel]) -> tuple[dict[int, Proposal], dict[
     by_ps: dict[int, list[Rel]] = defaultdict(list)
     for r in sorted(rels, key=lambda r: (r.eff, r.id)):
         by_ps[r.ps_id].append(r)
+    # a chapter only comes in parts when some site lists it more than once;
+    # "Rift (1)", "Rift (2)" on consecutive chapters is a story arc, not parts
+    if not any(len(items) >= 2 for items in by_ps.values()):
+        return None
     markers = {r.id: _marker_part(r, whole) for r in rels}
     seq = {ps: [r.label for r in items] for ps, items in by_ps.items()}
     evidence_parts = any(p for p, _ in markers.values())
@@ -340,8 +350,8 @@ def plan(rels: list[Rel]) -> tuple[dict[int, list[Proposal]], dict[int, str], li
         groups[math.floor(r.eff)].append(r)
 
     for whole, items in groups.items():
-        split = split_group(whole, items) if len({r.label for r in items}) > 1 or any(
-            r.parsed.part for r in items) else None
+        split = split_group(whole, items) if AUTO_SPLIT and (len({r.label for r in items}) > 1 or any(
+            r.parsed.part for r in items)) else None
         if split is not None:
             props, unres = split
             for rid, p in props.items():
