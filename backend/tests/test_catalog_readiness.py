@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.test_catalog_reconcile import auto_split  # noqa: F401 (fixture)
+
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -82,7 +84,7 @@ def test_partial_failed_and_old_collections(tmp_path):
     assert readiness(store, uuid, now=later)["state"] == "update_needed"
 
 
-def test_chapters_combinable_from_parts_are_not_held(tmp_path):
+def test_chapters_combinable_from_parts_are_not_held(tmp_path, auto_split):
     store, uuid = make(tmp_path)
     accept_all(store, uuid, {"split"})
     record_collection(store, uuid, "complete", 3, 3)
@@ -90,7 +92,7 @@ def test_chapters_combinable_from_parts_are_not_held(tmp_path):
     assert state["held_parts"] == 0 and not state["bulk_ok"]  # other questions still open
 
 
-def test_parts_with_an_unknown_count_stay_held(tmp_path):
+def test_parts_with_an_unknown_count_stay_held(tmp_path, auto_split):
     from mangarr.catalog.acquisition import HELD_PARTS
 
     store, uuid = make(tmp_path)

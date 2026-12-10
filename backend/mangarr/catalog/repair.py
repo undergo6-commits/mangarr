@@ -148,3 +148,44 @@ def undo_split_conflicts(store: CatalogStore, series_uuid: str) -> int:
              after={"count": len(found)}, reason="a part marker in the title, but the site lists the chapter once")
         propose(conn, series_uuid)
     return len(found)
+
+
+def part_confirmations(store: CatalogStore, series_uuid: str) -> dict:
+    """Confirmed "part" mappings (2026-12-10: automatic splits are off).
+    ``undo``: from the "chapters in parts" step or the grouped "whole or
+    part 1?" question; ``kept``: set by hand on a single release."""
+    with store.read() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        rows = conn.execute(
+            "SELECT m.id, m.method, m.evidence, c.label, m.part_index, ps.provider_key,"
+            " coalesce(r.raw_name, r.title, r.raw_label, '') AS text"
+            " FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
+            " JOIN catalog_releases r ON r.id=m.release_id"
+            " JOIN catalog_provider_series ps ON ps.id=r.provider_series_id"
+            " WHERE c.series_uuid=? AND m.relation='split_part' AND m.state='confirmed'",
+            (series_uuid,)).fetchall()
+    undo, kept = [], []
+    for r in rows:
+        item = {"mapping_id": r["id"], "label": r["label"], "part": r["part_index"],
+                "provider": r["provider_key"], "text": r["text"][:80]}
+        grouped = r["method"] == "manual" and '"part 1 only"' in (r["evidence"] or "")
+        (undo if r["method"] != "manual" or grouped else kept).append(item)
+    return {"undo": undo, "kept": kept}
+
+
+def undo_part_confirmations(store: CatalogStore, series_uuid: str) -> int:
+    """Put the ``undo`` ones back to undecided (logged); each release is then
+    proposed again as its own chapter."""
+    found = part_confirmations(store, series_uuid)["undo"]
+    if not found:
+        return 0
+    with store.write() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        ids = [f["mapping_id"] for f in found]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            conn.execute(f"DELETE FROM catalog_mappings WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+        _log(conn, series_uuid, "repair", "part_confirmations", "undo", before={"mappings": found},
+             after={"count": len(found)}, reason="the sites don't split chapters: parts are no longer proposed")
+        propose(conn, series_uuid)
+    return len(found)
