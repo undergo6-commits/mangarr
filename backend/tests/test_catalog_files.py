@@ -56,8 +56,9 @@ async def test_files_are_checked_and_only_results_are_recorded(maker, tmp_path, 
     async with maker() as session:
         series = await load(session, series_id)
         by = {c.number: c for c in series.chapters}
-        assert by[100.0].catalog_link == "verified"
         assert catalog_bridge.file_verified(by[100.0])
+        # evidence only: no link is confirmed while the architecture is reviewed
+        assert {c.catalog_link for c in series.chapters} <= {"", "number", "created"}
         check = json.loads(by[101.0].file_check)
         assert (check["v"], check["labels"], check["how"]) == ("disagree", ["100"], "file name")
         assert catalog_bridge.file_flag(by[102.0])["labels"] == ["101"]
@@ -82,4 +83,4 @@ async def test_a_new_file_drops_the_old_check(maker, tmp_path, sources):  # noqa
         ch.file_path = ch.file_path.replace("Ep. 101", "other")
         assert catalog_bridge.file_flag(ch) is None   # the check was about the old file
         catalog_bridge.note_installed(series, ch, checked=True)
-        assert ch.catalog_link == "verified" and catalog_bridge.file_verified(ch)
+        assert catalog_bridge.file_verified(ch) and ch.catalog_link != "verified"

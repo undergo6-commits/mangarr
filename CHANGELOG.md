@@ -12,13 +12,14 @@ repository.
   from, the site the folder came from (a Suwayomi folder: the site lists this
   file name, or numbers the chapter that way, offset included), or a ComicInfo
   title that isn't just "Chapter N". A bare number never counts.
-- Results: **Verified**, **Don't match** (evidence says another chapter, only
+- Results: **Evidence matches**, **Don't match** (evidence says another chapter, only
   part of a chapter, or several chapters together; listed with the reason),
-  **Number only**. Checking records the result only: no file is moved, renamed
-  or downloaded, and nothing is un-wanted.
-- A chapter downloaded on a catalog-managed series is verified when it is
-  installed (its release was confirmed for that chapter). A check only applies
-  to the file it looked at: a new file drops the old result.
+  **Number only**. Evidence collection only, while the chapter/volume
+  architecture is reviewed: nothing is confirmed (the link stays "by number"),
+  no file is moved, renamed or downloaded, and nothing is un-wanted.
+- A chapter downloaded on a catalog-managed series records its release as
+  evidence when it is installed. A check only applies to the file it looked at:
+  a new file drops the old result.
 
 ### Mangarr Catalog: simpler Chapter sources window
 - The window now starts with one line about the sources, who decides downloads,

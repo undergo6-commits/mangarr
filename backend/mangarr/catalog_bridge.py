@@ -837,9 +837,11 @@ async def _bulk_leftovers(series_id: int, item) -> str | None:
 # ------------------------------------------------ catalog file check
 #
 # Files linked by number alone are checked against evidence of which
-# catalog chapter they really are (see catalog/filecheck.py). Only
-# chapters.file_check and chapters.catalog_link change: no file is moved,
-# renamed or deleted and nothing is downloaded or un-wanted.
+# catalog chapter they really are (see catalog/filecheck.py). Read-only
+# evidence collection (user, 2026-12-10, pending the chapter/volume
+# architecture review): only chapters.file_check is written. catalog_link is
+# never set to "verified" here, and no file is moved, renamed, deleted,
+# remapped or downloaded because of a result.
 
 def _file_check(chapter) -> dict:
     import json
@@ -853,8 +855,8 @@ def _file_check(chapter) -> dict:
 
 
 def file_verified(chapter) -> bool:
-    return bool(chapter.downloaded and chapter.catalog_link == LINK_VERIFIED
-                and _file_check(chapter).get("v") == "verified")
+    """The evidence matches the linked chapter (evidence only, not a confirmation)."""
+    return bool(chapter.downloaded and _file_check(chapter).get("v") == "verified")
 
 
 def file_flag(chapter) -> dict | None:
@@ -870,21 +872,16 @@ def _set_check(chapter, v: str, labels: list[str], how: str) -> None:
     chapter.file_check = json.dumps({
         "v": v, "labels": labels, "how": how, "path": chapter.file_path or "",
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-    if v == "verified":
-        chapter.catalog_link = LINK_VERIFIED
-    elif chapter.catalog_link == LINK_VERIFIED:
-        chapter.catalog_link = LINK_NUMBER
 
 
 def note_installed(series, chapter, *, checked: bool) -> None:
     """A new file was just installed for the chapter. ``checked``: it is a
     direct download that passed install_problem on a catalog-managed series
-    (its release is confirmed for this chapter), so the file is verified;
-    otherwise an old verification no longer applies."""
+    (its release is confirmed for this chapter): that is recorded as
+    evidence. Otherwise nothing is recorded; the old check no longer applies
+    because it names the previous file."""
     if checked and controlled(series) and chapter.canonical_uuid:
         _set_check(chapter, "verified", [], "download")
-    elif chapter.catalog_link == LINK_VERIFIED:
-        chapter.catalog_link = LINK_NUMBER
 
 
 async def check_series_files(series_id: int, *, read_titles: bool = True, recheck: bool = False) -> dict:
@@ -1001,7 +998,7 @@ async def file_report(limit: int = 500) -> dict:
         v = data.get("v")
         if v is None:
             counts["unchecked"] += 1
-        elif v == "verified" and r.catalog_link == LINK_VERIFIED:
+        elif v == "verified":
             counts["verified"] += 1
         elif v in ("disagree", "part", "combined"):
             counts["flagged"] += 1

@@ -567,11 +567,11 @@ function FilesSection({ busy }: { busy: boolean }) {
         When a series was switched over, its files were matched to chapters by the number in their name. That is
         wrong when a file came from a site that numbers differently. Checking looks for real evidence: the release
         Mangarr downloaded it from, the site the folder came from, or a chapter title. A bare number never counts.
-        Checking only records the result; no file is moved, renamed or downloaded.
+        Checking only collects evidence: nothing is confirmed, and no file is moved, renamed or downloaded.
       </p>
       <div className="stat-tiles">
         <div><span>Files</span><strong>{data.files.toLocaleString()}</strong><small>linked to the catalog</small></div>
-        <div><span>Verified</span><strong>{data.verified.toLocaleString()}</strong><small>evidence matches</small></div>
+        <div><span>Evidence matches</span><strong>{data.verified.toLocaleString()}</strong><small>not confirmed yet</small></div>
         <div><span>Don't match</span><strong>{data.flagged.toLocaleString()}</strong><small>evidence says another chapter</small></div>
         <div><span>Number only</span><strong>{(data.unchecked + data.no_evidence).toLocaleString()}</strong>
           <small>{data.no_evidence.toLocaleString()} checked, no evidence · {data.unchecked.toLocaleString()} not checked</small></div>
