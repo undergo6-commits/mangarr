@@ -175,3 +175,12 @@ def check(idx: SeriesIndex, f: FileFacts) -> Verdict:
             (label,) = labels
             return Verdict(VERIFIED if label == f.label else DISAGREE, [label], "title")
     return Verdict(NONE, [], "")
+
+
+def chapter_labels(store: CatalogStore, series_uuid: str) -> dict[str, str]:
+    """Chapter uuid -> label for one series' chapters that aren't rejected."""
+    with store.read() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        return {r["uuid"]: r["label"] for r in conn.execute(
+            "SELECT uuid, label FROM catalog_chapters WHERE series_uuid=? AND state!='rejected'",
+            (series_uuid,))}

@@ -1,7 +1,7 @@
 // Fork (catalog, Batch 3): the library-wide Catalog page. How far along the
 // library is, the big steps in one go (each with a preview), and the series
 // that still need you. Per-series questions stay in each series' Chapter
-// sources; nothing here touches files on disk.
+// sources. Only "Fix files that don't match" touches files on disk, after a preview.
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -600,6 +600,7 @@ function FilesSection({ busy }: { busy: boolean }) {
         wrong when a file came from a site that numbers differently. Checking looks for real evidence: the release
         Mangarr downloaded it from, the site the folder came from, or a chapter title. A bare number never counts.
         Checking only collects evidence: nothing is confirmed, and no file is moved, renamed or downloaded.
+        Fixing (below) is a separate step with its own preview.
       </p>
       <div className="stat-tiles">
         <div><span>Files</span><strong>{data.files.toLocaleString()}</strong><small>linked to the catalog</small></div>
@@ -641,6 +642,150 @@ function FilesSection({ busy }: { busy: boolean }) {
           {data.more > 0 && <p className="section-hint">…and {data.more.toLocaleString()} more.</p>}
         </div>
       )}
+      {data.flagged > 0 && <FixFiles busy={busy} />}
+      <RecentFixes />
     </section>
+  );
+}
+
+interface FixItem {
+  action: "move" | "set_aside" | "skip"; name: string; new_name: string; from_number: number;
+  to_number: number | null; label: string; reason: string;
+}
+interface FixSeries {
+  series_id: number; series: string; unavailable: string; move: number; set_aside: number; skip: number;
+  items: FixItem[];
+}
+interface FixPreview { series: FixSeries[]; move: number; set_aside: number; skip: number }
+interface FixDone { id: string; series_id: number; series: string; at: string; undone: boolean; summary: string }
+
+// Step 6.2: fix files that don't match. A preview first; nothing moves until Apply.
+function FixFiles({ busy }: { busy: boolean }) {
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const preview = useQuery({
+    queryKey: ["catalog-fix-preview"],
+    queryFn: () => api.get<FixPreview>("/catalog/files/fixes/preview"),
+    enabled: open,
+  });
+  const refresh = () => {
+    for (const key of ["catalog-files", "catalog-fix-preview", "catalog-fixes", "catalog-overview"]) {
+      queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  };
+  const one = useMutation({
+    mutationFn: (id: number) => api.post(`/catalog/series/${id}/files/fix`, {}),
+    onSuccess: refresh,
+  });
+  const all = useMutation({
+    mutationFn: (ids: number[]) => api.post("/catalog/files/fixes", { series_ids: ids }),
+    onSuccess: refresh,
+  });
+  const ready = (preview.data?.series ?? []).filter((s) => s.move + s.set_aside > 0 && !s.unavailable);
+  const say = (it: FixItem) => {
+    if (it.action === "move") return `becomes chapter ${it.label}, renamed to ${it.new_name}`;
+    if (it.action === "set_aside") return `set aside (${it.reason})`;
+    return `left alone: ${it.reason}`;
+  };
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h4>Fix files that don't match</h4>
+      <p className="section-hint">
+        Each file is linked to the chapter the evidence names and renamed to that chapter's name. When that chapter
+        already has a file, the extra file goes to a "_set aside" folder next to it; nothing is deleted. The chapter
+        the file was wrongly linked to becomes missing, and normal monitoring downloads it. Files that hold part of a
+        chapter or two chapters are left alone. Every fix can be undone below.
+      </p>
+      <button className={`btn${open ? " primary" : ""}`} onClick={() => setOpen(!open)}>
+        {open ? "Hide the preview" : "Preview the fixes"}</button>
+      {open && preview.isLoading && <Spinner />}
+      <ErrorNotice error={preview.error ?? one.error ?? all.error} />
+      {open && preview.data && (
+        <>
+          <p>
+            {preview.data.move.toLocaleString()} file(s) relinked and renamed,{" "}
+            {preview.data.set_aside.toLocaleString()} set aside, {preview.data.skip.toLocaleString()} left alone,
+            in {preview.data.series.length.toLocaleString()} series.
+          </p>
+          {ready.length > 0 && (
+            <button className="btn primary" disabled={busy || all.isPending}
+              onClick={() => all.mutate(ready.map((s) => s.series_id))}>
+              Apply to all {ready.length.toLocaleString()} series</button>
+          )}
+          <div style={{ maxHeight: 520, overflow: "auto", marginTop: 8 }}>
+            {preview.data.series.map((s) => (
+              <details key={s.series_id} style={{ marginBottom: 6 }}>
+                <summary>
+                  <Link to={`/series/${s.series_id}?sources`}>{s.series}</Link>{" "}
+                  <span className="section-hint">
+                    {s.move} relinked · {s.set_aside} set aside · {s.skip} left alone
+                    {s.unavailable && ` · folder not available: ${s.unavailable}`}
+                  </span>{" "}
+                  {s.move + s.set_aside > 0 && !s.unavailable && (
+                    <button className="btn" disabled={busy || one.isPending}
+                      onClick={(e) => { e.preventDefault(); one.mutate(s.series_id); }}>Apply</button>
+                  )}
+                </summary>
+                <table className="data-table">
+                  <thead><tr><th style={{ width: 90 }}>Linked as</th><th>File</th><th>What happens</th></tr></thead>
+                  <tbody>
+                    {s.items.map((it, i) => (
+                      <tr key={i}>
+                        <td>{it.from_number}</td>
+                        <td className="section-hint">{it.name}</td>
+                        <td>{say(it)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </details>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function RecentFixes() {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["catalog-fixes"],
+    queryFn: () => api.get<FixDone[]>("/catalog/files/fixes"),
+    refetchInterval: 30000,
+  });
+  const undo = useMutation({
+    mutationFn: (id: string) => api.post<{ restored: number; problems: string[] }>(
+      `/catalog/files/fixes/${id}/undo`, {}),
+    onSuccess: () => {
+      for (const key of ["catalog-files", "catalog-fix-preview", "catalog-fixes"]) {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      }
+    },
+  });
+  if (!data || data.length === 0) return null;
+  return (
+    <details style={{ marginTop: 12 }}>
+      <summary>Files fixed ({data.length})</summary>
+      <ErrorNotice error={undo.error} />
+      {undo.data && undo.data.problems.length > 0 && (
+        <p className="section-hint">Undone, except: {undo.data.problems.join("; ")}</p>
+      )}
+      <table className="data-table">
+        <thead><tr><th>When</th><th>Series</th><th>What changed</th><th /></tr></thead>
+        <tbody>
+          {data.map((f) => (
+            <tr key={f.id}>
+              <td className="section-hint">{new Date(f.at).toLocaleString()}</td>
+              <td><Link to={`/series/${f.series_id}?sources`}>{f.series}</Link></td>
+              <td className="section-hint">{f.summary}</td>
+              <td>{f.undone ? <span className="section-hint">undone</span> : (
+                <button className="btn" disabled={undo.isPending} onClick={() => undo.mutate(f.id)}>Undo</button>
+              )}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
   );
 }

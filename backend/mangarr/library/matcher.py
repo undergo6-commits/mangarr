@@ -30,6 +30,11 @@ from .archive_members import (
 T = TypeVar("T")
 
 ARCHIVE_EXTS = {".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z"}
+# Fork (catalog step 6.2): files moved aside by "fix files that don't match"
+# live here, inside the series folder. They are kept, never deleted, but no
+# scan, match or cleanup may read them as chapters again.
+SET_ASIDE_DIR = "_set aside"
+
 SIDECAR_IMAGE_STEMS = {
     "banner", "cover", "fanart", "folder", "poster", "thumb", "thumbnail",
 }
@@ -111,7 +116,7 @@ def find_media_files(
 
     image_dirs: set[Path] = set()
     for p in sorted(files):
-        if not p.is_file():
+        if SET_ASIDE_DIR in p.parts or not p.is_file():
             continue
         suffix = p.suffix.lower()
         if suffix in ARCHIVE_EXTS or (include_pdfs and pdf_header_present(p)):
