@@ -242,6 +242,9 @@ class CatalogStore:
         self._write_lock = threading.Lock()
         self._ready = False
         self._ready_lock = threading.Lock()
+        # Fork: a read inside another read on the same thread reuses its
+        # connection (see read()).
+        self._local = threading.local()
 
     # ------------------------------------------------------------ plumbing
 
@@ -288,12 +291,23 @@ class CatalogStore:
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
+        """A connection for reading. Fork: a read opened while another read
+        is open on the same thread shares its connection, so a pass over many
+        series (wrapped in one outer read) opens catalog.db once instead of
+        several times per series. Connections are in autocommit mode, so each
+        statement still sees the latest committed data."""
         if not self._ready:
             self.ensure_schema()
+        shared = getattr(self._local, "conn", None)
+        if shared is not None:
+            yield shared
+            return
         conn = self._connect()
+        self._local.conn = conn
         try:
             yield conn
         finally:
+            self._local.conn = None
             conn.close()
 
     @contextmanager

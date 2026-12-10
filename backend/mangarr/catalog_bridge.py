@@ -553,21 +553,27 @@ _job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "ski
 JOB_KINDS = ("agree", "split", "control", "leftovers", "files", "fixfiles")
 
 
-async def _library() -> list[dict]:
-    """Every linked series with what the operational side knows about it."""
+async def _library(series_id: int | None = None) -> list[dict]:
+    """Every linked series with what the operational side knows about it
+    (``series_id``: just that one; fork: it no longer reads the whole
+    library to recompute one row)."""
     from sqlalchemy import select
 
     from .db import session_scope
     from .models import Chapter, Series
 
     async with session_scope() as session:
-        series = (await session.execute(
-            select(Series.id, Series.title, Series.catalog_uuid, Series.catalog_controlled, Series.root_folder_id)
-            .where(Series.deletion_pending.is_(False)).where(Series.catalog_uuid.is_not(None))
-            .order_by(Series.title))).all()
-        chapters = (await session.execute(select(
-            Chapter.series_id, Chapter.number, Chapter.downloaded, Chapter.monitored,
-            Chapter.excluded, Chapter.canonical_uuid))).all()
+        series_q = (select(Series.id, Series.title, Series.catalog_uuid, Series.catalog_controlled,
+                           Series.root_folder_id)
+                    .where(Series.deletion_pending.is_(False)).where(Series.catalog_uuid.is_not(None))
+                    .order_by(Series.title))
+        chapters_q = select(Chapter.series_id, Chapter.number, Chapter.downloaded, Chapter.monitored,
+                            Chapter.excluded, Chapter.canonical_uuid)
+        if series_id is not None:
+            series_q = series_q.where(Series.id == series_id)
+            chapters_q = chapters_q.where(Chapter.series_id == series_id)
+        series = (await session.execute(series_q)).all()
+        chapters = (await session.execute(chapters_q)).all() if series else []
     from .catalog.labels import label_from_number
 
     from .catalog.readiness import known_labels
@@ -584,12 +590,18 @@ async def _library() -> list[dict]:
         elif (c.series_id in controlled and c.monitored and not c.excluded and not c.canonical_uuid):
             candidates.setdefault(c.series_id, []).append(label_from_number(c.number) or "?")
     store = get_catalog().store
-    leftovers: dict[int, list[str]] = {}
-    for sid, labels in candidates.items():
-        known = await asyncio.to_thread(known_labels, store, controlled[sid])
-        kept = [label for label in labels if label not in known]
-        if kept:
-            leftovers[sid] = kept
+
+    def find_leftovers() -> dict[int, list[str]]:
+        out: dict[int, list[str]] = {}
+        with store.read():  # one catalog.db connection for every series
+            for sid, labels in candidates.items():
+                known = known_labels(store, controlled[sid])
+                kept = [label for label in labels if label not in known]
+                if kept:
+                    out[sid] = kept
+        return out
+
+    leftovers = await asyncio.to_thread(find_leftovers) if candidates else {}
     return [{"id": s.id, "title": s.title, "uuid": s.catalog_uuid, "controlled": bool(s.catalog_controlled),
              "owned": owned.get(s.id, set()), "leftovers": leftovers.get(s.id, []),
              "has_root": s.root_folder_id is not None} for s in series]
@@ -614,23 +626,28 @@ def _readiness_rows(library: list[dict]) -> list[dict]:
 
     store = get_catalog().store
     out = []
-    for s in library:
-        try:
-            r = readiness(store, s["uuid"], owned=s["owned"])
-        except Exception as exc:  # noqa: BLE001 — one series never breaks the overview
-            r = {"state": "error", "bulk_ok": False, "reasons": [f"{type(exc).__name__}: {exc}"],
-                 "questions": 0, "put_off": 0, "set_aside": 0, "kinds": {}, "agree": None, "split": None,
-                 "whole": None, "downloadable": 0, "held_parts": 0, "identity": "unknown", "collection": None}
-        r = apply_root_check(dict(r), s.get("has_root", True))
-        out.append({
-            "id": s["id"], "title": s["title"], "controlled": s["controlled"],
-            "leftovers": s["leftovers"], "owned": len(s["owned"]),
-            **{k: r.get(k) for k in ("state", "bulk_ok", "reasons", "questions", "put_off", "set_aside",
-                                     "kinds", "agree", "split", "whole", "downloadable", "held_parts",
-                                     "identity")},
-            "collected": (r.get("collection") or {}).get("outcome"),
-        })
+    with store.read():  # one catalog.db connection for the whole pass
+        for s in library:
+            out.append(_readiness_row(store, readiness, s))
     return out
+
+
+def _readiness_row(store, readiness, s: dict) -> dict:
+    try:
+        r = readiness(store, s["uuid"], owned=s["owned"])
+    except Exception as exc:  # noqa: BLE001 — one series never breaks the overview
+        r = {"state": "error", "bulk_ok": False, "reasons": [f"{type(exc).__name__}: {exc}"],
+             "questions": 0, "put_off": 0, "set_aside": 0, "kinds": {}, "agree": None, "split": None,
+             "whole": None, "downloadable": 0, "held_parts": 0, "identity": "unknown", "collection": None}
+    r = apply_root_check(dict(r), s.get("has_root", True))
+    return {
+        "id": s["id"], "title": s["title"], "controlled": s["controlled"],
+        "leftovers": s["leftovers"], "owned": len(s["owned"]),
+        **{k: r.get(k) for k in ("state", "bulk_ok", "reasons", "questions", "put_off", "set_aside",
+                                 "kinds", "agree", "split", "whole", "downloadable", "held_parts",
+                                 "identity")},
+        "collected": (r.get("collection") or {}).get("outcome"),
+    }
 
 
 async def refresh_overview() -> None:
@@ -667,7 +684,7 @@ async def refresh_overview() -> None:
 
 async def refresh_row(series_id: int) -> dict | None:
     """Recompute one series' row (after you answer one of its questions)."""
-    library = [s for s in await _library() if s["id"] == series_id]
+    library = await _library(series_id)
     if not library:
         return None
     import time
