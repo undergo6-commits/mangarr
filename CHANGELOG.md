@@ -5,6 +5,41 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog: extras, chapters combined from parts, numbering restarts
+- Settings → Catalog → **Extras**: catalog-managed series download confirmed
+  bonus chapters, omakes and specials when on; off (default) keeps holding them.
+- A chapter no source has whole, but one site has every part of (confirmed by
+  you, with a known number of parts), is downloaded as **one file combined from
+  its parts**, in order. A whole release from any source still comes first.
+  Sources that check each chapter's identity (Fanfox, Toonily) aren't used for this.
+- New question in Chapter sources: **a site that restarts its numbering each
+  season** ("Season 2 Chapter 1") can be numbered continuously (season 2 chapter
+  1 becomes the chapter after season 1's last). Only explicit season markers
+  count; the site's own numbers stay on the release; "No" stops asking.
+
+### Matching files on disk
+- A series with no source linked yet now gets chapter rows from files named as
+  whole chapters, so they match right away (before, they stayed unmatched until
+  a source was linked).
+- With **Chapters only** on, a file named with a chapter number is that chapter
+  or nothing: it is never read as a whole-volume file covering other chapters.
+
+### Mangarr Catalog: file check (files on disk)
+- Catalog page → **Files on disk**: files linked to catalog chapters by the
+  number in their name are checked against real evidence of which chapter they
+  are, using only mappings you confirmed: the release Mangarr downloaded the file
+  from, the site the folder came from (a Suwayomi folder: the site lists this
+  file name, or numbers the chapter that way, offset included), or a ComicInfo
+  title that isn't just "Chapter N". A bare number never counts.
+- Results: **Evidence matches**, **Don't match** (evidence says another chapter, only
+  part of a chapter, or several chapters together; listed with the reason),
+  **Number only**. Evidence collection only, while the chapter/volume
+  architecture is reviewed: nothing is confirmed (the link stays "by number"),
+  no file is moved, renamed or downloaded, and nothing is un-wanted.
+- A chapter downloaded on a catalog-managed series records its release as
+  evidence when it is installed. A check only applies to the file it looked at:
+  a new file drops the old result.
+
 ### Mangarr Catalog: simpler Chapter sources window
 - The window now starts with one line about the sources, who decides downloads,
   and **Needs your decision**: plain questions with their answers as buttons —

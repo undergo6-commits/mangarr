@@ -461,8 +461,13 @@ def find_series_media_files(
 def match_files(
     media: list[MediaFile], chapters: list[Chapter], *,
     manual_pdfs: dict[tuple[int, int], list[Chapter]] | None = None,
+    chapters_only: bool = False,
 ) -> MatchResult:
-    """Match single chapters and full chapter/volume spans to tracked rows."""
+    """Match single chapters and full chapter/volume spans to tracked rows.
+
+    Fork: with ``chapters_only``, a file named with a chapter number is that
+    chapter or nothing: when no row has its number it stays unmatched instead
+    of being read as a whole-volume file covering its volume's chapters."""
     by_number = {c.number: c for c in chapters}
     chapters_in_volume: dict[int, list[Chapter]] = {}
     for c in chapters:
@@ -507,7 +512,7 @@ def match_files(
         if chapter is not None:
             matched.append(MatchedFile(media=mf, chapter=chapter, volume=None,
                                        covered_chapters=[chapter]))
-        elif mf.volume_number is not None:
+        elif mf.volume_number is not None and not (chapters_only and mf.chapter_number is not None):
             content = None if mf.is_dir else archive_chapter_numbers(mf.path)
             if content is not None:
                 covered = [c for c in chapters if c.number in content]

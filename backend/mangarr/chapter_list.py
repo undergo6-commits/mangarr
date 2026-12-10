@@ -44,13 +44,15 @@ def active_span(numbers: Iterable[float]) -> tuple[float, float] | None:
     return min(values), max(values)
 
 
-def disk_whole_number(item, known: set[float], span: tuple[float, float] | None) -> float | None:
+def disk_whole_number(item, known: set[float], span: tuple[float, float] | None,
+                      *, unbounded: bool = False) -> float | None:
     """The whole chapter a media file proves, when it should be added.
 
     Only a single, explicitly labeled chapter ("Ch." / "Chapter", with or
     without a volume in the name) that is not a range or a folder of images,
-    inside the series' span."""
-    if span is None or item.is_dir:
+    inside the series' span. Fork: ``unbounded`` (a series with no source
+    linked yet, so no chapter list to give a span) takes any such chapter."""
+    if (span is None and not unbounded) or item.is_dir:
         return None
     number = item.chapter_number
     coverage = item.coverage
@@ -59,6 +61,6 @@ def disk_whole_number(item, known: set[float], span: tuple[float, float] | None)
     if coverage is None or not coverage.explicit_chapter or coverage.ambiguous or coverage.is_range:
         return None
     number = float(number)
-    if number in known or not (span[0] <= number <= span[1]):
+    if number in known or (span is not None and not unbounded and not (span[0] <= number <= span[1])):
         return None
     return number

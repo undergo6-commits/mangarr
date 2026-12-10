@@ -75,6 +75,16 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
         sources); every other series keeps Mangarr's own rules. Off: nothing is recorded, and switched series
         wait instead of downloading.
       </p>
+      <div className="form-row">
+        <label>Extras</label>
+        <Toggle on={form.catalog_extras === "true"}
+          onChange={(value) => setForm({ ...form, catalog_extras: value ? "true" : "false" })}
+          label="Download bonus chapters, omakes and specials" />
+      </div>
+      <p className="section-hint">
+        For series the catalog manages. On: confirmed extras get their own chapter and are downloaded like any
+        other chapter. Off: they are held (listed, not downloaded).
+      </p>
 
       <h4>MangaBaka snapshot</h4>
       {status.isError && <ErrorNotice error={status.error} />}

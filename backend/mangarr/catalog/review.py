@@ -13,6 +13,9 @@ from datetime import datetime, timedelta, timezone
 from .labels import label_from_number, normalize_label, sort_key
 from .observations import SeriesRef, ensure_series
 from .reconcile import propose
+from .resets import RESET_PREFIX
+from .resets import decide as decide_reset
+from .resets import find as find_resets
 from .store import CatalogStore, utcnow
 
 RELATIONS = ("exact", "offset", "split_part", "combined", "partial", "extra")
@@ -130,7 +133,8 @@ def attention(store: CatalogStore, series_uuid: str, *, owned: set[str] | None =
     "combined" (one source's numbering pattern), "whole_or_part" (one
     source's single copies of chapters others release in parts, grouped),
     "lonely" (only one source lists the chapter), "unplaced" (a release the
-    catalog couldn't place). Items put off carry ``deferred: True``.
+    catalog couldn't place), "reset" (a site that restarts its numbering each
+    season: number continuously?). Items put off carry ``deferred: True``.
 
     A chapter only one source lists waits for a second source: it is asked
     about only after LONELY_WAIT, and only if it isn't in ``owned`` (the
@@ -148,6 +152,7 @@ def attention(store: CatalogStore, series_uuid: str, *, owned: set[str] | None =
             " JOIN catalog_providers p ON p.key=ps.provider_key"
             " WHERE ps.series_uuid=? AND ps.active=1 AND r.listed=1"
             " ORDER BY r.parsed_number", (series_uuid,)).fetchall()
+        resets = find_resets(conn, series_uuid)
     lonely = _lonely_labels(rows)
     open_rows = [r for r in rows if r["decided_by"] == "auto" and r["state"] == "proposed"]
     items: list[dict] = []
@@ -259,6 +264,8 @@ def attention(store: CatalogStore, series_uuid: str, *, owned: set[str] | None =
             "key": f"release|{u['release_id']}", "kind": "unplaced", "release_id": u["release_id"],
             "label": guess, "part_hint": part_hint, "sentence": sentence, "set_aside": set_aside,
         })
+    # a site that restarts its numbering each season (asked per site)
+    items.extend({k: v for k, v in r.items() if k != "moves"} for r in resets)
     for item in items:
         item["deferred"] = item["key"] in deferred
     return items
@@ -314,6 +321,12 @@ def decide_whole(store: CatalogStore, series_uuid: str, ps_id: int | None, whole
 
 def decide_pattern(store: CatalogStore, series_uuid: str, key: str, accept: bool,
                    expected_count: int | None = None) -> dict:
+    if key.startswith(RESET_PREFIX):
+        try:
+            ps_id = int(key[len(RESET_PREFIX):])
+        except ValueError:
+            raise ReviewError("unknown question") from None
+        return decide_reset(store, series_uuid, ps_id, accept, expected_count)
     if key.startswith(WHOLE_PREFIX):
         rest = key[len(WHOLE_PREFIX):]
         try:

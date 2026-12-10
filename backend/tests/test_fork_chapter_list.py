@@ -128,3 +128,33 @@ def test_main_mode_cleanup_keeps_evidenced_whole_chapters():
 
     decimal = Chapter(id=4, number=10.1, downloaded=True, file_path="/x/Ch. 0010.1.cbz")
     assert not _whole_with_evidence(decimal, {10.1}, set(), span)
+
+
+def test_series_without_a_source_gets_rows_from_whole_chapter_files(tmp_path):
+    """Fork (Parallel Paradise): files sat unmatched until a source was linked."""
+    series = split_series([])
+    files = [tmp_path / name for name in ("Vol.01 Chapter 001.cbz", "Chapter 002.cbz", "Vol.03 Ch. 25.cbz")]
+    for path in files:
+        make_cbz(path)
+
+    assert scan_series(series, list(series.chapters), [tmp_path]).added_chapters == 0  # as before
+    result = scan_series(series, list(series.chapters), [tmp_path], no_sources=True)
+
+    assert result.added_chapters == 3
+    assert sorted(c.number for c in series.chapters if c.downloaded) == [1.0, 2.0, 25.0]
+    assert not result.unmatched and result.volume_files == 0
+
+
+def test_chapters_only_never_reads_a_chapter_file_as_a_volume(tmp_path):
+    series = split_series([1, 2, 3])
+    for c in series.chapters:
+        c.volume = 1
+    make_cbz(tmp_path / "Vol.01 Chapter 040.cbz")  # no row 40
+
+    result = scan_series(series, list(series.chapters), [tmp_path], chapters_only=True)
+    assert not any(c.downloaded for c in series.chapters)
+    assert [m.path.name for m in result.unmatched] == ["Vol.01 Chapter 040.cbz"]
+
+    # without chapters-only the old behaviour stands: it covers volume 1
+    result = scan_series(series, list(series.chapters), [tmp_path])
+    assert all(c.downloaded for c in series.chapters)

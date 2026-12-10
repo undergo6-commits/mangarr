@@ -360,11 +360,14 @@ LINK_NUMBER, LINK_CREATED, LINK_VERIFIED = "number", "created", "verified"
 def file_links(series) -> dict:
     """Chapter files whose link to the catalog rests on the number alone."""
     linked = [c for c in series.chapters if c.canonical_uuid]
-    by_number = [c for c in linked if c.downloaded and (c.catalog_link or LINK_NUMBER) == LINK_NUMBER]
+    files = [c for c in linked if c.downloaded]
+    verified = [c for c in files if file_verified(c)]
+    flagged = [c for c in files if file_flag(c)]
     return {
         "linked": len(linked),
-        "files_by_number": len(by_number),
-        "files_verified": sum(1 for c in linked if c.downloaded and c.catalog_link == LINK_VERIFIED),
+        "files_by_number": len(files) - len(verified),
+        "files_verified": len(verified),
+        "files_flagged": len(flagged),
     }
 
 
@@ -386,16 +389,49 @@ def label_number(label: str) -> float | None:
         return None
 
 
-async def load_plan(series):
+EXTRAS_KEY = "catalog_extras"
+_extras_cache: dict = {"value": False, "at": None}
+
+
+async def extras_wanted() -> bool:
+    """Settings -> Catalog -> download extras (bonus chapters, omakes,
+    specials). Read at most every 30 s; off until you choose."""
+    import time
+
+    now = time.monotonic()
+    if _extras_cache["at"] is not None and now - _extras_cache["at"] < 30:
+        return _extras_cache["value"]
+    from sqlalchemy import select
+
+    from .db import session_scope
+    from .models import Setting
+
+    try:
+        async with session_scope() as session:
+            value = await session.scalar(select(Setting.value).where(Setting.key == EXTRAS_KEY))
+    except Exception:  # noqa: BLE001 - keep the last known answer
+        return _extras_cache["value"]
+    _extras_cache.update(value=(value == "true"), at=now)
+    return _extras_cache["value"]
+
+
+def forget_extras_setting() -> None:
+    _extras_cache["at"] = None
+
+
+async def load_plan(series, *, extras: bool | None = None):
     """The series' download plan, or None when it isn't in the catalog.
-    Raises CatalogUnavailable when the catalog can't be read."""
+    Raises CatalogUnavailable when the catalog can't be read. Extras are
+    held unless you chose to download them (``extras`` overrides)."""
     from .catalog.acquisition import build_plan
     from .catalog.service import get_catalog
 
     if not getattr(series, "catalog_uuid", None):
         return None
+    if extras is None:
+        extras = await extras_wanted()
     try:
-        return await asyncio.to_thread(build_plan, get_catalog().store, series.catalog_uuid)
+        return await asyncio.to_thread(build_plan, get_catalog().store, series.catalog_uuid, extras=extras)
     except Exception as exc:  # noqa: BLE001
         raise CatalogUnavailable(f"{type(exc).__name__}: {exc}") from None
 
@@ -480,7 +516,7 @@ async def install_problem(series, chapter, source: str, release_id: str) -> str 
         return f"{CATALOG_HOLD}: catalog unavailable ({exc})"
     if plan is None:
         return f"{CATALOG_HOLD}: the series isn't in the catalog"
-    label = plan.release_label.get((source, str(release_id)))
+    label = plan.label_for(source, str(release_id))
     if label is None:
         return f"{CATALOG_HOLD}: this release is no longer confirmed for any chapter; review it in Chapter sources"
     if chapter.canonical_uuid != plan.chapters[label].uuid:
@@ -514,7 +550,7 @@ _overview: dict = {"computing": False, "again": False, "computed_at": None, "ser
 # recount that started earlier must not put back what it read before that
 _row_touched: dict[int, float] = {}
 _job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "skipped": [], "error": ""}
-JOB_KINDS = ("agree", "split", "control", "leftovers")
+JOB_KINDS = ("agree", "split", "control", "leftovers", "files")
 
 
 async def _library() -> list[dict]:
@@ -700,7 +736,7 @@ async def _run_job(kind: str, items: list) -> None:
             sid = item["series_id"] if isinstance(item, dict) else int(item)
             try:
                 problem = await {"agree": _bulk_agree, "split": _bulk_split, "control": _bulk_control,
-                                 "leftovers": _bulk_leftovers}[kind](sid, item)
+                                 "leftovers": _bulk_leftovers, "files": _bulk_files}[kind](sid, item)
             except Exception as exc:  # noqa: BLE001
                 problem = f"{type(exc).__name__}: {exc}"
             if problem:
@@ -829,3 +865,180 @@ async def _bulk_leftovers(series_id: int, item) -> str | None:
     finally:
         lock.release()
     return None
+
+
+# ------------------------------------------------ catalog file check
+#
+# Files linked by number alone are checked against evidence of which
+# catalog chapter they really are (see catalog/filecheck.py). Read-only
+# evidence collection (user, 2026-12-10, pending the chapter/volume
+# architecture review): only chapters.file_check is written. catalog_link is
+# never set to "verified" here, and no file is moved, renamed, deleted,
+# remapped or downloaded because of a result.
+
+def _file_check(chapter) -> dict:
+    import json
+
+    try:
+        data = json.loads(chapter.file_check or "{}")
+    except ValueError:
+        return {}
+    # a check only describes the file it looked at
+    return data if data.get("path") == (chapter.file_path or "") else {}
+
+
+def file_verified(chapter) -> bool:
+    """The evidence matches the linked chapter (evidence only, not a confirmation)."""
+    return bool(chapter.downloaded and _file_check(chapter).get("v") == "verified")
+
+
+def file_flag(chapter) -> dict | None:
+    """The current check, when it says the file isn't (only) its chapter."""
+    data = _file_check(chapter) if chapter.downloaded else {}
+    return data if data.get("v") in ("disagree", "part", "combined") else None
+
+
+def _set_check(chapter, v: str, labels: list[str], how: str) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    chapter.file_check = json.dumps({
+        "v": v, "labels": labels, "how": how, "path": chapter.file_path or "",
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+
+
+def note_installed(series, chapter, *, checked: bool) -> None:
+    """A new file was just installed for the chapter. ``checked``: it is a
+    direct download that passed install_problem on a catalog-managed series
+    (its release is confirmed for this chapter): that is recorded as
+    evidence. Otherwise nothing is recorded; the old check no longer applies
+    because it names the previous file."""
+    if checked and controlled(series) and chapter.canonical_uuid:
+        _set_check(chapter, "verified", [], "download")
+
+
+async def check_series_files(series_id: int, *, read_titles: bool = True, recheck: bool = False) -> dict:
+    """Check every linked chapter file of one series. Returns counts."""
+    from pathlib import Path
+
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from . import origin as origin_mod
+    from . import settings_service
+    from .catalog.filecheck import FileFacts, build_index, check
+    from .catalog.service import get_catalog
+    from .db import session_scope
+    from .filename import parse_filename
+    from .jobs.tasks import acquire_series_lock
+    from .models import Download, DownloadStatus, Series
+
+    counts = {"checked": 0, "verified": 0, "disagree": 0, "part": 0, "combined": 0, "none": 0}
+    lock = await acquire_series_lock(series_id)
+    try:
+        async with session_scope() as session:
+            series = await session.scalar(
+                select(Series).where(Series.id == series_id)
+                .options(selectinload(Series.chapters), selectinload(Series.root_folder)))
+            if series is None or not series.catalog_uuid:
+                raise ValueError("not in the catalog")
+            idx = await asyncio.to_thread(build_index, get_catalog().store, series.catalog_uuid)
+            values = await settings_service.get_all(session)
+            site = origin_mod.effective(series.root_folder, values)
+            root = str(Path(series.root_folder.path)) if series.root_folder else ""
+            last_dl: dict[int, tuple[str, str]] = {}
+            for chapter_id, source, payload in (await session.execute(
+                    select(Download.chapter_id, Download.source_name, Download.payload)
+                    .where(Download.series_id == series_id, Download.status == DownloadStatus.DONE,
+                           Download.chapter_id.is_not(None))
+                    .order_by(Download.id))).all():
+                last_dl[chapter_id] = (source, str(payload))
+            todo = []
+            for c in series.chapters:
+                if not (c.downloaded and c.file_path and c.canonical_uuid):
+                    continue
+                label = idx.labels.get(c.canonical_uuid)
+                if label is None:
+                    continue
+                current = _file_check(c)
+                if not recheck and current.get("v") in ("verified", "disagree", "part", "combined"):
+                    continue
+                path = Path(c.file_path)
+                dl = last_dl.get(c.id)
+                came_from = c.file_source or ""
+                facts = FileFacts(
+                    label=label, stem=path.stem if path.suffix else path.name,
+                    number=parse_filename(path.stem if path.suffix else path.name).chapter_number,
+                    download=dl if dl and came_from == dl[0] else None,
+                    # the folder's site, for files that were saved there by it
+                    origin=site if site and c.file_path.startswith(root) and came_from in ("", site) else "",
+                )
+                todo.append((c, facts))
+
+            def run() -> list:
+                from .comicinfo import read_comicinfo
+
+                out = []
+                for c, facts in todo:
+                    verdict = check(idx, facts)
+                    if verdict.v == "none" and read_titles and not Path(c.file_path).is_dir():
+                        try:
+                            facts.title = read_comicinfo(Path(c.file_path)).title
+                        except Exception:  # noqa: BLE001 - unreadable archive: no evidence
+                            facts.title = None
+                        if facts.title:
+                            verdict = check(idx, facts)
+                    out.append((c, verdict))
+                return out
+
+            for c, verdict in await asyncio.to_thread(run):
+                _set_check(c, verdict.v, verdict.labels, verdict.how)
+                counts["checked"] += 1
+                counts[verdict.v] += 1
+            await session.commit()
+    finally:
+        lock.release()
+    return counts
+
+
+async def _bulk_files(series_id: int, item) -> str | None:
+    """Results are recorded per file (see file_report), not as skips."""
+    await check_series_files(series_id, recheck=bool(isinstance(item, dict) and item.get("recheck")))
+    return None
+
+
+async def file_report(limit: int = 500) -> dict:
+    """Library-wide counts and the files whose evidence disagrees."""
+    from pathlib import Path
+
+    from sqlalchemy import select
+
+    from .db import session_scope
+    from .models import Chapter, Series
+
+    async with session_scope() as session:
+        rows = (await session.execute(
+            select(Chapter.id, Chapter.series_id, Chapter.number, Chapter.file_path, Chapter.downloaded,
+                   Chapter.catalog_link, Chapter.file_check, Series.title)
+            .join(Series, Series.id == Chapter.series_id)
+            .where(Chapter.canonical_uuid.is_not(None), Chapter.downloaded.is_(True),
+                   Series.catalog_uuid.is_not(None)))).all()
+    counts = {"files": 0, "verified": 0, "unchecked": 0, "no_evidence": 0, "flagged": 0}
+    flagged = []
+    for r in rows:
+        counts["files"] += 1
+        data = _file_check(r)
+        v = data.get("v")
+        if v is None:
+            counts["unchecked"] += 1
+        elif v == "verified":
+            counts["verified"] += 1
+        elif v in ("disagree", "part", "combined"):
+            counts["flagged"] += 1
+            flagged.append({"chapter_id": r.id, "series_id": r.series_id, "series": r.title,
+                            "number": r.number, "file": Path(r.file_path).name, "v": v,
+                            "labels": data.get("labels", []), "how": data.get("how", "")})
+        else:
+            counts["no_evidence"] += 1
+    flagged.sort(key=lambda f: (f["series"].casefold(), f["number"]))
+    return {**counts, "items": flagged[:limit], "more": max(0, len(flagged) - limit)}
