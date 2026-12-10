@@ -2929,3 +2929,14 @@ select:not([multiple])[size="1"] {
 .queue-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; }
 .queue-summary > span:first-child { flex: 1; min-width: 260px; }
 .queue-summary select { max-width: 360px; }
+
+/* Fork (branding): sidebar navigation marks. Gold, dimmed until hovered or
+   active so the current page still stands out; the mobile tab bar's active
+   tab keeps the accent colour. */
+.pirate-nav-icon { color: #F5B82E; opacity: 0.7; transition: opacity 0.15s; }
+.nav-item:hover .pirate-nav-icon,
+.nav-item.active .pirate-nav-icon,
+.sidebar-search:hover .pirate-nav-icon { opacity: 1; }
+@media (max-width: 768px) {
+  .nav-item.active .pirate-nav-icon { color: var(--accent); }
+}
