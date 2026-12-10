@@ -102,6 +102,65 @@ async def test_full_overview_opens_catalog_db_once(maker, tmp_path, sources):  #
     assert len(rows) == 3 and opened[0] <= 2  # leftovers pass + readiness pass
 
 
+# ------------------------------------------------ PR 3: bulk actions, resets
+
+async def test_bulk_action_recounts_only_its_series(maker, tmp_path, sources, monkeypatch):  # noqa: F811
+    import asyncio
+
+    first = await _series(maker, tmp_path, "First")
+    second = await _series(maker, tmp_path, "Second")
+    for sid in (first, second):
+        await catalog_bridge.collect_series(sid)
+    await catalog_bridge.refresh_overview()
+    before = catalog_bridge.overview()
+    recounted: list[list[int]] = []
+    original = catalog_bridge._readiness_rows
+
+    def counting(library):
+        recounted.append(sorted(s["id"] for s in library))
+        return original(library)
+
+    monkeypatch.setattr(catalog_bridge, "_readiness_rows", counting)
+    catalog_bridge.start_job("leftovers", [first])
+    for _ in range(500):
+        if not catalog_bridge.job_progress()["running"]:
+            break
+        await asyncio.sleep(0.02)
+    after = catalog_bridge.overview()
+    assert recounted == [[first]]  # not the whole library
+    assert after["revision"] > before["revision"] and after["computed_at"] == before["computed_at"]
+    assert sorted(r["id"] for r in after["series"]) == sorted(r["id"] for r in before["series"])
+
+
+async def test_a_series_no_longer_linked_loses_its_row(maker, tmp_path, sources):  # noqa: F811
+    from mangarr.models import Series
+
+    sid = await _series(maker, tmp_path, "Gone")
+    await catalog_bridge.collect_series(sid)
+    await catalog_bridge.refresh_overview()
+    assert any(r["id"] == sid for r in catalog_bridge.overview()["series"])
+    async with maker() as session:
+        (await session.get(Series, sid)).deletion_pending = True
+        await session.commit()
+    assert await catalog_bridge.refresh_rows({sid}) == {}
+    assert not any(r["id"] == sid for r in catalog_bridge.overview()["series"])
+
+
+def test_season_marker_search_is_unchanged():
+
+    from mangarr.catalog.resets import _SEASON, season_of
+
+    def old(*texts):
+        for text in texts:
+            m = _SEASON.search(text or "")
+            if m:
+                return int(m.group(1))
+        return None
+
+    cases = [("Mr. S", "12", None), (None, "Season 2 Chapter 1", "S3"), ("Chapter 4", "x", "S03"),
+             ("", "", None), ("Ep. 5", None, "s 7"), ("Bonus S", None, "4"), ("Chapter 10", "Season", "2")]
+    for case in cases:
+        assert season_of(*case) == old(*case), case
 # ---------------------------------------- PR 4: duplicate-page check lookups
 
 def _cbz(path, pages):
