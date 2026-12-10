@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -25,6 +26,7 @@ from .api import (
     system,
     sysinfo,
 )
+from .api import catalog as catalog_api
 from .api import source_report as source_report_api
 from .api.deps import get_api_key, require_api_access
 from .browser_setup import load_browser_login, prepare_environment_login
@@ -59,6 +61,15 @@ async def lifespan(app: FastAPI):
     install_default_pool()  # fork: larger pool for file work (see workers.py)
     logbuffer.install(config.data_dir, config.log_level)
     apply_pending_restore()
+    # Fork: undo any in-place ComicInfo edit a crash interrupted
+    from .comicinfo import recover_journals
+    try:
+        undone = await asyncio.to_thread(recover_journals)
+    except Exception:
+        log.exception("could not check interrupted ComicInfo edits")
+    else:
+        if undone:
+            log.warning("restored %d archive(s) whose ComicInfo edit was interrupted", undone)
     await init_db()
     app.state.environment_login = await prepare_environment_login()
     await scheduler.start()
@@ -67,6 +78,13 @@ async def lifespan(app: FastAPI):
     # Fork (review KAV-R02): save Kavita scan requests still in flight
     from . import kavita_sync
     await kavita_sync.drain()
+    # Fork (catalog): let background catalog writes (observations, Fix Match
+    # identity decisions) finish instead of dropping them
+    from . import catalog_bridge
+    try:
+        await asyncio.wait_for(catalog_bridge.drain(), timeout=30)
+    except Exception:  # noqa: BLE001
+        log.warning("catalog writes still running at shutdown were not awaited")
     scheduler.shutdown()
 
 
@@ -90,6 +108,7 @@ api.include_router(sysinfo.router)
 api.include_router(suwayomi.router)
 api.include_router(kavita_status.router)
 api.include_router(source_report_api.router)
+api.include_router(catalog_api.router)
 app.mount("/api/v1", api)
 
 

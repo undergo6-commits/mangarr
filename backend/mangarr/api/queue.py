@@ -35,6 +35,7 @@ from ..models import (
 from ..schemas import (
     GrabIn, HistoryOut, QueueItemOut, QueueRemoveIn, QueueRemoveOut, QueueStateOut,
 )
+from .. import settings_service
 from ..sources import registry
 
 log = logging.getLogger(__name__)
@@ -424,7 +425,9 @@ class RetryOut(BaseModel):
 
 
 # Fork: a source that rejected a chapter for having another chapter's pages
-# sends the same pages again; bulk Retry leaves those to "Try another source".
+# sends the same pages again; while "Reject duplicate chapters" is on, bulk
+# Retry leaves those to "Try another source". With it off, the same pages are
+# kept, so they are retried like any other failure.
 DUPLICATE_ERROR_PREFIX = "duplicate pages rejected:"
 
 
@@ -436,12 +439,32 @@ async def retry_failed_downloads(body: AlternativeIn, session: AsyncSession = De
         raise HTTPException(422, "No download ids given")
     if len(body.ids) > 2000:
         raise HTTPException(422, "Select at most 2000 items at a time")
+    from ..automation import split_names
+
     out = RetryOut(retried=0, skipped=[])
+    skip_duplicates = (
+        await settings_service.get(session, "reject_duplicate_chapters")
+    ) != "false"
+    blocked_by_series: dict[int, set[str]] = {}
     for download_id in dict.fromkeys(body.ids):
         dl = await session.get(Download, download_id)
-        if dl is not None and dl.status == DownloadStatus.FAILED and (dl.error or "").startswith(
-            DUPLICATE_ERROR_PREFIX
-        ):
+        # Review M-32: bulk Retry respects a source blocked for the series
+        # (by hand or automatically). Retrying one item stays an explicit
+        # override, as before.
+        if dl is not None and dl.series_id is not None:
+            if dl.series_id not in blocked_by_series:
+                series = await session.get(Series, dl.series_id)
+                blocked_by_series[dl.series_id] = set(
+                    split_names(series.blocked_sources) if series else []
+                )
+            if dl.source_name in blocked_by_series[dl.series_id]:
+                out.skipped.append(RetrySkipped(
+                    id=download_id,
+                    reason="the source is blocked for this series; use Try another source",
+                ))
+                continue
+        if skip_duplicates and dl is not None and dl.status == DownloadStatus.FAILED \
+                and (dl.error or "").startswith(DUPLICATE_ERROR_PREFIX):
             out.skipped.append(RetrySkipped(
                 id=download_id,
                 reason="the source sent another chapter's pages; use Try another source",
@@ -465,8 +488,21 @@ async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
         chapter = await session.get(Chapter, body.chapter_id)
         if chapter is None or chapter.excluded:
             raise HTTPException(404, "Chapter not found")
-        await _queue_series(session, chapter.series_id)
-        await _verify_direct_availability(body.source_name, body.external_id, chapter.number)
+        series = await _queue_series(session, chapter.series_id)
+        # fork (catalog): a catalog-controlled series only takes a release
+        # confirmed for this chapter, and the source is asked about its own number
+        from .. import catalog_bridge
+
+        source_number = chapter.number
+        if catalog_bridge.controlled(series):
+            held = await catalog_bridge.install_problem(series, chapter, body.source_name, body.external_id)
+            if held:
+                raise HTTPException(409, held)
+            plan = await catalog_bridge.load_plan(series)
+            usable = plan.release.get((body.source_name, str(body.external_id))) if plan else None
+            if usable is not None and usable.parsed_number is not None:
+                source_number = usable.parsed_number
+        await _verify_direct_availability(body.source_name, body.external_id, source_number)
         series = await _queue_series(session, chapter.series_id)
         dl = await enqueue_direct(
             session, series, chapter, body.source_name, body.external_id, group=body.group

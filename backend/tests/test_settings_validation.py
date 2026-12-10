@@ -119,3 +119,13 @@ class TestPreferredTitleLanguage:
     def test_unknown_language_rejected(self):
         with pytest.raises(ValueError, match="preferred_title_language"):
             validate({"preferred_title_language": "french"})
+
+
+class TestRejectDuplicateChapters:
+    def test_on_by_default(self):
+        assert DEFAULTS["reject_duplicate_chapters"] == "true"
+
+    def test_must_be_true_or_false(self):
+        validate({"reject_duplicate_chapters": "false"})
+        with pytest.raises(ValueError, match="reject_duplicate_chapters"):
+            validate({"reject_duplicate_chapters": "maybe"})

@@ -1,4 +1,5 @@
 import { Icon } from "../components/Icon";
+import { chapterRelease, groupColor, isOfficial, OFFICIAL_COLOR, splitGroups } from "../releaseGroups";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
@@ -37,6 +38,8 @@ import { SeriesIssues } from "../components/MetadataIssues";
 import { sanitizeDescription } from "../sanitize";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SeriesSourceHealth } from "./SystemSources";
+import { FixMatchModal, IdentityChip, MatchWarning } from "../components/FixMatch";
+import { CatalogChaptersModal } from "../components/CatalogChapters";
 
 function InteractiveSearch({
   seriesId,
@@ -957,6 +960,13 @@ export default function SeriesDetail() {
   const [lastPicked, setLastPicked] = useState<number | null>(null);
   const [editingChapter, setEditingChapter] = useState<Chapter | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // fork: show only one release's chapters ("" = all, "?" = unknown)
+  const [releaseFilter, setReleaseFilter] = useState<string | null>(null);
+  const { data: appSettings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.get<Record<string, string>>("/settings"),
+  });
+  const officialNames = splitGroups(appSettings?.official_groups);
   // mobile: the synopsis is clamped to a few lines; tapping it toggles the full text
   const [descExpanded, setDescExpanded] = useState(false);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
@@ -967,6 +977,9 @@ export default function SeriesDetail() {
   const [showSources, setShowSources] = useState(false);
   const [showCleanup, setShowCleanup] = useState(false);
   const [showAutomation, setShowAutomation] = useState(false);
+  const [showFixMatch, setShowFixMatch] = useState(false);
+  // fork: the Catalog page links here with ?sources to open Chapter sources
+  const [showCatalog, setShowCatalog] = useState(() => new URLSearchParams(window.location.search).has("sources"));
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [volumeResult, setVolumeResult] = useState<VolumeResyncResult | null>(null);
   const [resyncPreview, setResyncPreview] = useState<VolumeResyncPreview | null>(null);
@@ -1030,6 +1043,8 @@ export default function SeriesDetail() {
       if (preview.candidates.length > 0) {
         setResyncSource(preview.candidates[0].source);
         setResyncPreview(preview);
+      } else if (preview.chapters_only) {
+        showWorkNotice("Refresh complete.");
       } else {
         showWorkNotice("Refresh complete — no linked source provides volume data.");
       }
@@ -1115,10 +1130,20 @@ export default function SeriesDetail() {
     );
   }
 
-  const hasVolumes = series.chapters.some((c) => c.volume !== null);
+  // fork: releases in this series, for the legend and filter
+  const releaseCounts = new Map<string, number>();
+  for (const c of series.chapters) {
+    if (c.excluded) continue;
+    const name = chapterRelease(c).name ?? "?";
+    releaseCounts.set(name, (releaseCounts.get(name) ?? 0) + 1);
+  }
+  const shownChapters = releaseFilter === null
+    ? series.chapters
+    : series.chapters.filter((c) => (chapterRelease(c).name ?? "?") === releaseFilter);
+  const hasVolumes = shownChapters.some((c) => c.volume !== null);
   const groups = hasVolumes
-    ? groupByVolume(series.chapters)
-    : [{ volume: null, chapters: [...series.chapters].sort((a, b) => b.number - a.number) }];
+    ? groupByVolume(shownChapters)
+    : [{ volume: null, chapters: [...shownChapters].sort((a, b) => b.number - a.number) }];
 
   // chapters in the order they are rendered — the basis for shift-click ranges
   const orderedChapters = groups.flatMap((g) => g.chapters);
@@ -1241,6 +1266,7 @@ export default function SeriesDetail() {
           <th style={{ width: 36 }}></th>
           <th style={{ width: 130 }}>Chapter</th>
           <th>Title</th>
+          <th style={{ width: 170 }}>Release</th>
           <th style={{ width: 120 }}>Status</th>
           <th style={{ width: 125 }}></th>
         </tr>
@@ -1295,6 +1321,9 @@ export default function SeriesDetail() {
               title={ch.title_source ? `Title source: ${ch.title_source}${ch.title_locked ? " (locked)" : ""}` : undefined}
             >
               {ch.title || "—"}
+            </td>
+            <td className="cell-release">
+              <ReleaseTag chapter={ch} officialNames={officialNames} />
             </td>
             <td className="cell-status">
               {ch.excluded ? (
@@ -1439,6 +1468,22 @@ export default function SeriesDetail() {
         </button>
         <button
           className="btn"
+          title="Wrong cover or series? Pick the right MangaUpdates or AniList entry"
+          onClick={() => setShowFixMatch(true)}
+        >
+          <Icon name="link" /> Fix Match
+        </button>
+        {appSettings?.catalog_enabled === "true" && (
+          <button
+            className="btn"
+            title="Compare how each linked source numbers this series' chapters (Mangarr Catalog)"
+            onClick={() => setShowCatalog(true)}
+          >
+            <Icon name="database" /> Chapter sources
+          </button>
+        )}
+        <button
+          className="btn"
           title={series.monitored ? "Stop automatically grabbing new chapters" : "Automatically grab new chapters"}
           onClick={() => toggleMonitor.mutate()}
           disabled={toggleMonitor.isPending}
@@ -1548,6 +1593,7 @@ export default function SeriesDetail() {
                 >
                   Edit title
                 </button>
+                <IdentityChip state={series.identity_state ?? ""} reason={series.identity_reason ?? ""} />
               </h2>
               {series.english_title && series.english_title !== series.title && (
                 <div className="alt-title-line series-alt-title">
@@ -1617,10 +1663,41 @@ export default function SeriesDetail() {
           </div>
         </div>
 
+        {(series.match_warnings?.length ?? 0) > 0 && (
+          <MatchWarning
+            seriesId={seriesId}
+            reasons={series.match_warnings ?? []}
+            onFix={() => setShowFixMatch(true)}
+            onConfirmed={invalidate}
+          />
+        )}
+
         <RelatedTitles seriesId={seriesId} />
 
         <SeriesIssues issues={seriesIssues} onChanged={invalidate} />
 
+        {releaseCounts.size > 1 && (
+          <div className="chapter-selection release-legend" style={{ flexWrap: "wrap" }}>
+            <span className="selection-count">Releases</span>
+            <button className={`btn sm${releaseFilter === null ? " primary" : ""}`} onClick={() => setReleaseFilter(null)}>
+              All
+            </button>
+            {[...releaseCounts.entries()]
+              .sort((a, b) => (a[0] === "?" ? 1 : b[0] === "?" ? -1 : b[1] - a[1]))
+              .map(([name, count]) => {
+                const official = name !== "?" && isOfficial(name, officialNames);
+                const color = name === "?" ? "var(--text-faint)" : official ? OFFICIAL_COLOR : groupColor(name);
+                return (
+                  <button key={name} className={`btn sm${releaseFilter === name ? " primary" : ""}`}
+                    title={name === "?" ? "No group recorded or listed (or several groups list this number)" : official ? "On the official list (Settings → Media Management)" : undefined}
+                    onClick={() => setReleaseFilter(releaseFilter === name ? null : name)}>
+                    <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 9, background: color, marginRight: 6 }} />
+                    {name === "?" ? "Unknown" : name}{official ? " (official)" : ""} · {count}
+                  </button>
+                );
+              })}
+          </div>
+        )}
         {series.chapters.length > 0 && (
           <div className="chapter-selection">
             <span className="selection-count">
@@ -1808,6 +1885,24 @@ export default function SeriesDetail() {
           onChanged={invalidate}
         />
       )}
+      {showCatalog && (
+        <CatalogChaptersModal
+          seriesId={seriesId}
+          title={series.title}
+          onClose={() => setShowCatalog(false)}
+        />
+      )}
+      {showFixMatch && (
+        <FixMatchModal
+          seriesId={seriesId}
+          title={series.title}
+          mangaupdatesId={series.mangaupdates_id}
+          anilistId={series.anilist_id}
+          linkedSources={series.source_links.length}
+          onClose={() => setShowFixMatch(false)}
+          onDone={invalidate}
+        />
+      )}
       {showAutomation && (
         <AutomationModal
           series={series}
@@ -1823,5 +1918,29 @@ export default function SeriesDetail() {
         />
       )}
     </>
+  );
+}
+
+
+/** Fork: the chapter's release as a colored tag (display only). */
+function ReleaseTag({ chapter, officialNames }: { chapter: Chapter; officialNames: string[] }) {
+  const release = chapterRelease(chapter);
+  const listed = release.listed.length ? `Listed by sources as: ${release.listed.join(", ")}` : "";
+  if (!release.name) {
+    return (
+      <span style={{ color: "var(--text-faint)", fontSize: "0.85em" }}
+        title={release.listed.length > 1 ? `Several groups list this number — ${listed}` : "No group recorded for the file, and no source lists one"}>
+        {release.listed.length > 1 ? `${release.listed.length} groups` : "unknown"}
+      </span>
+    );
+  }
+  const official = isOfficial(release.name, officialNames);
+  const color = official ? OFFICIAL_COLOR : groupColor(release.name);
+  const how = release.fromFile ? "Recorded when the file was downloaded" : "The one group the sources list for this number";
+  return (
+    <span className="tag" title={`${how}${listed ? `\n${listed}` : ""}`}
+      style={{ color, borderColor: color, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 160, display: "inline-block" }}>
+      {official ? "Official · " : ""}{release.name}
+    </span>
   );
 }

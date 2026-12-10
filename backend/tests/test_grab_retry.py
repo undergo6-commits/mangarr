@@ -860,24 +860,54 @@ async def test_imported_chapter_hides_its_old_failure(db_session, duplicate_rele
     assert (await queue.queue_summary(db_session)).failed == 0
 
 
-async def test_short_duplicate_is_learned_as_a_placeholder(db_session, duplicate_release):
+async def test_short_duplicate_is_a_sighting_not_yet_a_placeholder(db_session, duplicate_release):
+    """Review M-30: one short duplicate is only a sighting, kept per source."""
     from mangarr import placeholders as placeholder_store
     from mangarr.library.matcher import page_bytes_signature
 
     _, _, dl, primary, _, _ = duplicate_release
-    assert await placeholder_store.load(db_session) == frozenset()
 
     await tasks._run_direct_download(db_session, dl)
 
-    assert page_bytes_signature([primary.page]) in await placeholder_store.load(db_session)
+    _, entries = await placeholder_store._entries(db_session)
+    assert [(e["source"], e["pages"]) for e in entries] == [
+        (primary.name, page_bytes_signature([primary.page])),
+    ]
+    assert await placeholder_store.load(db_session, primary.name) == frozenset()
 
 
-async def test_placeholder_store_round_trip_and_cap(db_session, monkeypatch):
+async def test_placeholder_needs_two_chapters_and_stays_with_its_source(db_session, monkeypatch):
+    """Review M-30: confirmed after two different chapters, refused only from
+    that source; repeats of one chapter don't count; forget drops them."""
     from mangarr import placeholders as placeholder_store
 
+    sig = ((123, 4567),)
+    assert not await placeholder_store.learn(db_session, "site-a", sig, "1:5")
+    assert not await placeholder_store.learn(db_session, "site-a", sig, "1:5")  # same chapter again
+    assert await placeholder_store.load(db_session, "site-a") == frozenset()
+    # an unrelated source sending the identical image is its own sighting
+    assert not await placeholder_store.learn(db_session, "site-b", sig, "2:9")
+    assert await placeholder_store.learn(db_session, "site-a", sig, "1:6")
+    assert await placeholder_store.load(db_session, "site-a") == frozenset({sig})
+    assert await placeholder_store.load(db_session, "site-b") == frozenset()
+    assert await placeholder_store.summary(db_session) == {"site-a": 1}
+
+    assert await placeholder_store.forget(db_session, "site-a") == 1
+    assert await placeholder_store.load(db_session, "site-a") == frozenset()
+    assert await placeholder_store.forget(db_session) == 0
+
+
+async def test_placeholder_store_cap_and_legacy_format(db_session, monkeypatch):
+    from mangarr import placeholders as placeholder_store
+    from mangarr.models import Setting
+
+    # the first format (global list, no source) is ignored
+    db_session.add(Setting(key=placeholder_store.KEY, value="[[[1, 2]]]"))
+    await db_session.commit()
+    assert await placeholder_store.summary(db_session) == {}
+
     monkeypatch.setattr(placeholder_store, "MAX_KEPT", 2)
-    sigs = [((i, 100),) for i in range(3)]
-    for sig in sigs:
-        assert await placeholder_store.learn(db_session, sig)
-    assert not await placeholder_store.learn(db_session, sigs[2])
-    assert await placeholder_store.load(db_session) == frozenset(sigs[1:])
+    for i in range(3):
+        await placeholder_store.learn(db_session, "s", ((i, 100),), "1:1")
+    _, entries = await placeholder_store._entries(db_session)
+    assert [e["pages"] for e in entries] == [((1, 100),), ((2, 100),)]

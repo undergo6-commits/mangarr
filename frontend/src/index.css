@@ -593,6 +593,68 @@ table.data-table {
   flex-direction: column;
 }
 
+/* Fork: wide dialogs (catalog chapter sources) */
+.modal.modal-wide {
+  width: min(1500px, 97vw);
+  max-height: 92vh;
+}
+
+.catalog-table th:first-child,
+.catalog-table td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--bg-surface);
+  z-index: 1;
+}
+
+.catalog-table td,
+.catalog-table th {
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+
+/* both scrollbars stay on screen: the box scrolls, not the window */
+.catalog-scroll {
+  overflow: auto;
+  max-height: 60vh;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.catalog-scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-surface);
+  z-index: 2;
+}
+
+.catalog-scroll thead th:first-child {
+  z-index: 3;
+}
+
+.catalog-cell {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.catalog-table th {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.catalog-cell {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 1px 3px;
+}
+
+.catalog-cell:hover,
+.catalog-cell.selected {
+  background: var(--bg-hover);
+  outline: 1px solid var(--border);
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -2867,3 +2929,14 @@ select:not([multiple])[size="1"] {
 .queue-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; }
 .queue-summary > span:first-child { flex: 1; min-width: 260px; }
 .queue-summary select { max-width: 360px; }
+
+/* Fork (branding): sidebar navigation marks. Gold, dimmed until hovered or
+   active so the current page still stands out; the mobile tab bar's active
+   tab keeps the accent colour. */
+.pirate-nav-icon { color: #F5B82E; opacity: 0.7; transition: opacity 0.15s; }
+.nav-item:hover .pirate-nav-icon,
+.nav-item.active .pirate-nav-icon,
+.sidebar-search:hover .pirate-nav-icon { opacity: 1; }
+@media (max-width: 768px) {
+  .nav-item.active .pirate-nav-icon { color: var(--accent); }
+}

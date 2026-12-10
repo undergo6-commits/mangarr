@@ -299,6 +299,22 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
         checks.append(Check("warning", "Queue",
                             f"{stuck} download(s) have shown no progress for over 30 minutes"))
 
+    # Fork: series probably matched to the wrong metadata entry
+    try:
+        from . import match_check
+
+        suspects = await match_check.find_suspects(session)
+        if suspects:
+            checks.append(Check(
+                "warning", "Library",
+                f"{len(suspects)} series may be matched to the wrong manga "
+                f"(for example {suspects[0].title!r}).",
+                "Review them under System → Needs Attention: use Fix Match, or confirm the match "
+                "if it is right.",
+            ))
+    except Exception:
+        logging.getLogger(__name__).exception("match check failed")
+
     # Fork: sources paused because they refused many requests in a row
     for name, (status, count) in tasks.refusing_sources().items():
         checks.append(Check(

@@ -153,9 +153,19 @@ def filter_paths_for(series: Series, paths: list[tuple[int, str]]) -> list[tuple
     an alias) or the same folder, so only those are kept, plus the real
     name of any symlinked file's target. A hardlink with a different name in an
     unrelated folder is the one case this does not see.
+
+    Fork: generic names ("Chapter 001.cbz") appear in thousands of folders, so
+    a same-name match elsewhere is kept only when it can be this series' file:
+    when the series' archive of that name is a symlink or has other hardlinks,
+    or when that folder is one of the series' folders under another spelling.
+    Otherwise two different files are two different files, and stat-ing every
+    one of them (83,000 over SMB for one series) proves nothing.
     """
     names: set[str] = set()
     dirs: set[str] = set()
+    # names of the series' archives that can have another path: symlinks and
+    # files with more than one hardlink (the default import mode makes these)
+    linked: set[str] = set()
     for chapter in series.chapters:
         if not chapter.file_path:
             continue
@@ -163,18 +173,51 @@ def filter_paths_for(series: Series, paths: list[tuple[int, str]]) -> list[tuple
         names.add(raw.name)
         dirs.add(str(raw.parent))
         try:
-            if raw.is_symlink():
-                names.add(Path(os.path.realpath(raw)).name)
+            file_stat = os.lstat(raw)
         except OSError:
             continue
+        if stat.S_ISLNK(file_stat.st_mode):
+            linked.add(raw.name)
+            try:
+                target = Path(os.path.realpath(raw)).name
+                names.add(target)
+                linked.add(target)
+            except OSError:
+                pass
+        elif file_stat.st_nlink > 1:
+            linked.add(raw.name)
     try:
         dirs.update(str(folder) for folder in _archive_folders(series))
     except OSError:
         pass
-    return [
-        (chapter_id, raw) for chapter_id, raw in paths
-        if Path(raw).name in names or str(Path(raw).parent) in dirs
-    ]
+
+    dir_ids: set[tuple[int, int]] = set()
+    for folder in dirs:
+        try:
+            folder_stat = os.stat(folder)
+        except OSError:
+            continue
+        dir_ids.add((folder_stat.st_dev, folder_stat.st_ino))
+    same_folder: dict[str, bool] = {}
+
+    def series_folder(parent: str) -> bool:
+        if parent not in same_folder:
+            try:
+                folder_stat = os.stat(parent)
+                same_folder[parent] = (folder_stat.st_dev, folder_stat.st_ino) in dir_ids
+            except OSError:
+                same_folder[parent] = True  # can't tell: keep it, as before
+        return same_folder[parent]
+
+    kept = []
+    for chapter_id, raw in paths:
+        path = Path(raw)
+        parent = str(path.parent)
+        if parent in dirs:
+            kept.append((chapter_id, raw))
+        elif path.name in names and (path.name in linked or series_folder(parent)):
+            kept.append((chapter_id, raw))
+    return kept
 
 
 async def load_archive_ownership(session: AsyncSession) -> ArchiveOwnership:
@@ -235,6 +278,14 @@ def _inspect_chapter_archive(
     return path, info
 
 
+def inspect_series_archive(
+    series: Series, chapter: Chapter, ownership: ArchiveOwnership,
+) -> tuple[Path, ComicInfoMetadata]:
+    """Fork: inspect one archive against an ownership index the caller built
+    once for the series (see load_series_archive_ownership)."""
+    return _inspect_chapter_archive(series, chapter, _archive_folders(series), ownership)
+
+
 def inspect_chapter_archive(
     series: Series, chapter: Chapter, paths: list[tuple[int, str]]
 ) -> tuple[Path, ComicInfoMetadata]:
@@ -283,9 +334,13 @@ def _archive_volume_offset(path: Path, folder_offsets: dict[Path, int]) -> int |
 
 
 def find_candidates(
-    series: Series, ownership: ArchiveOwnership, expect_content: bool = True
+    series: Series, ownership: ArchiveOwnership, expect_content: bool = True,
+    chapters_only: bool = False, only_chapters: set[int] | None = None,
 ) -> list[Candidate] | None:
-    """Return None when an unavailable archive prevents a trustworthy scan."""
+    """Return None when an unavailable archive prevents a trustworthy scan.
+
+    `chapters_only` (fork): volumes are turned off, so every Volume tag in a
+    chapter archive is unwanted and no volume is ever recommended."""
     if series.root_folder is None:
         return None
     root = Path(series.root_folder.path)
@@ -303,6 +358,8 @@ def find_candidates(
         for chapter in series.chapters:
             if chapter.excluded or not chapter.downloaded or not chapter.file_path:
                 continue
+            if only_chapters is not None and chapter.id not in only_chapters:
+                continue  # fork: a per-file recheck (see file_candidates)
             try:
                 if chapter.file_path in ownership.unavailable:
                     raise ownership.unavailable[chapter.file_path]
@@ -377,7 +434,24 @@ def find_candidates(
                 info.revision,
             ))
 
-        if info.volume is not None:
+        if chapters_only:
+            # one rule replaces all the volume checks: remove the tag. A file
+            # whose identity is disputed is left alone, as for every volume fix.
+            # A file that names no chapter is a whole-volume archive; its
+            # Volume tag is what identifies it, so it stays.
+            if (
+                info.volume is not None and not mapping_conflict
+                and not metadata_identifies_volume(chapter, path, info.number, info.volume)
+            ):
+                candidates.append(Candidate(
+                    chapter.id, "comicinfo_volume_unwanted", str(path), "volume",
+                    info.volume, None,
+                    "ComicInfo has a Volume tag, but volumes are turned off",
+                    "This library is managed by chapter only. The recommended change "
+                    "removes just the Volume tag so readers stop grouping files by volume.",
+                    info.revision,
+                ))
+        elif info.volume is not None:
             volume = parse_comicinfo_int(info.volume)
             reliable = chapter.volume_source not in uncertain_volume_sources
             expected_volume = None
@@ -463,7 +537,7 @@ def find_candidates(
             continue
         by_volume.setdefault(chapter.volume, []).append((chapter, path, info))
     for volume, peers in by_volume.items():
-        if volume in uncertain_volumes:
+        if chapters_only or volume in uncertain_volumes:
             continue
         declared = [item for item in peers if item[2].volume is not None]
         if len(peers) < 2 or len(declared) != 1:
@@ -506,7 +580,41 @@ async def current_candidates(
     expect_content = await root_expects_content(session, series)
     if ownership is None:
         ownership = await load_series_archive_ownership(session, series)
-    return await asyncio.to_thread(find_candidates, series, ownership, expect_content)
+    from . import settings_service
+
+    only = settings_service.chapters_only(await settings_service.get_all(session))
+    return await asyncio.to_thread(find_candidates, series, ownership, expect_content, only)
+
+
+async def file_candidates(
+    session: AsyncSession, series: Series, file_paths: set[str],
+    ownership: ArchiveOwnership | None = None,
+) -> list[Candidate] | None:
+    """Fork: candidates for just these archives, without checking the rest of
+    the series. Only exact when every rule is per file, which is the case with
+    Chapters only on; returns None otherwise, or when a path isn't a tracked
+    archive, so callers fall back to the whole-series check."""
+    from . import settings_service
+
+    if not settings_service.chapters_only(await settings_service.get_all(session)):
+        return None
+    await session.flush()
+    unloaded = inspect(series).unloaded & {"chapters", "root_folder", "extra_folders"}
+    if unloaded:
+        await session.refresh(series, list(unloaded))
+    if series.root_folder is None:
+        return None
+    from .jobs.tasks import root_expects_content
+
+    expect_content = await root_expects_content(session, series)
+    chapter_ids = {chapter.id for chapter in series.chapters if chapter.file_path in file_paths}
+    if {chapter.file_path for chapter in series.chapters if chapter.id in chapter_ids} != set(file_paths):
+        return None
+    if ownership is None:
+        # the same series-wide ownership a full check uses, so a shared
+        # archive is still seen as shared
+        ownership = await load_series_archive_ownership(session, series)
+    return await asyncio.to_thread(find_candidates, series, ownership, expect_content, True, chapter_ids)
 
 
 async def detect_series_issues(
@@ -552,11 +660,16 @@ async def relocate_archive_issues(
 
 
 async def reconcile_candidates(
-    session: AsyncSession, series_id: int, candidates: list[Candidate]
+    session: AsyncSession, series_id: int, candidates: list[Candidate],
+    only_paths: set[str] | None = None,
 ) -> list[LibraryIssue]:
-    existing = list((await session.execute(
-        select(LibraryIssue).where(LibraryIssue.series_id == series_id)
-    )).scalars())
+    """`only_paths` (fork): update just the issues of these archives and leave
+    the rest of the series' issues alone."""
+    query = select(LibraryIssue).where(LibraryIssue.series_id == series_id)
+    if only_paths is not None:
+        query = query.where(LibraryIssue.file_path.in_(only_paths))
+        candidates = [item for item in candidates if item.file_path in only_paths]
+    existing = list((await session.execute(query)).scalars())
     by_key = {issue.key: issue for issue in existing}
     active_keys: set[str] = set()
     now = datetime.now(timezone.utc)

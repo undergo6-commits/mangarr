@@ -3,6 +3,14 @@
 Start with **System → Status** (health checks, disk space, Kavita scans) and
 **System → Logs**. Most problems below show up there first.
 
+## The disk on the Mangarr host fills up
+
+Each local image build leaves Docker build cache behind. Check with
+`docker system df` and clear it with
+`docker builder prune -f --keep-storage 2GB`. A Suwayomi container keeps a page
+cache per source under its `cache` folder; a source you no longer use can have
+its folder removed.
+
 ## A refresh or search takes a long time
 
 Each source call is limited to about 90 seconds, and sources are asked in
@@ -28,6 +36,18 @@ to lower it or turn it off. See
   [Advanced](advanced.md#source-proxies).
 - See [Sources](sources.md#when-a-download-fails).
 
+## "held by the catalog" / a managed series doesn't download a chapter
+
+For a series the [catalog](catalog.md) decides for, only releases you confirmed
+are downloaded. "held by the catalog" in Activity means the match changed or
+was no longer confirmed between queuing and installing; it isn't counted
+against the source. Open the series' **Chapter sources**: the chapter may need
+an answer under **Needs your decision**, be waiting for a second site (a
+chapter only one site lists is matched once another lists it), or be held as an
+extra (**Settings → Catalog → Extras**). A series with no root folder never
+downloads. **Go back to Mangarr's rules** returns the series to number matching
+at any time; nothing downloaded is touched.
+
 ## A source refuses every request
 
 If **System → Status** says a source "refused its last 8 requests", test from
@@ -44,8 +64,9 @@ under **Settings → Sources** and test again later.
 ## A chapter is a single "not available" image
 
 Delete the file, then use **Scan Disk** on the series page so the chapter shows as
-missing again. Mangarr remembers placeholder pages once it has seen them on two
-chapters and refuses them after that. See
+missing again. Once a source has sent the same placeholder pages for two
+chapters, Mangarr refuses them from that source; **Forget** on System →
+Sources undoes that. See
 [Sources](sources.md#when-a-download-fails).
 
 ## Suwayomi sources stop working
@@ -75,7 +96,28 @@ See [Integrations](integrations.md#kavita).
 
 Kavita needs a volume in the filename or in `ComicInfo.xml`. Use a naming
 template with `{volume}` and **Rename**, or write missing volume tags from
-**Issues**. See [Library Management](library-management.md#volumes).
+**Issues**. With **Chapters only** turned on, volumes are intentionally left
+out. See [Library Management](library-management.md#volumes).
+
+## "Apply recommended fixes" takes a long time
+
+Each fix edits ComicInfo.xml in place, writing only a few KB at the end of the
+archive, so most of the time goes to checking files. With **Chapters only** on,
+only the changed archives are rechecked; otherwise the whole series is. The log
+shows progress (`bulk metadata fix: 25 of 300 series …`) and a summary when it
+ends, and Kavita is asked to rescan once the batch is done. Issues whose
+recommendation changed since they were listed (for example old volume issues
+after turning on **Chapters only**) are skipped, not applied. Restarting
+Mangarr stops the job; the remaining issues stay listed.
+
+If Mangarr stops in the middle of an edit (crash or power loss), the next start
+puts that archive's original bytes back and logs "restored N archive(s) whose
+ComicInfo edit was interrupted".
+
+## "has the same ordered page images as chapter …"
+
+A source sent a chapter that is an exact copy of one you already have. See
+[Sources](sources.md#duplicate-chapters).
 
 ## MangaDex login fails
 

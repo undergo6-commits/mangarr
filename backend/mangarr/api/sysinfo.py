@@ -429,6 +429,104 @@ async def cleanup_remove(body: CleanupRemoveIn):
     return {"removed": await chapter_cleanup.remove(body.series_ids)}
 
 
+# ---- missing whole chapters (fork) ---------------------------------------
+
+@router.get("/system/chapter-repair")
+async def get_chapter_repair():
+    from ..jobs import chapter_repair
+
+    return chapter_repair.snapshot()
+
+
+@router.post("/system/chapter-repair/scan", status_code=202)
+async def start_chapter_repair_scan():
+    from ..jobs import chapter_repair
+
+    if chapter_repair.state["applying"] or not tracking.start_manual("chapter_repair"):
+        raise HTTPException(409, "A missing-chapter scan or apply is already running")
+    return {"detail": "started"}
+
+
+@router.post("/system/chapter-repair/apply", status_code=202)
+async def apply_chapter_repair(body: CleanupRemoveIn):
+    from ..jobs import chapter_repair
+
+    if not chapter_repair.start_apply(body.series_ids):
+        raise HTTPException(409, "Wait for the scan or the current apply to finish")
+    return {"detail": "started"}
+
+
+# ---- rename library (fork) ------------------------------------------------
+
+@router.get("/system/library-rename")
+async def get_library_rename():
+    from ..jobs import library_rename
+
+    return library_rename.snapshot()
+
+
+@router.get("/system/library-rename/series/{series_id}")
+async def get_library_rename_series(series_id: int):
+    from ..jobs import library_rename
+
+    items = library_rename.series_items(series_id)
+    if items is None:
+        raise HTTPException(404, "This series has nothing to rename in the current preview")
+    return items
+
+
+@router.post("/system/library-rename/scan", status_code=202)
+async def start_library_rename_scan():
+    from ..jobs import library_rename
+
+    if library_rename.state["applying"] or not tracking.start_manual("library_rename"):
+        raise HTTPException(409, "A rename preview or rename is already running")
+    return {"detail": "started"}
+
+
+@router.post("/system/library-rename/apply", status_code=202)
+async def apply_library_rename(body: CleanupRemoveIn):
+    from ..jobs import library_rename
+
+    if not library_rename.start_apply(body.series_ids):
+        raise HTTPException(409, "Wait for the preview or the current rename to finish")
+    return {"detail": "started"}
+
+
+# ---- retired source cleanup (fork) -----------------------------------------
+
+class RetiredScanIn(BaseModel):
+    source_name: str
+
+
+@router.get("/system/retired-sources")
+async def list_retired_sources():
+    from ..jobs import source_purge
+
+    return {"sources": await source_purge.retired_sources(), "state": source_purge.snapshot()}
+
+
+@router.post("/system/retired-sources/scan", status_code=202)
+async def scan_retired_source(body: RetiredScanIn):
+    from ..jobs import source_purge
+
+    names = {s["name"] for s in await source_purge.retired_sources()}
+    if body.source_name not in names:
+        raise HTTPException(422, "Only a source that is turned off can be cleaned up")
+    if not source_purge.start_scan(body.source_name):
+        raise HTTPException(409, "A retired-source scan or cleanup is already running")
+    return {"detail": "started"}
+
+
+@router.post("/system/retired-sources/apply", status_code=202)
+async def apply_retired_source(body: CleanupRemoveIn):
+    from ..jobs import source_purge
+
+    if not source_purge.start_apply(body.series_ids):
+        raise HTTPException(409, "Wait for the scan or the current cleanup to finish")
+    return {"detail": "started"}
+
+
 @router.post("/system/cleanup/series/{series_id}/delete-files")
 async def cleanup_delete_files(series_id: int):
     from ..jobs import chapter_cleanup

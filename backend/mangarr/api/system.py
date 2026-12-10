@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,6 +11,7 @@ from ..metadata_issues import manual_archive_lock
 from ..models import Chapter, Download, DownloadStatus, RootFolder, Series
 from ..schemas import RootFolderIn, RootFolderOut, RootFolderUpdateIn, SystemStatus, WantedItemOut
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["system"])
 
 
@@ -92,10 +94,21 @@ async def wanted_page(
     return {"items": await wanted(limit, session, offset), "total": total}
 
 
+def _root_out(folder: RootFolder, values: dict[str, str]) -> RootFolderOut:
+    from .. import origin
+
+    out = RootFolderOut.model_validate(folder)
+    out.origin_effective = origin.effective(folder, values)
+    return out
+
+
 @router.get("/rootfolders", response_model=list[RootFolderOut])
 async def list_root_folders(session: AsyncSession = Depends(get_session)):
+    from .. import settings_service
+
+    values = await settings_service.get_all(session)
     result = await session.execute(select(RootFolder).order_by(RootFolder.id))
-    return result.scalars().all()
+    return [_root_out(f, values) for f in result.scalars().all()]
 
 
 @router.post("/rootfolders", response_model=RootFolderOut, status_code=201)
@@ -144,16 +157,37 @@ async def update_root_folder(
         if bad:
             raise HTTPException(422, f"Unknown series type(s): {', '.join(bad)}")
         folder.content_types = ",".join(dict.fromkeys(wanted))
+    if body.origin_source is not None:
+        from ..sources import registry
+
+        value = body.origin_source.strip()
+        if value not in {"", "-"} and value not in registry.DIRECT_SOURCES:
+            raise HTTPException(422, f"Unknown source {value!r}")
+        folder.origin_source = value
     await session.commit()
     await session.refresh(folder)
-    return folder
+    return _root_out(folder, await settings_service.get_all(session))
 
 
 @router.delete("/rootfolders/{folder_id}", status_code=204)
-async def delete_root_folder(folder_id: int, session: AsyncSession = Depends(get_session)):
+async def delete_root_folder(folder_id: int, session: AsyncSession = Depends(get_session),
+                             force: bool = False):
     async with manual_archive_lock:
         folder = await session.get(RootFolder, folder_id)
         if folder is None:
             raise HTTPException(404, "Root folder not found")
+        # Fork: deleting a root used to silently leave its series with no
+        # folder (found 2026-12-09: three series downloading nowhere)
+        used = await session.scalar(select(func.count()).select_from(Series).where(
+            Series.root_folder_id == folder_id))
+        if used and not force:
+            raise HTTPException(409, {
+                "needs_confirm": True, "series": used,
+                "message": f"{used} series still use {folder.path}. If you delete it, they are left without "
+                           "a root folder and can't download until you give them another one. Move them "
+                           "first (Library → select → Edit), or delete it anyway.",
+            })
+        log.warning("root folder deleted: %s (id %s, %s series left without a root folder)",
+                    folder.path, folder_id, used)
         await session.delete(folder)
         await session.commit()

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { IssueScanResult, LibraryIssue } from "../api/types";
@@ -49,6 +50,14 @@ export default function Issues() {
     mutationFn: () => api.post<IssueScanResult>("/issues/scan"),
     onSuccess: invalidate,
   });
+  // fork (catalog): chapter questions live on the Catalog page; only a count here
+  const catalog = useQuery({
+    queryKey: ["catalog-overview", "summary"],
+    queryFn: () => api.get<{ totals: { questions: number; states: Record<string, number> } }>(
+      "/catalog/overview?summary=true"),
+    refetchInterval: 60000,
+  });
+  const catalogWaiting = catalog.data?.totals.states.needs_review ?? 0;
   return (
     <>
       <Toolbar title="Issues">
@@ -64,6 +73,11 @@ export default function Issues() {
       </Toolbar>
       <div className="content issues-page">
         <ErrorNotice error={error || scan.error || bulk.error || fix.error} retry={() => void refetch()} />
+        {catalogWaiting > 0 && (
+          <div className="scan-banner">
+            {catalogWaiting} series have chapter questions for the catalog. <Link to="/catalog">Open Catalog</Link>
+          </div>
+        )}
         {fix.data && (
           <div className="scan-banner">
             <strong>Applied {fix.data.applied} fix{fix.data.applied === 1 ? "" : "es"}.</strong>

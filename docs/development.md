@@ -28,6 +28,24 @@ Tests:
 cd backend && .venv/bin/python -m pytest
 ```
 
+The catalog's own code (`backend/mangarr/catalog/`) never imports the rest of
+the app, so its tests also run without the app's dependencies:
+`python -m pytest --noconftest tests/test_catalog.py tests/test_catalog_reconcile.py …`.
+The split-chapter rules are off by default (`reconcile.AUTO_SPLIT`); their tests
+switch them on with the `auto_split` fixture.
+
+To run the suite inside the built image, with a progress line about every 80
+tests:
+
+```bash
+docker run --rm -t --user root --entrypoint sh -v "$PWD":/repo:ro mangarr-dev -c \
+  "pip install -q --root-user-action=ignore --disable-pip-version-check pytest pytest-asyncio respx pytest-timeout && \
+   cp -r /repo /tmp/r && cd /tmp/r/backend && \
+   PYTHONUNBUFFERED=1 PYTHONPATH=/tmp/r/backend python -m pytest -p no:warnings --timeout=120 -q -rfE \
+     --deselect tests/test_app_version.py 2>&1 | tee /tmp/t.log | grep --line-buffered -oE '\[ *[0-9]+%\]$'; \
+   tail -25 /tmp/t.log"
+```
+
 `npm run build` writes the production bundle to `backend/static/`, which the
 FastAPI app serves when present.
 
@@ -105,4 +123,9 @@ docker build -f docker/Dockerfile -t mangarr-dev .
 ```
 
 Point your Compose file's `image:` at the local tag to run it.
+
+The Dockerfile installs the locked, hash-checked dependencies in their own layer
+before copying the source, so a rebuild after a code change reuses that layer
+and takes seconds. Old layers pile up as build cache; clear it now and then with
+`docker builder prune -f --keep-storage 2GB`.
 

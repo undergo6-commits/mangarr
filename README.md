@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/public/mangarr-icon.svg" width="160" height="160" alt="Mangarr icon">
+  <img src="docs/branding/logo-primary.png" width="480" alt="Mangarr, with Pícaro the pirate cat">
 </p>
 
 # Mangarr
@@ -16,7 +16,8 @@ This is a fork of [KiranTheRam/mangarr](https://github.com/KiranTheRam/mangarr) 
 
 - Monitors series and downloads new chapters automatically, in your source priority order.
 - Native sources plus any Tachiyomi/Mihon extension through [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server).
-- Imports an existing library in place, with configurable file naming and volume support.
+- Imports an existing library in place, with configurable file naming, or chapters only.
+- Optional Mangarr Catalog: compares how every source numbers a series, asks you when they disagree, and downloads each release as the chapter it really is.
 - Targeted Kavita rescans after changes.
 - Status, Tasks, Logs, Blocklist, Statistics, Database backups and metadata Issues pages.
 
@@ -41,7 +42,7 @@ Run `docker compose up -d`, open `http://<your-host>:6996`, create your login, a
 
 ## Documentation
 
-[Features](docs/features.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Sources](docs/sources.md) · [Library Management](docs/library-management.md) · [Integrations](docs/integrations.md) · [Torrents](docs/torrent-integration.md) · [Advanced](docs/advanced.md) · [Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [Changelog](CHANGELOG.md)
+[Features](docs/features.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Sources](docs/sources.md) · [Library Management](docs/library-management.md) · [Catalog](docs/catalog.md) · [Integrations](docs/integrations.md) · [Torrents](docs/torrent-integration.md) · [Advanced](docs/advanced.md) · [Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [Changelog](CHANGELOG.md)
 
 The same guides are also in the [wiki](https://github.com/undergo6-commits/mangarr/wiki).
 

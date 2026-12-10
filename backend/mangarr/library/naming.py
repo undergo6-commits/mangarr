@@ -201,4 +201,8 @@ def templates_for(series, values: dict[str, str]) -> tuple[str, str]:
     with_volume = (getattr(root, "naming_template", "") or "").strip() or values["naming_template"]
     no_volume = (getattr(root, "naming_template_no_volume", "") or "").strip() \
         or values["naming_template_no_volume"]
+    if values.get("chapters_only", "false") == "true":
+        # Fork: chapters-only libraries never put a volume in a file name,
+        # whatever the template says
+        return no_volume, no_volume
     return with_volume, no_volume

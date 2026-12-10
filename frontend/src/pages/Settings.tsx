@@ -11,7 +11,8 @@ import type {
 import { ImageOptimizationPreview } from "../components/ImageOptimizationPreview";
 import { FolderBrowser } from "../components/FolderBrowser";
 import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
-import { SOURCE_LABELS } from "../sources";
+import { CatalogSettings } from "../components/CatalogSettings";
+import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SuwayomiSettings } from "../components/SuwayomiSettings";
 
 function BrowserSecurity({ dirty }: { dirty: boolean }) {
@@ -87,16 +88,20 @@ function RootFolderRow({ rf, onRemove }: { rf: RootFolder; onRemove: () => void 
   const [withVolume, setWithVolume] = useState(rf.naming_template ?? "");
   const [noVolume, setNoVolume] = useState(rf.naming_template_no_volume ?? "");
   const [types, setTypes] = useState<string[]>((rf.content_types ?? "").split(",").filter(Boolean));
+  const [origin, setOrigin] = useState(rf.origin_source ?? "");
   const save = useMutation({
     mutationFn: () => api.put<RootFolder>(`/rootfolders/${rf.id}`, {
       naming_template: withVolume, naming_template_no_volume: noVolume, content_types: types,
+      origin_source: origin,
     }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rootfolders"] }),
   });
   const tags = [
     ...(rf.content_types ? rf.content_types.split(",") : []),
     ...(rf.naming_template || rf.naming_template_no_volume ? ["own naming"] : []),
+    ...(rf.origin_effective ? [`from ${sourceLabel(rf.origin_effective).replace(" · Suwayomi", "")}`] : []),
   ];
+  const originChoices = Object.keys(SOURCE_LABELS).filter((n) => !["viz", "wikipedia", "nyaa"].includes(n));
   return (
     <div className="root-folder-row">
       <div className="form-row">
@@ -125,6 +130,21 @@ function RootFolderRow({ rf, onRemove }: { rf: RootFolder; onRemove: () => void 
               ))}
             </div>
           </div>
+          <div className="form-row">
+            <label>Files here came from</label>
+            <select value={origin} onChange={(e) => setOrigin(e.target.value)}>
+              <option value="">
+                Automatic{rf.origin_source ? "" : rf.origin_effective ? ` (${sourceLabel(rf.origin_effective)})` : " (none found)"}
+              </option>
+              <option value="-">No single source</option>
+              {originChoices.map((n) => <option key={n} value={n}>{sourceLabel(n)}</option>)}
+            </select>
+          </div>
+          <p className="section-hint">
+            Suwayomi saves each site's series in a folder named after the site, so a series folder
+            here carries that site's exact title. Mangarr links the series to that site by its folder
+            name and uses it in the match check (System → Needs Attention). Automatic picks the Suwayomi source named like this folder.
+          </p>
           <div className="form-row">
             <label>Naming (with volume)</label>
             <input type="text" value={withVolume} placeholder="blank = Media Management setting" onChange={(e) => setWithVolume(e.target.value)} />
@@ -164,8 +184,24 @@ function RootFolders() {
     },
   });
 
+  // fork: a root folder that series still use is only deleted after a warning
   const remove = useMutation({
-    mutationFn: (id: number) => api.del(`/rootfolders/${id}`),
+    mutationFn: async (id: number) => {
+      try {
+        await api.del(`/rootfolders/${id}`);
+      } catch (err) {
+        let detail: { needs_confirm?: boolean; message?: string } | null = null;
+        try {
+          detail = JSON.parse((err as Error).message);
+        } catch {
+          throw err;
+        }
+        if (!detail?.needs_confirm) throw err;
+        if (window.confirm(`${detail.message}\n\nDelete it anyway?`)) {
+          await api.del(`/rootfolders/${id}?force=true`);
+        }
+      }
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["rootfolders"] }),
   });
 
@@ -173,6 +209,7 @@ function RootFolders() {
     <div className="settings-section">
       <h3>Root Folders</h3>
       <p className="section-hint">Library locations where series folders and CBZ files are created.</p>
+      {remove.isError && <div className="error-banner">{(remove.error as Error).message}</div>}
       {data?.map((rf) => <RootFolderRow key={rf.id} rf={rf} onRemove={() => remove.mutate(rf.id)} />)}
       <p className="section-hint">
         <strong>Edit</strong> a folder to give it its own file naming (blank uses Media Management's)
@@ -1026,6 +1063,41 @@ export default function Settings() {
             </p>
           )}
           <div className="form-row">
+            <label>Chapters only (no volumes)</label>
+            <Toggle on={form.chapters_only === "true"}
+              onChange={(value) => setForm({ ...form, chapters_only: value ? "true" : "false" })}
+              label="Chapters only (no volumes)" />
+          </div>
+          <p className="section-hint">
+            Manage the library by chapter number alone. Volumes are left out of file names and new
+            ComicInfo, ignored from every source, and the volume mapping review no longer appears.
+            Archives that already carry a Volume tag show up under Issues as "ComicInfo has a Volume
+            tag" so you can remove them in bulk; use Rename on a series to drop the volume from
+            existing file names.
+          </p>
+          <div className="form-row">
+            <label>Reject duplicate chapters</label>
+            <Toggle on={form.reject_duplicate_chapters !== "false"}
+              onChange={(value) => setForm({ ...form, reject_duplicate_chapters: value ? "true" : "false" })}
+              label="Reject duplicate chapters" />
+          </div>
+          <p className="section-hint">
+            On: a download whose pages exactly match another chapter in the series is refused,
+            which stops a source that lists one chapter under several numbers from filling the
+            library with copies. Off: every download is kept. Off is also faster, because each
+            download no longer compares against the series' other files.
+          </p>
+          <div className="form-row">
+            <label htmlFor="official-groups">Official releases</label>
+            <textarea id="official-groups" rows={5} value={form.official_groups ?? ""}
+              onChange={(e) => setForm({ ...form, official_groups: e.target.value })} />
+          </div>
+          <p className="section-hint">
+            One publisher or group name per line. On a series page, chapters from these (or from any group with
+            "official" in its name) are tagged Official; every other group gets its own color. Display only:
+            nothing is skipped, chosen or renamed because of it.
+          </p>
+          <div className="form-row">
             <label>Chapter naming (with volume)</label>
             {text("naming_template")}
           </div>
@@ -1091,6 +1163,8 @@ export default function Settings() {
         </div>
 
         <ImageOptimizationSettings form={form} setForm={setForm} />
+
+        <CatalogSettings form={form} setForm={setForm} />
 
         {/* Fork: database maintenance schedule (actions live on the Database page) */}
         <div className="settings-section">

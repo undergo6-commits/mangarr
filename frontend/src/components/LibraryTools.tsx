@@ -10,6 +10,7 @@ import type {
   SeriesFile,
   SeriesFolder,
   SourceCandidate,
+  SourceChapterPreview,
   SourceLink,
 } from "../api/types";
 import { ErrorNotice, Modal, Spinner, chapterLabel, formatBytes } from "./common";
@@ -58,8 +59,9 @@ export function FoldersPanel({
     <div className="folders-panel">
       {data?.map((f) => (
         <div className="folder-line" key={f.id ?? "primary"}>
-          <Icon name="folder" /> <code>{f.path || "(unset)"}</code>
+          <Icon name="folder" /> <code title={f.path}>{f.resolved || f.path || "(unset)"}</code>
           {f.primary && <span className="tag">primary</span>}
+          {f.origin && <span className="tag" title="From the root folder's “Files here came from” setting">files from {f.origin}</span>}
           {f.volume_offset !== null && (
             <span className="tag" title="Physical volume minus this offset becomes the series-local volume">
               volume offset +{f.volume_offset}
@@ -102,6 +104,62 @@ export function FoldersPanel({
   );
 }
 
+/** Fork: a source entry's chapter list next to the series' — count, first
+ *  and last numbers, numbering style and how many of the series' whole
+ *  chapters it lists — so a source can be judged before (or after) linking. */
+function SourceChapterPreviewPanel({
+  seriesId,
+  sourceName,
+  externalId,
+  label,
+  onClose,
+}: {
+  seriesId: number;
+  sourceName: string;
+  externalId: string;
+  label: string;
+  onClose: () => void;
+}) {
+  const { data, isFetching, error } = useQuery({
+    queryKey: ["source-chapters", seriesId, sourceName, externalId],
+    queryFn: () => {
+      const params = new URLSearchParams({ source_name: sourceName, external_id: externalId });
+      return api.get<SourceChapterPreview>(`/series/${seriesId}/sources/chapters?${params}`);
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+  const list = (numbers: number[]) => numbers.map((n) => String(n)).join(", ");
+  const color = data?.style === "whole" ? "var(--success)" : data?.style === "empty" ? "var(--text-dim)" : "var(--danger)";
+  return (
+    <div className="settings-section" style={{ marginTop: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <strong>Chapters on {sourceLabel(sourceName)}</strong>
+        <span className="muted">{label}</span>
+        <button className="btn sm" style={{ marginLeft: "auto" }} onClick={onClose}>Close</button>
+      </div>
+      {isFetching && <Spinner />}
+      <ErrorNotice error={error} />
+      {data && (
+        <>
+          <p style={{ color }}>{data.note}</p>
+          <table className="data-table">
+            <tbody>
+              <tr><td style={{ width: 190 }}>Chapters listed</td>
+                <td>{data.count} ({data.whole_count} whole, {data.decimal_count} decimal{data.split_count ? `, ${data.split_count} without their whole chapter` : ""})</td></tr>
+              <tr><td>First</td><td>{list(data.first) || "—"}</td></tr>
+              {data.last.length > 0 && <tr><td>Last</td><td>{list(data.last)}</td></tr>}
+              <tr><td>Series' whole chapters listed</td>
+                <td>{data.covered_whole} of {data.tracked_whole}</td></tr>
+              <tr><td>Not on the series' list</td>
+                <td>{data.untracked_count ? `${data.untracked_count}: ${list(data.untracked_sample)}${data.untracked_count > data.untracked_sample.length ? " …" : ""}` : "—"}</td></tr>
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Edit a series' source links: remove wrong links, search a source and pick
  *  the right entry, and re-sync the chapter list from the corrected links. */
 export function SourcesModal({
@@ -125,6 +183,7 @@ export function SourcesModal({
   const [results, setResults] = useState<SourceCandidate[] | null>(null);
   const [resyncMsg, setResyncMsg] = useState("");
   const [preview, setPreview] = useState<SourceCandidate | null>(null);
+  const [chapterPreview, setChapterPreview] = useState<{ source: string; id: string; label: string; from: "linked" | "result" } | null>(null);
   const details = useQuery({
     queryKey: ["source-details", seriesId, preview?.source_name, preview?.external_id],
     queryFn: preview ? () => {
@@ -197,6 +256,12 @@ export function SourcesModal({
             <tr key={l.id}>
               <td><span className="pill blue">{sourceLabel(l.source_name)}</span></td>
               <td>{l.external_title || l.external_id}</td>
+              <td style={{ width: 90 }}>
+                <button className="btn sm" title="Show this source's chapter numbers"
+                  onClick={() => setChapterPreview({ source: l.source_name, id: l.external_id, label: l.external_title || l.external_id, from: "linked" })}>
+                  Chapters
+                </button>
+              </td>
               <td style={{ width: 40 }}>
                 <button className="btn sm" title="Remove" onClick={() => remove.mutate(l.id)}>
                   <Icon name="close" />
@@ -207,6 +272,16 @@ export function SourcesModal({
         </tbody>
       </table>
       <ErrorNotice error={remove.error} />
+      {chapterPreview?.from === "linked" && (
+        <SourceChapterPreviewPanel
+          key={`${chapterPreview.source}:${chapterPreview.id}`}
+          seriesId={seriesId}
+          sourceName={chapterPreview.source}
+          externalId={chapterPreview.id}
+          label={chapterPreview.label}
+          onClose={() => setChapterPreview(null)}
+        />
+      )}
 
       <h4 className="files-heading">Add / fix a source</h4>
       <div className="form-row">
@@ -239,6 +314,12 @@ export function SourcesModal({
                     <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => setPreview(c)}>Details</button>
                   )}
                 </td>
+                <td style={{ width: 90 }}>
+                  <button className="btn sm" title="Show this entry's chapter numbers before linking it"
+                    onClick={() => setChapterPreview({ source: c.source_name, id: c.external_id, label: c.title, from: "result" })}>
+                    Chapters
+                  </button>
+                </td>
                 <td style={{ width: 70 }}>
                   <button className="btn sm primary" onClick={() => setLink.mutate(c)}>
                     Use
@@ -248,6 +329,16 @@ export function SourcesModal({
             ))}
           </tbody>
         </table>
+      )}
+      {chapterPreview?.from === "result" && (
+        <SourceChapterPreviewPanel
+          key={`${chapterPreview.source}:${chapterPreview.id}`}
+          seriesId={seriesId}
+          sourceName={chapterPreview.source}
+          externalId={chapterPreview.id}
+          label={chapterPreview.label}
+          onClose={() => setChapterPreview(null)}
+        />
       )}
       {preview && (
         <div>
@@ -609,6 +700,30 @@ function RangeMapper({ onMap }: { onMap: (from: number, to: number) => void }) {
   );
 }
 
+/** Fork: one chapter-number box for chapters-only libraries, pre-filled
+ *  with the number read from the file name. */
+function NumberMapper({ initial, onMap, busy }: { initial: number | null; onMap: (n: number) => void; busy: boolean }) {
+  const [value, setValue] = useState(initial != null ? String(initial) : "");
+  const valid = value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
+  return (
+    <div className="range-mapper">
+      <span>Ch.</span>
+      <input
+        type="number"
+        step="any"
+        min={0}
+        placeholder="number"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && valid) onMap(Number(value)); }}
+      />
+      <button className="btn sm" disabled={!valid || busy} onClick={() => valid && onMap(Number(value))}>
+        Map
+      </button>
+    </div>
+  );
+}
+
 /** Lists media files found in the series folder; unmatched ones can be
  *  mapped to a chapter (or a chapter range for whole-volume archives). */
 export function FilesModal({
@@ -631,6 +746,20 @@ export function FilesModal({
   const map = useMutation({
     mutationFn: (args: { file_path: string; chapter_id: number }) =>
       api.post(`/series/${seriesId}/files/map`, args),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["series-files", seriesId] });
+      onChanged();
+    },
+  });
+
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.get<Record<string, string>>("/settings"),
+  });
+  const chaptersOnly = settings?.chapters_only === "true";
+  const mapNumber = useMutation({
+    mutationFn: (args: { file_path: string; number: number }) =>
+      api.post(`/series/${seriesId}/files/map-number`, args),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["series-files", seriesId] });
       onChanged();
@@ -667,18 +796,30 @@ export function FilesModal({
             <>
               <h4 className="files-heading">Unmatched ({unmatched.length})</h4>
               <p className="section-hint">
-                These files couldn't be matched automatically. Map one to a chapter if it belongs.
+                {chaptersOnly
+                  ? "These files couldn't be matched automatically. Check the chapter number and click Map. A chapter the series doesn't have yet is added."
+                  : "These files couldn't be matched automatically. Map one to a chapter if it belongs."}
               </p>
+              <ErrorNotice error={map.error || mapRange.error || mapNumber.error} />
               <table className="data-table">
                 <tbody>
                   {unmatched.map((f) => (
                     <tr key={f.path}>
                       <td>
                         {f.name}
-                        {f.volume_number != null && (
+                        {f.volume_number != null && !chaptersOnly && (
                           <span className="tag">vol {f.volume_number}</span>
                         )}
                       </td>
+                      {chaptersOnly ? (
+                        <td style={{ width: 230 }}>
+                          <NumberMapper
+                            initial={f.chapter_number}
+                            busy={mapNumber.isPending}
+                            onMap={(number) => mapNumber.mutate({ file_path: f.path, number })}
+                          />
+                        </td>
+                      ) : (<>
                       <td style={{ width: 180 }}>
                         <select
                           defaultValue=""
@@ -702,6 +843,7 @@ export function FilesModal({
                           }
                         />
                       </td>
+                      </>)}
                     </tr>
                   ))}
                 </tbody>

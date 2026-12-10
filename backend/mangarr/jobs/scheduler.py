@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -95,6 +95,13 @@ async def start() -> None:
         process_kavita_queue, "interval", seconds=15,
         id="kavita_scans", max_instances=1, coalesce=True,
     )
+    # Fork: automatic identity check (MangaBaka + Kavita), a batch at a time
+    from ..catalog_identity import check_pending as check_identities
+    scheduler.add_job(
+        check_identities, "interval", hours=6, id="identity_check",
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=10),
+        max_instances=1, coalesce=True,
+    )
     # Fork: System → Tasks
     from . import tracking
     from .tasks import scan_all_series, scan_all_metadata_issues
@@ -103,6 +110,14 @@ async def start() -> None:
     tracking.register_manual("issue_scan", scan_all_metadata_issues)
     from .chapter_cleanup import scan as chapter_cleanup_scan
     tracking.register_manual("chapter_cleanup", chapter_cleanup_scan)
+    from .chapter_repair import scan as chapter_repair_scan
+    tracking.register_manual("chapter_repair", chapter_repair_scan)
+    from .library_rename import scan as library_rename_scan
+    tracking.register_manual("library_rename", library_rename_scan)
+    tracking.register_manual("identity_check", check_identities)
+    from .tasks import RECENT_WINDOWS, recent_check
+    for task_id in RECENT_WINDOWS:
+        tracking.register_manual(task_id, recent_check(task_id))
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
 

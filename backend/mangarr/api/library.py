@@ -22,6 +22,7 @@ from ..library.scanner import (
     find_existing_folder,
     resolve_folders,
     resolve_volume_offsets,
+    scan_options,
     scan_series,
     series_dir,
     unavailable_extra_folders,
@@ -39,6 +40,7 @@ from ..schemas import (
     CleanupPlanOut,
     CleanupResultOut,
     FileMapIn,
+    FileMapNumberIn,
     FileMapRangeIn,
     FileMapRangeOut,
     FilesystemEntryOut,
@@ -167,7 +169,7 @@ async def scan(series_id: int, session: AsyncSession = Depends(get_session)):
                 folders = _folders_of(series)
         result = scan_series(
             series, _active_chapters(series), folders, _volume_offsets_of(series),
-            root=root,
+            root=root, **scan_options(series, await settings_service.get_all(session)),
         )
         if result.root_unavailable:
             raise HTTPException(409, result.root_unavailable)
@@ -299,6 +301,33 @@ async def map_file(
         await session.commit()
 
 
+@router.post("/series/{series_id}/files/map-number", status_code=204)
+async def map_file_number(
+    series_id: int, body: FileMapNumberIn, session: AsyncSession = Depends(get_session)
+):
+    """Fork: map a file to chapter `number`, adding that chapter when the
+    series doesn't track it yet (an excluded chapter is never brought back)."""
+    if body.number < 0:
+        raise HTTPException(422, "Chapter number must be 0 or more")
+    async with series_lock(series_id), manual_archive_lock:
+        series = await _load(session, series_id)
+        media_path = _require_series_media_path(series, body.file_path)
+        same = [c for c in series.chapters if c.number == body.number]
+        if any(c.excluded for c in same):
+            raise HTTPException(409, f"Chapter {body.number:g} is excluded for this series")
+        chapter = same[0] if same else None
+        if chapter is None:
+            chapter = Chapter(series_id=series.id, number=body.number, monitored=series.monitored)
+            series.chapters.append(chapter)
+        chapter.downloaded = True
+        chapter.file_path = str(media_path)
+        if media_path.is_file() and media_path.suffix.lower() == ".pdf":
+            _pin_pdf_mapping(series, chapter, media_path)
+        await session.flush()
+        await _reconcile_issues(session, series)
+        await session.commit()
+
+
 @router.get("/series/{series_id}/cleanup", response_model=CleanupPlanOut)
 async def cleanup_plan(series_id: int, session: AsyncSession = Depends(get_session)):
     from ..library.cleanup import analyze
@@ -411,6 +440,23 @@ async def list_folders(series_id: int, session: AsyncSession = Depends(get_sessi
             id=f.id, path=f.path, resolved=str(p), primary=False, exists=p.exists(),
             volume_offset=f.volume_offset,
         ))
+    # Fork: which source each folder's files came from, by the root folder
+    # that contains it (an extra folder can sit under another root)
+    from .. import match_check, origin, settings_service
+    from ..models import RootFolder
+
+    values = await settings_service.get_all(session)
+    roots = sorted(
+        (await session.scalars(select(RootFolder))).all(),
+        key=lambda r: len(r.path), reverse=True,
+    )
+    for folder in out:
+        resolved = Path(folder.resolved)
+        for candidate in roots:
+            if resolved == Path(candidate.path) or Path(candidate.path) in resolved.parents:
+                name = origin.effective(candidate, values)
+                folder.origin = match_check.origin_label(name) if name else ""
+                break
     return out
 
 
@@ -527,6 +573,82 @@ async def source_details(
         source_name=source_name, external_id=details.external_id, title=details.title,
         url=details.url, alt_titles=details.alt_titles, cover_url=details.cover_url,
         description=details.description,
+    )
+
+
+class SourceChapterPreviewOut(BaseModel):
+    """Fork: what a source's chapter list looks like next to the series'."""
+    source_name: str
+    external_id: str
+    count: int
+    whole_count: int
+    decimal_count: int
+    # decimals whose whole chapter this source doesn't list (10.1 without 10)
+    split_count: int
+    first: list[float]
+    last: list[float]
+    tracked_whole: int  # whole chapters the series has
+    covered_whole: int  # ...of which this source lists
+    untracked_count: int  # numbers this source lists that the series doesn't have
+    untracked_sample: list[float]
+    style: str  # whole | split | mismatch | empty
+    note: str
+
+
+def describe_source_chapters(
+    numbers: list[float], tracked: set[float],
+) -> dict:
+    """Pure summary used by the preview (kept separate for tests)."""
+    listed = sorted(set(numbers))
+    whole = [n for n in listed if float(n).is_integer()]
+    listed_set = set(listed)
+    split = [n for n in listed if not float(n).is_integer() and float(int(n)) not in listed_set]
+    tracked_whole = {n for n in tracked if float(n).is_integer() and n > 0}
+    covered = tracked_whole & listed_set
+    untracked = [n for n in listed if n not in tracked]
+    if not listed:
+        style, note = "empty", "This source lists no chapters for this entry."
+    elif len(tracked_whole) >= 5 and len(covered) / len(tracked_whole) < 0.5:
+        style = "mismatch"
+        note = (f"Lists only {len(covered)} of the series' {len(tracked_whole)} whole chapters. "
+                "Its numbering may not line up with this series, or it may be a different series.")
+    elif len(split) / len(listed) >= 0.3:
+        style = "split"
+        note = (f"{len(split)} chapters are decimals with no whole chapter (like 10.1 and 10.2 without 10). "
+                "They are kept as decimal chapters, so they won't match whole-chapter files.")
+    else:
+        style = "whole"
+        note = "Numbers chapters as whole chapters."
+    return {
+        "count": len(listed), "whole_count": len(whole), "decimal_count": len(listed) - len(whole),
+        "split_count": len(split), "first": listed[:10], "last": listed[-10:] if len(listed) > 10 else [],
+        "tracked_whole": len(tracked_whole), "covered_whole": len(covered),
+        "untracked_count": len(untracked), "untracked_sample": untracked[:15],
+        "style": style, "note": note,
+    }
+
+
+@router.get("/series/{series_id}/sources/chapters", response_model=SourceChapterPreviewOut)
+async def source_chapters_preview(
+    series_id: int, source_name: str, external_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Fork: preview a source entry's chapter list before (or after) linking."""
+    series = await _load(session, series_id)
+    await registry.apply_settings(session)
+    src = registry.DIRECT_SOURCES.get(source_name)
+    if src is None:
+        raise HTTPException(404, f"Unknown source {source_name!r}")
+    try:
+        chapters = await asyncio.wait_for(src.list_chapters(external_id), timeout=90)
+    except TimeoutError as exc:
+        raise HTTPException(504, f"{source_name} took too long to list chapters") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"{source_name} chapter list failed: {exc}") from exc
+    tracked = {c.number for c in _active_chapters(series)}
+    return SourceChapterPreviewOut(
+        source_name=source_name, external_id=external_id,
+        **describe_source_chapters([float(c.number) for c in chapters], tracked),
     )
 
 
@@ -793,6 +915,9 @@ async def resync_volumes_preview(series_id: int, session: AsyncSession = Depends
     series = await _load(session, series_id)
     await _require_root_available(session, series)
     values = await registry.apply_settings(session)
+    if settings_service.chapters_only(values):
+        # fork: chapters-only library — there is no volume mapping to review
+        return VolumeResyncPreviewOut(candidates=[], chapters_only=True)
     labeled = await collect_volume_maps(series, values)
     ranked = rank_labeled_volume_maps(labeled)
     _, selected, selected_sources = select_ranked_volume_maps(ranked)
@@ -851,6 +976,8 @@ async def resync_volumes(
         # re-pointing clears volume files and relies on a rescan to re-adopt
         await _require_root_available(session, series)
         values = await registry.apply_settings(session)
+        if settings_service.chapters_only(values):
+            raise HTTPException(409, "Volumes are turned off (Settings → chapters only)")
         labeled = await collect_volume_maps(series, values)
         if body is not None and body.source and body.source != "auto":
             chosen = next((m for name, m in labeled if name == body.source), None)
@@ -930,6 +1057,8 @@ async def _scan_now(session: AsyncSession, series: Series) -> int:
     result = scan_series(
         series, _active_chapters(series), _folders_of(series),
         _volume_offsets_of(series), root=_root_of(series),
+        # a re-sync rebuilds rows from the sources: disk never adds rows here
+        chapters_only=scan_options(series, await settings_service.get_all(session))["chapters_only"],
     )
     if not result.root_unavailable:
         await detect_series_issues(session, series)

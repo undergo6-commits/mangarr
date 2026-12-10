@@ -50,6 +50,8 @@ class RootFolder(Base):
     naming_template: Mapped[str] = mapped_column(Text, default="", server_default="")
     naming_template_no_volume: Mapped[str] = mapped_column(Text, default="", server_default="")
     content_types: Mapped[str] = mapped_column(String, default="", server_default="")
+    # fork: source the files here came from ("" = automatic, "-" = none)
+    origin_source: Mapped[str] = mapped_column(String, default="", server_default="")
 
     series: Mapped[list[Series]] = relationship(back_populates="root_folder")
 
@@ -114,6 +116,26 @@ class Series(Base):
     merge_volumes: Mapped[bool] = mapped_column(Boolean, default=False)
     # fork: "" = global setting, "main" or "all" (see chapter_authority)
     chapter_list_mode: Mapped[str] = mapped_column(String, default="", server_default="")
+    # fork: the metadata entry confirmed as right ("mangaupdates:123"); the
+    # match check stays quiet for it until the series is matched elsewhere
+    match_confirmed: Mapped[str] = mapped_column(String, default="", server_default="")
+    # fork: automatic identity check (catalog_identity.py). identity_key is
+    # the metadata entry it was checked for ("mangaupdates:123"); a different
+    # entry means it must be checked again. identity_detail is JSON evidence.
+    mangabaka_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    identity_state: Mapped[str] = mapped_column(String, default="", server_default="")
+    identity_key: Mapped[str] = mapped_column(String, default="", server_default="")
+    identity_detail: Mapped[str] = mapped_column(Text, default="", server_default="")
+    identity_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # fork: link to the series in catalog.db (catalog/). Written after the
+    # catalog record exists; NULL = not recorded yet. Not a foreign key: the
+    # catalog is a separate database.
+    catalog_uuid: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    # fork: the catalog decides this series' expected chapters and which
+    # releases are downloaded (your confirmed mappings only); off = legacy
+    catalog_controlled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # last scheduled monitor pass; finished, complete series are checked less
     last_monitored_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -203,10 +225,22 @@ class Chapter(Base):
     # files adopted from disk, which upgrades and volume merges never touch.
     file_source: Mapped[str] = mapped_column(String, default="")
     file_group: Mapped[str] = mapped_column(String, default="")
+    # Fork: scanlation groups linked sources list for this number
+    # (newline-separated). Shown on the series page; never used to pick.
+    listed_groups: Mapped[str] = mapped_column(Text, default="")
     # Filename-based PDF adoption can be rechecked. Manual single mappings
     # stay pinned; manually mapped ranges and renamed files can yield to an
     # exact chapter file without relying on their current filenames.
     pdf_mapping: Mapped[str] = mapped_column(String, default="")
+    # fork: link to the chapter in catalog.db once it is confirmed (Batch 2).
+    # Batch 1 leaves it NULL: number matches are only shown as unconfirmed.
+    canonical_uuid: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    # fork (Batch 2.5): how canonical_uuid was set: number | created | verified
+    # ("" on older links = number). See catalog_bridge.file_links.
+    catalog_link: Mapped[str] = mapped_column(String, default="", server_default="")
+    # fork (catalog file check): the last check, JSON {"v", "labels", "how", "path", "at"};
+    # it only counts while "path" is still the chapter's file
+    file_check: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     series: Mapped[Series] = relationship(back_populates="chapters")
 

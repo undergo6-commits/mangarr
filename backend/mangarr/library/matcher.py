@@ -30,6 +30,11 @@ from .archive_members import (
 T = TypeVar("T")
 
 ARCHIVE_EXTS = {".cbz", ".zip", ".cbr", ".rar", ".cb7", ".7z"}
+# Fork (catalog step 6.2): files moved aside by "fix files that don't match"
+# live here, inside the series folder. They are kept, never deleted, but no
+# scan, match or cleanup may read them as chapters again.
+SET_ASIDE_DIR = "_set aside"
+
 SIDECAR_IMAGE_STEMS = {
     "banner", "cover", "fanart", "folder", "poster", "thumb", "thumbnail",
 }
@@ -111,7 +116,7 @@ def find_media_files(
 
     image_dirs: set[Path] = set()
     for p in sorted(files):
-        if not p.is_file():
+        if SET_ASIDE_DIR in p.parts or not p.is_file():
             continue
         suffix = p.suffix.lower()
         if suffix in ARCHIVE_EXTS or (include_pdfs and pdf_header_present(p)):
@@ -461,8 +466,13 @@ def find_series_media_files(
 def match_files(
     media: list[MediaFile], chapters: list[Chapter], *,
     manual_pdfs: dict[tuple[int, int], list[Chapter]] | None = None,
+    chapters_only: bool = False,
 ) -> MatchResult:
-    """Match single chapters and full chapter/volume spans to tracked rows."""
+    """Match single chapters and full chapter/volume spans to tracked rows.
+
+    Fork: with ``chapters_only``, a file named with a chapter number is that
+    chapter or nothing: when no row has its number it stays unmatched instead
+    of being read as a whole-volume file covering its volume's chapters."""
     by_number = {c.number: c for c in chapters}
     chapters_in_volume: dict[int, list[Chapter]] = {}
     for c in chapters:
@@ -507,7 +517,7 @@ def match_files(
         if chapter is not None:
             matched.append(MatchedFile(media=mf, chapter=chapter, volume=None,
                                        covered_chapters=[chapter]))
-        elif mf.volume_number is not None:
+        elif mf.volume_number is not None and not (chapters_only and mf.chapter_number is not None):
             content = None if mf.is_dir else archive_chapter_numbers(mf.path)
             if content is not None:
                 covered = [c for c in chapters if c.number in content]

@@ -22,7 +22,7 @@ from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import kavita_sync, notifications, settings_service
+from .. import catalog_bridge, kavita_sync, notifications, settings_service
 from .. import placeholders as placeholder_store
 from .. import source_report
 from ..automation import (
@@ -64,6 +64,8 @@ from ..library.matcher import (
 )
 from ..library.naming import chapter_path, series_folder, templates_for, volume_filename
 from ..chapter_authority import creation_filter, effective_mode as effective_chapter_mode
+from ..chapter_list import fills_whole_gap
+from ..release_groups import apply_listed_groups
 from ..library.publish import publish_new_file
 from ..library.volume_merge import merge_chapter_archives
 from ..metadata.anilist import provider as anilist
@@ -119,7 +121,8 @@ NO_ROOT_FOLDER = "series has no root folder configured"
 
 # none of these are the source's fault, so the monitor's failed-grab block
 # leaves them out
-NOT_SOURCE_FAILURES = (LIBRARY_UNAVAILABLE, SOURCE_DISABLED, NO_ROOT_FOLDER)
+# fork: a catalog hold is a mapping question, not a source failure
+NOT_SOURCE_FAILURES = (LIBRARY_UNAVAILABLE, SOURCE_DISABLED, NO_ROOT_FOLDER, catalog_bridge.CATALOG_HOLD)
 
 ACTIVE_DOWNLOAD_STATUSES = (
     DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.IMPORTING,
@@ -319,13 +322,16 @@ async def _bounded(name: str, call, series_title: str = "") -> tuple[str, object
 
 async def _list_chapters_cached(
     src: DirectSource, external_id: str, cache: ChapterListCache | None,
-    series: Series,
+    series: Series, raw_out: dict | None = None,
 ) -> list[SourceChapter]:
     """A source's chapter listing, one release per chapter number: `series`
     applies its scanlation-group preferences (the cache keeps every group's
     copy, so the selection never leaks between series). A source that is
     cooling down is skipped even when its listing is cached: a volume-map or
-    metadata failure later in the pass must keep grabs off it too."""
+    metadata failure later in the pass must keep grabs off it too.
+    Fork (catalog): ``raw_out[src.name]`` receives the unfiltered listing, so
+    the catalog can tell a release the group choice skipped from one the
+    site removed."""
     if _source_cooling_down(src.name):
         raise SourceCoolingDown(f"{src.name} failed moments ago; skipped for now")
     key = (src.name, external_id)
@@ -340,6 +346,8 @@ async def _list_chapters_cached(
         _note_source_success(src.name)
         if cache is not None:
             cache[key] = chapters
+    if raw_out is not None:
+        raw_out[src.name] = chapters
     return select_for_series(chapters, series)
 
 
@@ -451,6 +459,9 @@ def _titles_of(series: Series) -> list[str]:
 # so a restart (or an explicit user refresh, which bypasses it) retries.
 LINK_RETRY_AFTER_SECONDS = 24 * 3600.0
 _link_retry_at: dict[tuple[int, str], float] = {}
+# Fork: series whose folder's source was searched by the folder name and had
+# no such series (it may have dropped it). In-memory; the match check reads it.
+ORIGIN_MISSING: set[int] = set()
 
 
 async def link_sources(
@@ -466,6 +477,20 @@ async def link_sources(
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     wanted = {key for title in titles if (key := source_title_key(title))}
+    # Fork: a confirmed identity brings every name MangaBaka knows for the
+    # series (e.g. "Reincarnator" for Past Life Returner), so a site using
+    # one of them is recognized without searching more titles
+    from ..catalog_identity import extra_titles
+
+    wanted |= {key for title in extra_titles(series) if (key := source_title_key(title))}
+    # Fork: the site this folder's files came from named the folder, so the
+    # folder name is searched there first and counts as one of its titles
+    from .. import origin
+
+    origin_name = origin.effective(getattr(series, "root_folder", None), values)
+    origin_title = origin.folder_title(series)
+    if origin_name in linked:
+        ORIGIN_MISSING.discard(series.id)
     for src in registry.enabled_direct_sources(values):
         if src.name in linked:
             continue
@@ -478,7 +503,12 @@ async def link_sources(
         searched = False
         failure: Exception | None = None
         # try each known title variant until the source yields a match
-        for query in titles[:4]:
+        queries, src_wanted = titles[:4], wanted
+        if src.name == origin_name and origin_title:
+            queries = [origin_title, *[t for t in titles[:4] if t != origin_title]]
+            if key := source_title_key(origin_title):
+                src_wanted = wanted | {key}
+        for query in queries:
             if not source_title_key(query):
                 continue
             try:
@@ -492,7 +522,7 @@ async def link_sources(
             searched = True
             for cand in candidates:
                 cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
-                if wanted & cand_titles:
+                if src_wanted & cand_titles:
                     match = cand
                     break
             if match is None and candidates:
@@ -514,6 +544,11 @@ async def link_sources(
             )
         elif match is None and searched:
             _link_retry_at[backoff_key] = time.monotonic() + LINK_RETRY_AFTER_SECONDS
+        if src.name == origin_name:
+            if match is not None:
+                ORIGIN_MISSING.discard(series.id)
+            elif searched and failure is None:
+                ORIGIN_MISSING.add(series.id)
         if match:
             _link_retry_at.pop(backoff_key, None)
             from ..models import SeriesSourceLink
@@ -534,16 +569,73 @@ async def link_sources(
 
 # ------------------------------------------------------------- chapter sync
 
+# Fork: the scheduled pass asks a series' preferred source first and the other
+# linked sources only when something calls for it (see _needs_other_sources),
+# with a full check every FULL_SOURCE_CHECK_SECONDS and a folder scan when
+# something changed or every FOLDER_SCAN_SECONDS. In memory, so the first pass
+# after a restart checks everything, as before.
+FULL_SOURCE_CHECK_SECONDS = 72 * 3600.0
+FOLDER_SCAN_SECONDS = 24 * 3600.0
+_full_check_at: dict[int, float] = {}
+_other_sources_memo: dict[int, tuple[frozenset, frozenset]] = {}
+_folder_scan_at: dict[int, float] = {}
+PASS_STATS = {"series_partial": 0, "series_full": 0, "queries_skipped": 0, "scans_skipped": 0}
+
+
+def _full_check_due(series_id: int) -> bool:
+    return time.monotonic() - _full_check_at.get(series_id, -1e18) >= FULL_SOURCE_CHECK_SECONDS
+
+
+def _needs_other_sources(series: Series, existing: dict[float, Chapter],
+                         preferred_chapters: list[SourceChapter]) -> bool:
+    """Whether the other linked sources must be asked now, given what the
+    preferred source lists: it lists chapters the series doesn't have (so the
+    numbering rules need every list), or the series wants chapters it doesn't
+    list. The same answer isn't asked again until it changes (a chapter no
+    source has would otherwise ask every source every pass)."""
+    numbers = {float(sc.number) for sc in preferred_chapters}
+    new = frozenset(n for n in numbers if n not in existing)
+    missing = frozenset(
+        n for n, c in existing.items()
+        if not c.excluded and c.monitored and not (c.downloaded and c.file_path)
+        and n not in numbers
+    )
+    if not new and not missing:
+        _other_sources_memo.pop(series.id, None)
+        return False
+    if _other_sources_memo.get(series.id) == (new, missing):
+        return False
+    _other_sources_memo[series.id] = (new, missing)
+    return True
+
+
+def _folder_scan_needed(series: Series, added: int) -> bool:
+    """A scan adopts files that appeared on disk before the monitor decides
+    what to download. Needed when chapters changed, when something wanted is
+    available to download (so nothing already on disk is fetched again), or
+    when the last scan is old."""
+    if added or time.monotonic() - _folder_scan_at.get(series.id, -1e18) >= FOLDER_SCAN_SECONDS:
+        return True
+    return any(
+        c.monitored and not c.excluded and not (c.downloaded and c.file_path) and c.available_sources
+        for c in series.chapters
+    )
+
+
 async def update_chapters(
     session: AsyncSession, series: Series, values: dict[str, str],
     chapter_cache: ChapterListCache | None = None,
+    *, preferred_first: bool = False,
 ) -> int:
-    """Union chapter lists from linked sources into the DB. Returns # new."""
+    """Union chapter lists from linked sources into the DB. Returns # new.
+    `preferred_first` (the scheduled pass) asks the series' preferred source
+    first and skips the others when nothing calls for them."""
     # Keep excluded rows in this lookup as tombstones: sources may continue to
     # advertise them, but refreshes must neither recreate nor mutate them.
     existing = {c.number: c for c in series.chapters}
     added = 0
     links = {sl.source_name: sl for sl in series.source_links}
+    volumes_off = settings_service.chapters_only(values)  # fork: chapters-only library
     enabled_sources = registry.enabled_direct_sources(values)
     # a source this series blocks still contributes chapter numbers and
     # metadata, but it never serves a grab, so it claims no availability
@@ -566,12 +658,44 @@ async def update_chapters(
     # Fork: fetch every list first, then decide which sources may add
     # chapters (chapter_authority) before applying them
     fetched: dict[str, list[SourceChapter]] = {}
-    results = await asyncio.gather(*(
-        _bounded(src.name, _list_chapters_cached(
-            src, links[src.name].external_id, chapter_cache, series,
-        ), series.title)
-        for src in enabled_sources if src.name in links
-    ))
+    attempted = [src for src in enabled_sources if src.name in links]
+
+    raw_lists: dict[str, list[SourceChapter]] = {}
+
+    async def _fetch(sources):
+        return list(await asyncio.gather(*(
+            _bounded(src.name, _list_chapters_cached(
+                src, links[src.name].external_id, chapter_cache, series, raw_lists,
+            ), series.title)
+            for src in sources
+        )))
+
+    # fork (catalog): lists already in this pass's cache are recorded as cached
+    cached_keys = set(chapter_cache) if chapter_cache else set()
+    preferred = None
+    if preferred_first and not _full_check_due(series.id):
+        preferred = next((src for src in registry.series_direct_sources(values, series)
+                          if src.name in links and not _source_cooling_down(src.name)), None)
+    results = []
+    skipped = 0
+    if preferred is not None:
+        results = await _fetch([preferred])
+        _, first_chapters, first_error = results[0]
+        rest = [src for src in attempted if src.name != preferred.name]
+        if first_error is None and rest and not _needs_other_sources(series, existing, first_chapters):
+            skipped = len(rest)
+        else:
+            results += await _fetch(rest)
+    else:
+        results = await _fetch(attempted)
+    if skipped:
+        PASS_STATS["series_partial"] += 1
+        PASS_STATS["queries_skipped"] += skipped
+    else:
+        PASS_STATS["series_full"] += 1
+        _full_check_at[series.id] = time.monotonic()
+    # fork (release_groups): every linked source answered in this pass
+    groups_complete = not skipped and all(exc is None for _, _, exc in results)
     for name, chapters, exc in results:
         if exc is None:
             fetched[name] = chapters
@@ -579,6 +703,8 @@ async def update_chapters(
             log.debug("chapter list skipped on %s for %r: %s", name, series.title, exc)
         else:
             log.warning("chapter list failed on %s for %r: %s", name, series.title, exc)
+    if catalog_bridge.enabled(values):
+        _record_catalog_observations(series, links, results, cached_keys, raw_lists)
     release_data = None
     if series.mangaupdates_id is not None:
         try:
@@ -591,8 +717,33 @@ async def update_chapters(
         [s.name for s in registry.series_direct_sources(values, series) if s.name in fetched],
         set(release_data.chapters) if release_data else None,
     )
+    # fork (catalog, Batch 2): a catalog-controlled series takes its expected
+    # chapters from your confirmed mappings, and each release counts for the
+    # chapter it is mapped to, not the number the source gives it. If the
+    # catalog can't be read, nothing is created or reassigned this pass.
+    controlled = catalog_bridge.controlled(series)
+    release_map: dict = {}
+    catalog_blocked = False
+    if controlled:
+        try:
+            plan = await catalog_bridge.load_plan(series)
+        except catalog_bridge.CatalogUnavailable as exc:
+            plan = None
+            log.warning("catalog unavailable for %r (%s): chapters left as they are", series.title, exc)
+        if plan is None:
+            catalog_blocked = True
+        else:
+            synced = catalog_bridge.sync_controlled(series, plan, chapter_is_wanted)
+            added += synced["created"]
+            existing = {c.number: c for c in series.chapters}
+            for number, chapter in existing.items():
+                if not chapter.excluded:
+                    availability.setdefault(number, set())
+            release_map = catalog_bridge.release_chapters(series, plan)
+            if synced["collisions"] or synced["conflicts"]:
+                log.info("catalog: %r: %s", series.title, "; ".join(synced["collisions"] + synced["conflicts"]))
     for src in enabled_sources:
-        if src.name not in fetched:
+        if src.name not in fetched or catalog_blocked:
             continue
         source_chapters = fetched[src.name]
         # This source answered successfully, so its previous availability
@@ -601,15 +752,32 @@ async def update_chapters(
         for source_names in availability.values():
             source_names.discard(src.name)
         for sc in source_chapters:
+            if controlled:
+                ch = release_map.get((src.name, str(sc.external_id)))
+                if ch is None:
+                    continue  # not confirmed for a chapter: no row, no availability
+                number = ch.number
+                if ch.excluded:
+                    continue
+                apply_volume(ch, None if volumes_off else sc.volume, sc.source_name)
+                apply_title(ch, sc.title, sc.source_name, series.title)
+                if src.name in claimable_sources:
+                    availability.setdefault(number, set()).add(src.name)
+                elif src.name in linked_sources:
+                    unverified_numbers.add(number)
+                continue
             ch = existing.get(sc.number)
             if ch is None:
-                if allowed_new is not None and not allowed_new(src.name, sc.number):
-                    continue  # fork: this source may not add chapters
+                if allowed_new is not None and not allowed_new(src.name, sc.number) \
+                        and not fills_whole_gap(sc.number, existing):
+                    # fork: this source may not add chapters, except a whole
+                    # chapter the series only has decimals of (chapter_list)
+                    continue
                 ch = Chapter(
                     number=sc.number,
                     monitored=chapter_is_wanted(series, sc.number),
                 )
-                apply_volume(ch, sc.volume, sc.source_name)
+                apply_volume(ch, None if volumes_off else sc.volume, sc.source_name)
                 apply_title(ch, sc.title, sc.source_name, series.title)
                 # append via the relationship so series.chapters is current for
                 # the scan/backfill later in this same pass
@@ -620,7 +788,7 @@ async def update_chapters(
             else:
                 if ch.excluded:
                     continue
-                apply_volume(ch, sc.volume, sc.source_name)
+                apply_volume(ch, None if volumes_off else sc.volume, sc.source_name)
                 apply_title(ch, sc.title, sc.source_name, series.title)
             if src.name in claimable_sources:
                 availability.setdefault(sc.number, set()).add(src.name)
@@ -633,6 +801,8 @@ async def update_chapters(
         if release_data:
             for number, released_at in sorted(release_data.chapters.items()):
                 ch = existing.get(number)
+                if ch is None and controlled:
+                    continue  # fork (catalog): only confirmed chapters are expected
                 if ch is None:
                     ch = Chapter(
                         number=number,
@@ -657,11 +827,12 @@ async def update_chapters(
         or any(c.volume is None for c in existing.values() if not c.excluded)
         or _has_internal_number_gap(existing)
     )
-    if needs_volume_map:
+    if needs_volume_map and not volumes_off:
         _, volume_map, map_sources = await fetch_volume_map(
             series, values, skip_cooling_sources=True
         )
-        added += _add_volume_map_gap_chapters(series, existing, volume_map, map_sources)
+        if not controlled:  # fork (catalog): only confirmed chapters are expected
+            added += _add_volume_map_gap_chapters(series, existing, volume_map, map_sources)
         # refine (and its decimal reconciliation) adds inferred entries the
         # sources never claimed — those fall back to the "disk-inferred" label
         volume_map = refine_volume_map_with_disk(series, volume_map)
@@ -693,7 +864,15 @@ async def update_chapters(
             (chapter for chapter in existing.values() if not chapter.excluded),
             rows,
             series.title,
+            volumes=not volumes_off,
         )
+
+    # Fork: which scanlation groups the sources list for each number (shown
+    # on the series page). A pass that heard from every linked source
+    # replaces the record; a partial one (a source skipped or failing) only
+    # adds to it, so a missing list never erases a group.
+    if fetched:
+        apply_listed_groups(existing, fetched, groups_complete)
 
     for number, chapter in existing.items():
         if chapter.excluded:
@@ -711,6 +890,32 @@ async def update_chapters(
 
     await session.commit()
     return added
+
+
+def _record_catalog_observations(series: Series, links: dict, results, cached_keys: set,
+                                 raw_lists: dict | None = None) -> None:
+    """Fork: hand this pass's source lists to the catalog (background,
+    read-only towards the library). Any failure is logged, never raised.
+    The unfiltered lists only tell the catalog which releases still exist,
+    so a scanlation-group choice never makes a release look removed."""
+    try:
+        observations = []
+        for name, chapters, exc in results:
+            link = links.get(name)
+            if link is None:
+                continue
+            raw = raw_lists.get(name) if raw_lists and exc is None else None
+            obs = catalog_bridge.provider_obs(
+                name, link, chapters, exc, raw=raw,
+                cached=(name, link.external_id) in cached_keys,
+                display_name=registry.display_name(name),
+            )
+            if obs is not None:
+                observations.append(obs)
+        catalog_bridge.schedule(series.id, catalog_bridge.series_ref(series), observations,
+                                [(name, str(link.external_id)) for name, link in links.items()])
+    except Exception:  # noqa: BLE001
+        log.warning("catalog: could not capture the refresh of %r", series.title, exc_info=True)
 
 
 def _has_internal_number_gap(chapters: dict[float, Chapter], threshold: int = 3) -> bool:
@@ -966,7 +1171,7 @@ async def scan_series_folder(
     The caller holds the series lock. Commit adoptions before releasing the
     archive lock so an editor sees all owners when it checks an archive.
     """
-    from ..library.scanner import resolve_volume_offsets, scan_series
+    from ..library.scanner import resolve_volume_offsets, scan_options, scan_series
     from ..metadata_issues import detect_series_issues, manual_archive_lock
 
     async with manual_archive_lock:
@@ -975,6 +1180,7 @@ async def scan_series_folder(
             return False
         root = Path(series.root_folder.path)
         expect_content = await root_expects_content(session, series)
+        options = scan_options(series, await settings_service.get_all(session))
         # Fork: the folder walk touches every file on the (often SMB) library
         # share, so it runs in a worker thread instead of freezing the event
         # loop (and with it the web UI and every download).
@@ -985,6 +1191,7 @@ async def scan_series_folder(
             folders, offsets,
             root=root,
             expect_content=expect_content,
+            **options,
         )
         # Fork: commit the adoptions now. Issue detection below reads every
         # archive in the series; with these changes still pending, its flush
@@ -1305,6 +1512,11 @@ async def auto_grab_best_torrent(
         or not registry.enabled_torrent_indexers(values)
     ):
         return None
+    if catalog_bridge.controlled(series):
+        # fork (catalog): a pack's coverage is read from chapter numbers in
+        # file names, which the catalog can't vouch for: manual search only
+        log.info("Not grabbing torrents automatically for %r: the catalog controls it", series.title)
+        return None
     reason = await library_root_unavailable(session, series)
     if reason:
         log.warning("Not grabbing torrents for %r: %s", series.title, reason)
@@ -1494,6 +1706,14 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         dl.error = f"{SOURCE_DISABLED}; enable it before retrying"
         await session.commit()
         return
+    # fork (catalog): a catalog-controlled series only downloads releases
+    # still confirmed for this chapter (checked again before installing)
+    held = await catalog_bridge.install_problem(series, chapter, source_name, dl.payload)
+    if held:
+        dl.status = DownloadStatus.FAILED
+        dl.error = held[:500]
+        await session.commit()
+        return
     series_id = series.id
     series_title = series.title  # fork: still readable after a rollback
     chapter_id = chapter.id
@@ -1661,8 +1881,12 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         started_at = time.monotonic()  # fork: timing log
         # Fork: passed only when some are known, so stand-ins for the
         # downloader that predate the argument keep working
-        known_placeholders = await placeholder_store.load(session)
+        known_placeholders = await placeholder_store.load(session, source_name)
         extra = {"placeholders": known_placeholders} if known_placeholders else {}
+        if settings_service.chapters_only(values):
+            extra["include_volume"] = False  # fork: chapters-only library
+        if values.get("reject_duplicate_chapters", "true") == "false":
+            extra["reject_duplicates"] = False  # fork: keep every download
         download_task = asyncio.create_task(download_chapter_to_cbz(
             source, dl.payload, series, chapter, staged,
             progress_cb=on_progress,
@@ -1700,6 +1924,10 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             if series.root_folder is None or destination_path(series.root_folder.path) != dest:
                 raise LibraryUnavailableError("the chapter destination changed while downloading")
             expected_destination = await check_destination_owner(dest)
+            # fork (catalog): the mapping may have changed while pages downloaded
+            held = await catalog_bridge.install_problem(series, chapter, source_name, dl.payload)
+            if held:
+                raise DownloadCancelled(held)
             await finish_before_cancel(asyncio.create_task(_install_direct_download(
                 session, dl, series, chapter, staged, dest, check_still_wanted, expected_destination,
             )))
@@ -1743,22 +1971,27 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         ))
         await session.commit()
         log.warning("direct download %d rejected: %s", download_id, duplicate)
-        # Fork: a very short chapter with another chapter's exact pages is a
-        # site's "not available" image. Remember it, and point at the file it
-        # matched, which is most likely the same placeholder imported earlier.
+        # Fork: a very short chapter with another chapter's exact pages may be
+        # a site's "not available" image. Once this source has sent the same
+        # pages for a second chapter, refuse them from it, and point at the
+        # file they matched, most likely that placeholder imported earlier.
         if (
             not isinstance(duplicate, PlaceholderPagesError)
             and duplicate.signature is not None
             and len(duplicate.signature) <= PLACEHOLDER_MAX_PAGES
         ):
             try:
-                if await placeholder_store.learn(session, duplicate.signature):
+                if await placeholder_store.learn(
+                    session, source_name, duplicate.signature,
+                    f"{series_id}:{duplicate.chapter_number:g}",
+                ):
                     log.warning(
-                        "chapter %g and chapter %g of %r have the same %d page(s): treating "
-                        "them as a placeholder image from now on. %s is probably that "
-                        "placeholder too; delete it and rescan the series to download the "
-                        "real chapter.", duplicate.chapter_number, duplicate.existing_number,
-                        series_title, len(duplicate.signature), duplicate.existing_path,
+                        "%s sent the same %d page(s) for chapters of %r more than once: "
+                        "treating them as a placeholder image from this source from now on. "
+                        "%s (chapter %g) is probably that placeholder too; delete it and use "
+                        "Scan Disk on the series to download the real chapter.",
+                        registry.display_name(source_name), len(duplicate.signature),
+                        series_title, duplicate.existing_path, duplicate.existing_number,
                     )
             except Exception:
                 await session.rollback()
@@ -2021,6 +2254,7 @@ async def _install_direct_download(
         chapter.file_path = str(dest)
         chapter.file_source = dl.source_name
         chapter.file_group = dl.release_group
+        catalog_bridge.note_installed(series, chapter, checked=True)  # fork (catalog file check)
         session.add(HistoryEvent(
             series_id=series.id, chapter_id=chapter.id, event="imported",
             source_name=dl.source_name, detail=str(dest),
@@ -2601,6 +2835,47 @@ async def grab_missing_chapters(
             return True
         return False
 
+    # fork (catalog, Batch 2): a catalog-controlled series grabs only releases
+    # you confirmed, each for the chapter it is mapped to (a source numbering
+    # one higher still serves the right chapter); a source without a
+    # confirmed release for a chapter is skipped for it and the next one is
+    # asked. Parts never stand in for a chapter. No catalog, no grabs: never
+    # the legacy number matching. Other series: legacy matching, and a grab
+    # the catalog disagrees with is noted in the series history.
+    controlled = catalog_bridge.controlled(series)
+    plan = None
+    if controlled or catalog_bridge.enabled(values):
+        try:
+            plan = await catalog_bridge.load_plan(series)
+        except catalog_bridge.CatalogUnavailable as exc:
+            if controlled:
+                log.warning("monitor: not grabbing for %r: catalog unavailable (%s)", series.title, exc)
+                return 0
+        if controlled and plan is None:
+            log.warning("monitor: not grabbing for %r: it isn't in the catalog yet", series.title)
+            return 0
+    release_map = catalog_bridge.release_chapters(series, plan) if controlled else {}
+
+    def number_of(source_name: str, sc: SourceChapter) -> float | None:
+        if not controlled:
+            return sc.number
+        ch = release_map.get((source_name, str(sc.external_id)))
+        return ch.number if ch is not None else None
+
+    def note_disagreement(source_name: str, sc: SourceChapter, ch: Chapter) -> None:
+        if controlled:
+            return
+        labels = catalog_bridge.disagreement(plan, source_name, sc.external_id, ch.number)
+        if labels:
+            session.add(HistoryEvent(
+                series_id=series.id, chapter_id=ch.id, event="catalog_warning",
+                source_name=source_name,
+                detail=(f"grabbed {registry.display_name(source_name)}'s chapter {sc.number:g} as chapter "
+                        f"{ch.number:g}, but the catalog says it is chapter {' or '.join(labels)}"),
+            ))
+            log.warning("catalog: %r chapter %g from %s: the catalog says it is chapter %s",
+                        series.title, ch.number, source_name, " or ".join(labels))
+
     queued = 0
     upgrades_queued = 0
     blocked_groups = split_lines(series.blocked_groups)
@@ -2627,11 +2902,13 @@ async def grab_missing_chapters(
         if getattr(src, "requires_chapter_verification", False):
             candidates = []
             for sc in reversed(source_chapters):
-                ch = remaining.get(sc.number) or upgrades.get(sc.number)
+                key = number_of(src.name, sc)
+                ch = remaining.get(key) or upgrades.get(key)
                 if ch is None or has_blocking_failure(ch, sc):
                     continue
-                if sc.number in remaining or is_upgrade(ch, src.name, source_order, blocked_groups):
-                    candidates.append((sc.external_id, ch.number))
+                if key in remaining or is_upgrade(ch, src.name, source_order, blocked_groups):
+                    # the source is asked about its own numbering
+                    candidates.append((sc.external_id, sc.number))
             if not candidates:
                 continue
             try:
@@ -2648,7 +2925,10 @@ async def grab_missing_chapters(
         if not await _series_accepts_downloads(session, series.id):
             break
         for sc in source_chapters:
-            ch = remaining.get(sc.number)
+            key = number_of(src.name, sc)
+            if key is None:
+                continue
+            ch = remaining.get(key)
             if ch is not None:
                 if has_blocking_failure(ch, sc):
                     continue
@@ -2656,12 +2936,13 @@ async def grab_missing_chapters(
                     session, fallback_from, series, ch, link,
                 ):
                     return 0
-                remaining.pop(sc.number, None)
+                remaining.pop(key, None)
                 await enqueue_direct(session, series, ch, src.name, sc.external_id, sc.url,
                                      commit=False, group=sc.group)
+                note_disagreement(src.name, sc, ch)
                 queued += 1
                 continue
-            ch = upgrades.get(sc.number)
+            ch = upgrades.get(key)
             if (
                 ch is None
                 or upgrades_queued >= UPGRADES_PER_PASS
@@ -2669,9 +2950,10 @@ async def grab_missing_chapters(
                 or not is_upgrade(ch, src.name, source_order, blocked_groups)
             ):
                 continue
-            upgrades.pop(sc.number, None)
+            upgrades.pop(key, None)
             await enqueue_direct(session, series, ch, src.name, sc.external_id, sc.url,
                                  commit=False, group=sc.group, upgrade=True)
+            note_disagreement(src.name, sc, ch)
             queued += 1
             upgrades_queued += 1
         # Fork: save this source's grabs before asking the next source's
@@ -2680,6 +2962,9 @@ async def grab_missing_chapters(
         # slow, Cloudflare-fronted) request and starve running downloads.
         if queued:
             await session.commit()
+    if controlled and plan is not None and remaining and fallback_from is None:
+        queued += await _grab_combined_parts(session, series, plan, remaining, sources, links,
+                                             chapter_cache, has_blocking_failure)
     if upgrades_queued:
         log.info("monitor: queued %d upgrade(s) for %r", upgrades_queued, series.title)
     if queued:
@@ -2689,6 +2974,51 @@ async def grab_missing_chapters(
         # say so instead of failing silently
         log.info("monitor: no linked source serves any of the %d missing chapter(s) of %r",
                  len(remaining), series.title)
+    return queued
+
+
+async def _grab_combined_parts(session, series, plan, remaining, sources, links, chapter_cache,
+                               has_blocking_failure) -> int:
+    """Fork (catalog): chapters no source has whole, but one site has every
+    part of (confirmed): queue one download that combines the parts into a
+    single file. Sources are tried best-first; the parts must all still be
+    listed. Sources that check each chapter's identity are skipped."""
+    from ..catalog.acquisition import parts_payload
+
+    by_uuid = {c.canonical_uuid: c for c in remaining.values() if c.canonical_uuid}
+    wanted = [(ch, by_uuid[ch.uuid]) for ch in plan.chapters.values()
+              if ch.part_sets and ch.uuid in by_uuid]
+    if not wanted:
+        return 0
+    queued = 0
+    for src in sources:
+        if not wanted:
+            break
+        link = links.get(src.name)
+        if link is None or getattr(src, "requires_chapter_verification", False):
+            continue
+        sets = [(planned, row, ps) for planned, row in wanted for ps in planned.part_sets
+                if ps.provider == src.name and ps.external_series_id == link.external_id]
+        if not sets:
+            continue
+        try:
+            listed = {str(sc.external_id): sc for sc in
+                      await _list_chapters_cached(src, link.external_id, chapter_cache, series)}
+        except Exception as exc:  # noqa: BLE001 - the next source may have them
+            log.debug("monitor: %s list failed for %r: %s", src.name, series.title, exc)
+            continue
+        for planned, row, ps in sets:
+            if row.number not in remaining or not all(rid in listed for rid in ps.release_ids):
+                continue
+            if has_blocking_failure(row, listed[ps.release_ids[0]]):
+                continue
+            remaining.pop(row.number, None)
+            await enqueue_direct(session, series, row, src.name, parts_payload(ps.release_ids),
+                                 commit=False, group=listed[ps.release_ids[0]].group or "")
+            queued += 1
+        wanted = [(p_, r) for p_, r in wanted if r.number in remaining]
+    if queued:
+        log.info("monitor: queued %d chapter(s) of %r combined from parts", queued, series.title)
     return queued
 
 
@@ -2873,15 +3203,58 @@ def _finished_series_policy(values: dict[str, str]) -> tuple[str, int]:
     return mode, days
 
 
-async def monitor_all() -> None:
-    """Refresh monitored series and grab missing monitored chapters."""
+RECENT_WINDOWS = {"check_recent_week": 7, "check_recent_month": 30, "check_recent_year": 365}
+
+
+async def recent_series_ids(session: AsyncSession, days: int) -> list[int]:
+    """Fork: monitored series with a chapter released (MangaUpdates date) or
+    imported within the last `days` days — the ones likely to have more."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    released = select(Chapter.series_id).where(Chapter.released_at >= cutoff)
+    imported = select(HistoryEvent.series_id).where(
+        HistoryEvent.event == "imported", HistoryEvent.created_at >= cutoff,
+        HistoryEvent.series_id.is_not(None),
+    )
+    result = await session.execute(select(Series.id).where(
+        Series.monitored.is_(True), Series.deletion_pending.is_(False),
+        Series.id.in_(released.union(imported)),
+    ))
+    return [row[0] for row in result.all()]
+
+
+def recent_check(task_id: str):
+    """A System → Tasks entry that runs the new-chapter check for recently
+    active series only."""
+    days = RECENT_WINDOWS[task_id]
+
+    async def run() -> None:
+        from . import tracking
+
+        monitor = tracking.runs.get("monitor")
+        if monitor is not None and monitor.running:
+            raise RuntimeError("Check for new chapters is already running; it covers these series")
+        await monitor_all(released_within_days=days)
+
+    return run
+
+
+async def monitor_all(released_within_days: int | None = None) -> None:
+    """Refresh monitored series and grab missing monitored chapters.
+    `released_within_days` (fork, manual task) limits the pass to series
+    with a release or import in that window."""
     async with session_scope() as session:
-        result = await session.execute(select(Series.id).where(
-            Series.monitored.is_(True), Series.deletion_pending.is_(False),
-        ))
-        series_ids = [row[0] for row in result.all()]
+        if released_within_days is not None:
+            series_ids = await recent_series_ids(session, released_within_days)
+        else:
+            result = await session.execute(select(Series.id).where(
+                Series.monitored.is_(True), Series.deletion_pending.is_(False),
+            ))
+            series_ids = [row[0] for row in result.all()]
 
     scanned_ids = []
+    pass_started = time.monotonic()
+    for key in PASS_STATS:
+        PASS_STATS[key] = 0
     for series_id in series_ids:
         lock = await try_acquire_series_lock(series_id)
         if lock is None:
@@ -2911,14 +3284,19 @@ async def monitor_all() -> None:
                             await session.rollback()
                     chapter_cache: ChapterListCache = {}
                     await link_sources(session, series, values, respect_backoff=True)
-                    await update_chapters(session, series, values, chapter_cache)
+                    added = await update_chapters(
+                        session, series, values, chapter_cache, preferred_first=True)
                     # adopt whatever is on disk before deciding what's missing, so
                     # files that appeared since the last pass aren't re-downloaded
-                    try:
-                        if await scan_series_folder(session, series, scan_issues=False):
-                            scanned_ids.append(series_id)
-                    except Exception as exc:
-                        log.warning("library scan failed for series %d: %s", series_id, exc)
+                    if _folder_scan_needed(series, added):
+                        try:
+                            if await scan_series_folder(session, series, scan_issues=False):
+                                scanned_ids.append(series_id)
+                            _folder_scan_at[series_id] = time.monotonic()
+                        except Exception as exc:
+                            log.warning("library scan failed for series %d: %s", series_id, exc)
+                    else:
+                        PASS_STATS["scans_skipped"] += 1
                     await grab_missing_chapters(session, series, values,
                                                 chapter_cache=chapter_cache)
                     if values.get("torrent_monitor_enabled") == "true":
@@ -2949,4 +3327,11 @@ async def monitor_all() -> None:
                 log.exception("monitor pass failed for series %d", series_id)
         finally:
             lock.release()
+    log.info(
+        "monitor pass%s: %d series in %.0fs; %d checked their preferred source only "
+        "(%d source list requests skipped), %d checked every source, %d folder scans skipped",
+        f" (released within {released_within_days} days)" if released_within_days else "",
+        len(series_ids), time.monotonic() - pass_started, PASS_STATS["series_partial"],
+        PASS_STATS["queries_skipped"], PASS_STATS["series_full"], PASS_STATS["scans_skipped"],
+    )
     await _scan_metadata_issues(scanned_ids)

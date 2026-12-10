@@ -33,6 +33,12 @@ class SourceChapter:
     group: str = ""
     # When this release's early-access window ended, if the source says.
     public_since: datetime | None = None
+    # Catalog evidence, kept exactly as the source gave it. None when the
+    # source never exposed it as text: an adapter must not rebuild it from
+    # ``number`` (1.1 and "1.10" are not the same claim).
+    raw_label: str | None = None  # the chapter number as written ("1.10")
+    raw_name: str | None = None   # the full chapter name as listed
+    provider_order: int | None = None  # the source's own position, if any
 
 
 @dataclass

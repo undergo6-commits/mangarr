@@ -91,6 +91,26 @@ _COLUMN_MIGRATIONS: list[tuple[str, str, str, str | None]] = [
     ("root_folders", "naming_template_no_volume", "TEXT NOT NULL DEFAULT ''", None),
     ("root_folders", "content_types", "VARCHAR NOT NULL DEFAULT ''", None),
     ("series", "chapter_list_mode", "VARCHAR NOT NULL DEFAULT ''", None),
+    # fork: the metadata entry the user confirmed as right ("mangaupdates:123")
+    ("series", "match_confirmed", "VARCHAR NOT NULL DEFAULT ''", None),
+    # fork: the source a root folder's files came from ("" = automatic)
+    ("root_folders", "origin_source", "VARCHAR NOT NULL DEFAULT ''", None),
+    # fork: automatic identity check (catalog_identity.py)
+    ("series", "mangabaka_id", "BIGINT", None),
+    ("series", "identity_state", "VARCHAR NOT NULL DEFAULT ''", None),
+    ("series", "identity_key", "VARCHAR NOT NULL DEFAULT ''", None),
+    ("series", "identity_detail", "TEXT NOT NULL DEFAULT ''", None),
+    ("series", "identity_checked_at", "DATETIME", None),
+    # fork: scanlation groups the linked sources list for this chapter number
+    # (newline-separated); display only, see release_groups.py
+    ("chapters", "listed_groups", "TEXT NOT NULL DEFAULT ''", None),
+    # Fork: catalog links (catalog.db is a separate file; see catalog/)
+    ("series", "catalog_uuid", "VARCHAR", None),
+    ("chapters", "canonical_uuid", "VARCHAR", None),
+    ("series", "catalog_controlled", "BOOLEAN NOT NULL DEFAULT 0", None),
+    ("chapters", "catalog_link", "VARCHAR NOT NULL DEFAULT ''", None),
+    # catalog file check: result of the last check (JSON; see catalog_bridge.check_series_files)
+    ("chapters", "file_check", "TEXT NOT NULL DEFAULT ''", None),
 ]
 
 # Chapters mangarr downloaded before file provenance was tracked: the latest

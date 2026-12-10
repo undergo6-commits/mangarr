@@ -105,3 +105,30 @@ async def test_series_without_chapters_reports_zeroes(db_session):
 
     assert (out.chapter_count, out.downloaded_count) == (0, 0)
     assert (out.special_count, out.special_downloaded_count) == (0, 0)
+
+
+async def test_unmonitored_missing_chapter_is_not_counted_as_missing(db_session):
+    """Fork: a creator's note you unmonitored doesn't keep the series below 100%."""
+    series = await _series_with(db_session, [(1.0, True), (2.0, True), (3.0, False), (4.0, False)])
+    series.chapters[2].monitored = False   # missing, unmonitored: not counted
+    series.chapters[1].monitored = False   # owned, unmonitored: still counted
+    await db_session.commit()
+
+    [listed] = await list_series(db_session)
+    detail = await get_series(series.id, db_session)
+
+    assert (listed.downloaded_count, listed.chapter_count) == (2, 3)
+    assert (detail.downloaded_count, detail.chapter_count) == (2, 3)
+
+
+async def test_unmonitored_series_still_counts_every_chapter(db_session):
+    series = await _series_with(db_session, [(1.0, True), (2.0, False)])
+    series.monitored = False
+    series.chapters[1].monitored = False
+    await db_session.commit()
+
+    [listed] = await list_series(db_session)
+    detail = await get_series(series.id, db_session)
+
+    assert (listed.downloaded_count, listed.chapter_count) == (1, 2)
+    assert (detail.downloaded_count, detail.chapter_count) == (1, 2)

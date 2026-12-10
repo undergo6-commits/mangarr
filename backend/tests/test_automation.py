@@ -778,7 +778,7 @@ async def _run_monitor(db_session, monkeypatch, settings, *, scan_files=False):
 
     calls = []
 
-    async def fake_update(session, series, values, cache=None):
+    async def fake_update(session, series, values, cache=None, **kwargs):
         calls.append(series.id)
         return 0
 
@@ -914,3 +914,83 @@ async def test_one_slow_source_does_not_stall_a_refresh(db_session, monkeypatch,
     maps = await tasks.collect_volume_maps(series, _values("slow", "alpha"))
     assert time.monotonic() - started < 5
     assert [name for name, _ in maps] == []
+
+
+# --------------------------------------------- fork: recent-series checks
+
+async def test_recent_check_covers_only_recently_released_or_imported_series(db_session):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    fresh = await _series(db_session, chapters=[_chapter(1, released_at=now - timedelta(days=3))])
+    old = await _series(db_session, chapters=[_chapter(1, released_at=now - timedelta(days=90))])
+    undated = await _series(db_session, chapters=[_chapter(1)])
+    imported = await _series(db_session, chapters=[_chapter(1)])
+    db_session.add(HistoryEvent(series_id=imported.id, event="imported",
+                                created_at=now - timedelta(days=2)))
+    db_session.add(HistoryEvent(series_id=undated.id, event="failed",
+                                created_at=now - timedelta(days=2)))
+    unmonitored = await _series(db_session, chapters=[_chapter(1, released_at=now)], monitored=False)
+    await db_session.commit()
+
+    week = set(await tasks.recent_series_ids(db_session, 7))
+    assert week == {fresh.id, imported.id}
+    year = set(await tasks.recent_series_ids(db_session, 365))
+    assert year == {fresh.id, old.id, imported.id}
+    assert unmonitored.id not in year and undated.id not in year
+
+
+async def test_recent_check_runs_the_pass_on_those_series_only(db_session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    fresh = await _series(db_session, chapters=[_chapter(1, released_at=now - timedelta(days=1))])
+    await _series(db_session, chapters=[_chapter(1, released_at=now - timedelta(days=400))])
+    calls = []
+    real = tasks.monitor_all
+
+    async def limited(released_within_days=None):
+        calls.append(released_within_days)
+
+    monkeypatch.setattr(tasks, "monitor_all", limited)
+    await tasks.recent_check("check_recent_month")()
+    assert calls == [30]
+    monkeypatch.setattr(tasks, "monitor_all", real)
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def scope():
+        yield db_session
+
+    checked = []
+
+    async def fake_update(session, series, values, cache=None, **kwargs):
+        checked.append(series.id)
+        return 0
+
+    async def no_op(*args, **kwargs):
+        return 0
+
+    monkeypatch.setattr(tasks, "session_scope", scope)
+    monkeypatch.setattr(tasks, "update_chapters", fake_update)
+    monkeypatch.setattr(tasks, "link_sources", no_op)
+    monkeypatch.setattr(tasks, "scan_series_folder", no_op)
+    monkeypatch.setattr(tasks, "grab_missing_chapters", no_op)
+
+    async def apply_settings(session):
+        from mangarr import settings_service
+
+        return await settings_service.get_all(session)
+
+    monkeypatch.setattr(tasks.registry, "apply_settings", apply_settings)
+    await tasks.monitor_all(released_within_days=30)
+    assert checked == [fresh.id]
+
+
+async def test_recent_check_refuses_while_the_full_check_runs(monkeypatch):
+    from mangarr.jobs import tracking
+
+    monkeypatch.setitem(tracking.runs, "monitor", tracking.TaskRun(running=True))
+    with pytest.raises(RuntimeError, match="already running"):
+        await tasks.recent_check("check_recent_week")()

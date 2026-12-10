@@ -198,6 +198,18 @@ async def search_releases(
     links = {sl.source_name: sl for sl in series.source_links}
     queries = metadata_title_queries(series)
     local_chapters = {ch.number: ch for ch in series.chapters if not ch.excluded}
+    # fork (catalog): a catalog-controlled series lists only confirmed
+    # releases, each against the chapter it is mapped to
+    from .. import catalog_bridge
+
+    controlled = catalog_bridge.controlled(series)
+    release_map: dict = {}
+    if controlled:
+        try:
+            plan = await catalog_bridge.load_plan(series)
+        except catalog_bridge.CatalogUnavailable as exc:
+            raise HTTPException(503, f"Catalog unavailable: {exc}") from None
+        release_map = catalog_bridge.release_chapters(series, plan) if plan else {}
 
     async def direct_releases_for_source(src: DirectSource) -> list[ReleaseOut]:
         out: list[ReleaseOut] = []
@@ -222,28 +234,34 @@ async def search_releases(
             for sc in source_chapters:
                 if (src.name, sc.external_id) in direct_seen:
                     continue
+                key = sc.number
+                if controlled:
+                    mapped = release_map.get((src.name, str(sc.external_id)))
+                    if mapped is None:
+                        continue
+                    key = mapped.number
                 if selected is not None:
                     # scoped: exactly the requested chapters, downloaded or not
                     # (re-grabbing a chapter you already have is a valid ask)
-                    local_chapter = selected.get(sc.number)
+                    local_chapter = selected.get(key)
                     if local_chapter is None:
                         continue
                 else:
-                    local_chapter = local_chapters.get(sc.number)
+                    local_chapter = local_chapters.get(key)
                     if local_chapter is None or local_chapter.downloaded:
                         continue
                 candidates.append((sc, local_chapter))
             verified = None
             if getattr(src, "requires_chapter_verification", False):
                 verified = await src.verify_chapters(
-                    [(sc.external_id, local.number) for sc, local in candidates],
+                    [(sc.external_id, sc.number) for sc, _local in candidates],
                     max_checks=60 if selected is None else None,
                 )
             added_for_source = 0
             for sc, local_chapter in candidates:
                 if (
                     (src.name, sc.external_id) in direct_seen
-                    or (verified is not None and (sc.external_id, local_chapter.number) not in verified)
+                    or (verified is not None and (sc.external_id, sc.number) not in verified)
                 ):
                     continue
                 direct_seen.add((src.name, sc.external_id))
@@ -251,7 +269,8 @@ async def search_releases(
                     ReleaseOut(
                         kind="direct",
                         source_name=src.name,
-                        title=f"{series.title} - Chapter {sc.number:g}"
+                        title=f"{series.title} - Chapter {local_chapter.number:g}"
+                              + (f" (source's {sc.number:g})" if local_chapter.number != sc.number else "")
                               + (f" - {sc.title}" if sc.title else "")
                               + (f" [{sc.group}]" if sc.group else ""),
                         chapter_id=local_chapter.id,

@@ -5,6 +5,9 @@ export interface RootFolder {
   naming_template: string;
   naming_template_no_volume: string;
   content_types: string;
+  // fork: source the files came from ("" = automatic, "-" = none); effective = applied now
+  origin_source?: string;
+  origin_effective?: string;
 }
 
 export interface KavitaLibrary {
@@ -44,6 +47,7 @@ export interface Chapter {
   // where mangarr got the file ("" = adopted from disk) and its scanlation group
   file_source: string;
   file_group: string;
+  listed_groups?: string; // fork: newline-separated groups the sources list
 }
 
 export interface ComicInfo {
@@ -273,6 +277,9 @@ export interface SeriesDetail extends Series {
   // enabled download sources: global order, and the order grabs use here
   global_source_order: string[];
   effective_source_order: string[];
+  match_warnings?: string[];
+  identity_state?: string;
+  identity_reason?: string;
   // release rhythm from MangaUpdates release dates
   cadence_days: number | null;
   cadence_label: string;
@@ -423,6 +430,8 @@ export interface VolumeCandidate {
 
 export interface VolumeResyncPreview {
   candidates: VolumeCandidate[];
+  /** true when volumes are turned off, so there is nothing to review */
+  chapters_only?: boolean;
 }
 
 export interface RenameItem {
@@ -480,6 +489,23 @@ export interface SourceCandidate {
   description: string;
 }
 
+export interface SourceChapterPreview {
+  source_name: string;
+  external_id: string;
+  count: number;
+  whole_count: number;
+  decimal_count: number;
+  split_count: number;
+  first: number[];
+  last: number[];
+  tracked_whole: number;
+  covered_whole: number;
+  untracked_count: number;
+  untracked_sample: number[];
+  style: "whole" | "split" | "mismatch" | "empty";
+  note: string;
+}
+
 export interface SeriesFolder {
   id: number | null;
   path: string;
@@ -487,6 +513,7 @@ export interface SeriesFolder {
   primary: boolean;
   exists: boolean;
   volume_offset: number | null;
+  origin?: string;
 }
 
 export interface FilesystemEntry {

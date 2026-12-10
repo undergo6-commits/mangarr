@@ -24,6 +24,32 @@ DEFAULTS: dict[str, str] = {
     "preferred_title_language": "provider",
     "naming_template": "{series} - Ch. {chapter:04.1f}",
     "naming_template_no_volume": "{series} - Ch. {chapter:04.1f}",
+    # Fork: "chapters only" — volumes are ignored everywhere: no volume in file
+    # names or ComicInfo, no source volume data, no volume mapping review, and
+    # the Issues page offers to strip Volume tags from existing archives.
+    "chapters_only": "false",
+    # Fork: Mangarr Catalog (catalog/). Off = nothing is recorded. On = chapter
+    # refreshes record each source's list in catalog.db and the series page
+    # can compare sources. Batch 1 never changes chapters, files or downloads.
+    "catalog_enabled": "false",
+    # Fork: catalog-managed series download confirmed extras (bonus chapters,
+    # omakes, specials) only when this is on; until then they are held
+    "catalog_extras": "false",
+    # Fork (step 5): "sites agree" and "next chapter on a trusted site" confirm
+    # on their own; off returns every automatic confirmation to a proposal
+    "catalog_auto_confirm": "false",
+    # Fork: group names shown as "Official" on the series page (one per line)
+    "official_groups": "\n".join([
+        "MANGA UP!", "MANGA Plus", "VIZ Media", "VIZ", "Yen Press", "Seven Seas",
+        "Kodansha", "K MANGA", "Comikey", "J-Novel Club", "Square Enix", "Azuki",
+        "INKR", "Mangamo", "Ize Press", "Tappytoon", "Lezhin", "Manta", "Tapas",
+        "WEBTOON", "Pocket Comics", "Coolmic", "Shonen Jump", "Yen On", "Denpa",
+        "Kaiten Books", "One Peace Books", "Ghost Ship", "TOKYOPOP", "Dark Horse",
+    ]),
+    # Fork: refuse a download whose pages are byte-for-byte identical to
+    # another chapter already in the series (a source listing one chapter
+    # under several numbers). Off = every download is kept.
+    "reject_duplicate_chapters": "true",
     # Optional lossy optimization of new direct-download pages only.
     "image_optimization_enabled": "false",
     "image_optimization_format": "webp",
@@ -147,6 +173,11 @@ SECRET_KEYS = {
 }
 
 
+def chapters_only(values: dict[str, str]) -> bool:
+    """True when the library is managed by chapter number alone."""
+    return values.get("chapters_only", "false") == "true"
+
+
 def validate_template(key: str, template: str) -> None:
     from .library.naming import chapter_filename
 
@@ -176,6 +207,16 @@ def validate(values: dict[str, str]) -> None:
         validate_templates(values["torrent_query_templates"], required=True)
     if values.get("torrent_monitor_enabled", "false") not in {"true", "false"}:
         raise ValueError("torrent_monitor_enabled must be true or false")
+    if values.get("catalog_enabled", "false") not in {"true", "false"}:
+        raise ValueError("catalog_enabled must be true or false")
+    if values.get("catalog_auto_confirm", "false") not in {"true", "false"}:
+        raise ValueError("catalog_auto_confirm must be true or false")
+    if values.get("catalog_extras", "false") not in {"true", "false"}:
+        raise ValueError("catalog_extras must be true or false")
+    if values.get("chapters_only", "false") not in {"true", "false"}:
+        raise ValueError("chapters_only must be true or false")
+    if values.get("reject_duplicate_chapters", "true") not in {"true", "false"}:
+        raise ValueError("reject_duplicate_chapters must be true or false")
     ImageOptimization.from_settings(values)
 
     for key in ("naming_template", "naming_template_no_volume"):
@@ -323,3 +364,19 @@ async def set_many(session: AsyncSession, values: dict[str, str]) -> None:
         else:
             row.value = value
     await session.commit()
+    if "catalog_auto_confirm" in values:
+        import asyncio
+
+        from .catalog.service import get_catalog
+        from .catalog.verify import set_auto
+
+        try:
+            await asyncio.to_thread(set_auto, get_catalog().store, values["catalog_auto_confirm"] == "true")
+        except Exception:  # noqa: BLE001 - the catalog isn't set up: nothing to switch
+            import logging
+
+            logging.getLogger(__name__).warning("catalog: couldn't apply the automatic-confirm switch", exc_info=True)
+    if "catalog_extras" in values:
+        from .catalog_bridge import forget_extras_setting
+
+        forget_extras_setting()

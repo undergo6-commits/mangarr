@@ -1,6 +1,6 @@
 // Fork: System pages — Status, Tasks, Logs, Blocklist, Statistics (Database
 // lives in Database.tsx and shares the tab bar).
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, NavLink } from "react-router-dom";
 import { api, apiDownload } from "../api/client";
@@ -17,6 +17,7 @@ const TABS = [
   ["logs", "Logs"],
   ["blocklist", "Blocklist"],
   ["sources", "Sources"],
+  ["match-check", "Needs Attention"],
   ["stats", "Statistics"],
   ["cleanup", "Cleanup"],
   ["database", "Database"],
@@ -744,6 +745,491 @@ export function SystemCleanup() {
           )}
         </section>
       )}
+      <MissingWholeChapters />
+      <RenameLibrary />
+      <RetiredSources />
     </Page>
+  );
+}
+
+// ---- Missing whole chapters (fork) -----------------------------------------
+
+interface RepairFinding {
+  series_id: number;
+  title: string;
+  chapters: { number: number; file: string }[];
+}
+
+interface RepairState {
+  running: boolean;
+  applying: boolean;
+  finished_at: string | null;
+  scanned: number;
+  total: number;
+  findings: RepairFinding[];
+  skipped: { series_id: number; title: string; reason: string }[];
+  error: string;
+  applied_series: number;
+  applied_chapters: number;
+  apply_total: number;
+  apply_done: number;
+}
+
+function MissingWholeChapters() {
+  const queryClient = useQueryClient();
+  const { selected, click, replace } = useRangeSelection<number>();
+  const [showSkipped, setShowSkipped] = useState(false);
+  const { data, error } = useQuery({
+    queryKey: ["chapter-repair"],
+    queryFn: () => api.get<RepairState>("/system/chapter-repair"),
+    refetchInterval: (query) => (query.state.data?.running || query.state.data?.applying ? 2000 : false),
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["chapter-repair"] });
+  const scan = useMutation({ mutationFn: () => api.post("/system/chapter-repair/scan"), onSuccess: refresh });
+  const apply = useMutation({
+    mutationFn: (ids: number[] | null) => api.post("/system/chapter-repair/apply", { series_ids: ids }),
+    onSuccess: () => { replace([]); refresh(); },
+  });
+  const findings = data?.findings ?? [];
+  const ids = findings.map((f) => f.series_id);
+  const selectedVisible = ids.filter((id) => selected.has(id));
+  const busy = !!(data?.running || data?.applying);
+  const totalChapters = findings.reduce((n, f) => n + f.chapters.length, 0);
+  return (
+    <section className="settings-section">
+      <h3>Missing whole chapters</h3>
+      <p className="section-hint">
+        Finds files named for a whole chapter (for example "Ch. 0010") that can't match because the series'
+        chapter list doesn't have that chapter. This happens when a source split a chapter into decimals
+        (10.1, 10.2). Only chapters inside the series' existing range are added, and decimals are kept as
+        they are. Adding them runs a disk scan on each series, which adds the chapters and matches the files.
+        Files on disk are not changed.
+      </p>
+      <ErrorNotice error={error || scan.error || apply.error} />
+      <div className="issue-bulk-actions">
+        <button className="btn primary" disabled={busy || scan.isPending} onClick={() => scan.mutate()}>
+          <Icon name="scan" /> {data?.running ? `Scanning ${data.scanned}/${data.total}…` : "Find missing whole chapters"}
+        </button>
+        {data?.applying && <span>Adding… {data.apply_done}/{data.apply_total} series</span>}
+      </div>
+      {data?.error && <div className="error-banner">Failed: {data.error}</div>}
+      {data && !data.running && data.finished_at && (
+        <div className="scan-banner">
+          <strong>Scan finished {new Date(data.finished_at).toLocaleString()}.</strong>{" "}
+          {findings.length} series · {totalChapters} chapters to add · {data.skipped.length} skipped
+          {data.applied_series > 0 && <> · added {data.applied_chapters} chapter(s) to {data.applied_series} series</>}
+        </div>
+      )}
+      {findings.length > 0 && (
+        <>
+          <div className="issue-bulk-actions">
+            <button className="btn" onClick={() => replace(selectedVisible.length === ids.length ? [] : ids)}>
+              {selectedVisible.length === ids.length && ids.length > 0 ? "Clear selected" : "Select all"}
+            </button>
+            <span>{selectedVisible.length} selected</span>
+            <button className="btn primary" disabled={selectedVisible.length === 0 || busy || apply.isPending}
+              onClick={() => apply.mutate(selectedVisible)}>
+              Add chapters to selected
+            </button>
+          </div>
+          <table className="data-table queue-table">
+            <thead>
+              <tr>
+                <th style={{ width: 34 }}></th>
+                <th>Series</th>
+                <th>Chapters to add</th>
+                <th>Example file</th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <tr key={f.series_id} className={selected.has(f.series_id) ? "selected" : undefined}
+                  onClick={(e) => {
+                    if (!(e.target as Element).closest("a, button, input")) click(ids, f.series_id, e.shiftKey);
+                  }}
+                  onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}>
+                  <td className="cell-select">
+                    <input type="checkbox" checked={selected.has(f.series_id)} onChange={() => {}}
+                      onClick={(e) => { e.stopPropagation(); click(ids, f.series_id, e.shiftKey); }} />
+                  </td>
+                  <td><Link to={`/series/${f.series_id}`}>{f.title}</Link></td>
+                  <td className="health-help" title={f.chapters.map((c) => `${c.number}: ${c.file}`).join("\n")}>
+                    {f.chapters.length}: {numberList(f.chapters, 20)}
+                  </td>
+                  <td className="health-help">{f.chapters[0]?.file}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {data && data.skipped.length > 0 && (
+        <div style={{ marginTop: 10 }}>
+          <button className="btn sm" onClick={() => setShowSkipped(!showSkipped)}>
+            {showSkipped ? "Hide" : "Show"} {data.skipped.length} skipped series
+          </button>
+          {showSkipped && (
+            <table className="data-table" style={{ marginTop: 10 }}>
+              <tbody>
+                {data.skipped.map((s) => (
+                  <tr key={s.series_id}><td><Link to={`/series/${s.series_id}`}>{s.title}</Link></td><td className="health-help">{s.reason}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ---- Rename library (fork) -------------------------------------------------
+
+interface RenameFindingRow {
+  series_id: number;
+  title: string;
+  count: number;
+  conflicts: number;
+  sample: { current: string; new: string }[];
+}
+
+interface RenameLibraryState {
+  running: boolean;
+  applying: boolean;
+  finished_at: string | null;
+  scanned: number;
+  total: number;
+  files: number;
+  findings: RenameFindingRow[];
+  skipped: { series_id: number; title: string; reason: string }[];
+  error: string;
+  apply_total: number;
+  apply_done: number;
+  renamed: number;
+  failed: number;
+  collisions: number;
+}
+
+function RenameSeriesDetail({ seriesId }: { seriesId: number }) {
+  const { data, error, isLoading } = useQuery({
+    queryKey: ["library-rename", "series", seriesId],
+    queryFn: () => api.get<{ current: string; new: string; conflict: boolean }[]>(`/system/library-rename/series/${seriesId}`),
+  });
+  if (isLoading) return <Spinner />;
+  if (error) return <ErrorNotice error={error} />;
+  return (
+    <table className="data-table rename-table">
+      <tbody>
+        {data?.map((i) => (
+          <tr key={i.current}>
+            <td className="old">{i.current}</td>
+            <td className="arrow"><Icon name="arrow-right" /></td>
+            <td className="new">
+              {i.new}
+              {i.conflict && <span className="tag" style={{ color: "var(--danger)" }}>already exists, skipped</span>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function RenameLibrary() {
+  const queryClient = useQueryClient();
+  const { selected, click, replace } = useRangeSelection<number>();
+  const [open, setOpen] = useState<number | null>(null);
+  const [showSkipped, setShowSkipped] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
+  const { data, error } = useQuery({
+    queryKey: ["library-rename"],
+    queryFn: () => api.get<RenameLibraryState>("/system/library-rename"),
+    refetchInterval: (query) => (query.state.data?.running || query.state.data?.applying ? 2000 : false),
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["library-rename"] });
+  const scan = useMutation({ mutationFn: () => api.post("/system/library-rename/scan"), onSuccess: refresh });
+  const apply = useMutation({
+    mutationFn: (ids: number[]) => api.post("/system/library-rename/apply", { series_ids: ids }),
+    onSuccess: () => { replace([]); refresh(); },
+  });
+  const findings = data?.findings ?? [];
+  const ids = findings.map((f) => f.series_id);
+  const selectedVisible = ids.filter((id) => selected.has(id));
+  const selectedFiles = findings.filter((f) => selected.has(f.series_id)).reduce((n, f) => n + f.count, 0);
+  const busy = !!(data?.running || data?.applying);
+  return (
+    <section className="settings-section">
+      <h3>Rename library</h3>
+      <p className="section-hint">
+        Previews every file whose name doesn't match the naming template (Settings → Media Management, or a root
+        folder's own naming). With Chapters only on, this drops "Vol. NN" from chapter file names. Nothing is renamed
+        until you click Rename. Files are renamed in place, an existing file is never overwritten, and nothing is
+        deleted. Each series is planned again just before its files move, and Kavita rescans the series afterwards.
+      </p>
+      <ErrorNotice error={error || scan.error || apply.error} />
+      <div className="issue-bulk-actions">
+        <button className="btn primary" disabled={busy || scan.isPending} onClick={() => scan.mutate()}>
+          <Icon name="scan" /> {data?.running ? `Previewing ${data.scanned}/${data.total}…` : "Preview renames"}
+        </button>
+        {data?.applying && <span>Renaming… {data.apply_done}/{data.apply_total} series · {data.renamed} files</span>}
+      </div>
+      {data?.error && <div className="error-banner">Failed: {data.error}</div>}
+      {data && !data.running && data.finished_at && (
+        <div className="scan-banner">
+          <strong>Preview finished {new Date(data.finished_at).toLocaleString()}.</strong>{" "}
+          {findings.length} series · {data.files} files to rename · {data.skipped.length} skipped
+          {(data.renamed > 0 || data.failed > 0) && (
+            <> · renamed {data.renamed}{data.collisions ? `, ${data.collisions} skipped (name taken)` : ""}{data.failed ? `, ${data.failed} failed (see the log)` : ""}</>
+          )}
+        </div>
+      )}
+      {findings.length > 0 && (
+        <>
+          <div className="issue-bulk-actions">
+            <button className="btn" onClick={() => replace(selectedVisible.length === ids.length ? [] : ids)}>
+              {selectedVisible.length === ids.length && ids.length > 0 ? "Clear selected" : "Select all"}
+            </button>
+            <span>{selectedVisible.length} selected ({selectedFiles} files)</span>
+            <button className="btn primary" disabled={selectedVisible.length === 0 || busy || apply.isPending}
+              onClick={async () => {
+                if (await confirm(`Rename ${selectedFiles} file(s) in ${selectedVisible.length} series?`, "Rename")) {
+                  apply.mutate(selectedVisible);
+                }
+              }}>
+              Rename selected
+            </button>
+          </div>
+          <table className="data-table queue-table">
+            <thead>
+              <tr>
+                <th style={{ width: 34 }}></th>
+                <th>Series</th>
+                <th style={{ width: 90 }}>Files</th>
+                <th>Example</th>
+                <th style={{ width: 80 }}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <Fragment key={f.series_id}>
+                  <tr className={selected.has(f.series_id) ? "selected" : undefined}
+                    onClick={(e) => {
+                      if (!(e.target as Element).closest("a, button, input")) click(ids, f.series_id, e.shiftKey);
+                    }}
+                    onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}>
+                    <td className="cell-select">
+                      <input type="checkbox" checked={selected.has(f.series_id)} onChange={() => {}}
+                        onClick={(e) => { e.stopPropagation(); click(ids, f.series_id, e.shiftKey); }} />
+                    </td>
+                    <td><Link to={`/series/${f.series_id}`}>{f.title}</Link></td>
+                    <td>{f.count}{f.conflicts ? <span className="tag" style={{ color: "var(--danger)" }}>{f.conflicts} taken</span> : null}</td>
+                    <td className="health-help">{f.sample[0] ? `${f.sample[0].current} → ${f.sample[0].new}` : ""}</td>
+                    <td>
+                      <button className="btn sm" onClick={() => setOpen(open === f.series_id ? null : f.series_id)}>
+                        {open === f.series_id ? "Hide" : "Show all"}
+                      </button>
+                    </td>
+                  </tr>
+                  {open === f.series_id && (
+                    <tr><td colSpan={5}><RenameSeriesDetail seriesId={f.series_id} /></td></tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {confirmDialog}
+      {data && data.skipped.length > 0 && (
+        <div style={{ marginTop: 10 }}>
+          <button className="btn sm" onClick={() => setShowSkipped(!showSkipped)}>
+            {showSkipped ? "Hide" : "Show"} {data.skipped.length} skipped series
+          </button>
+          {showSkipped && (
+            <table className="data-table" style={{ marginTop: 10 }}>
+              <tbody>
+                {data.skipped.map((s) => (
+                  <tr key={s.series_id}><td><Link to={`/series/${s.series_id}`}>{s.title}</Link></td><td className="health-help">{s.reason}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ---- Retired source cleanup (fork) -----------------------------------------
+
+interface PurgeItem { id: number; number: number; file: string; reason?: string; pages?: number }
+interface PurgeFindingRow {
+  series_id: number;
+  title: string;
+  linked: boolean;
+  broken: PurgeItem[];
+  volumes: PurgeItem[];
+  typical_pages: number | null;
+  kept: number;
+}
+interface RetiredState {
+  running: boolean;
+  applying: boolean;
+  source: string;
+  scanned: number;
+  total: number;
+  findings: PurgeFindingRow[];
+  skipped: { series_id: number; title: string; reason: string }[];
+  error: string;
+  apply_total: number;
+  apply_done: number;
+  deleted: number;
+  cleared: number;
+  removed: number;
+  unlinked: number;
+}
+interface RetiredSource { name: string; label: string; links: number; files: number }
+
+function RetiredSources() {
+  const queryClient = useQueryClient();
+  const { selected, click, replace } = useRangeSelection<number>();
+  const [source, setSource] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+  const [confirm, confirmDialog] = useConfirm();
+  const { data, error } = useQuery({
+    queryKey: ["retired-sources"],
+    queryFn: () => api.get<{ sources: RetiredSource[]; state: RetiredState }>("/system/retired-sources"),
+    refetchInterval: (query) => (query.state.data?.state.running || query.state.data?.state.applying ? 2000 : false),
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["retired-sources"] });
+  const scan = useMutation({
+    mutationFn: (name: string) => api.post("/system/retired-sources/scan", { source_name: name }),
+    onSuccess: () => { replace([]); refresh(); },
+  });
+  const apply = useMutation({
+    mutationFn: (ids: number[]) => api.post("/system/retired-sources/apply", { series_ids: ids }),
+    onSuccess: () => { replace([]); refresh(); },
+  });
+  const st = data?.state;
+  const findings = st?.findings ?? [];
+  const ids = findings.map((f) => f.series_id);
+  const selectedVisible = ids.filter((id) => selected.has(id));
+  const busy = !!(st?.running || st?.applying);
+  const chosen = findings.filter((f) => selected.has(f.series_id));
+  const files = (rows: PurgeFindingRow[]) => rows.reduce((n, f) => n + f.broken.length + f.volumes.length, 0);
+  const label = (name: string) => data?.sources.find((s) => s.name === name)?.label ?? sourceLabel(name);
+  return (
+    <section className="settings-section">
+      <h3>Retired source cleanup</h3>
+      <p className="section-hint">
+        For a source you turned off that is still linked to series or still owns files it downloaded. Its other
+        releases are kept (they show under Release on the series page). Only these are removed: broken files
+        (0 bytes or unreadable), whole volumes it saved as a single chapter (3× the series' usual page count and
+        90+ pages), and its links. A deleted file's chapter is cleared so it's downloaded again from another source,
+        or removed if it is a decimal no enabled source lists. Preview first; nothing changes until you click Clean up.
+      </p>
+      <ErrorNotice error={error || scan.error || apply.error} />
+      <div className="issue-bulk-actions">
+        <select value={source} onChange={(e) => setSource(e.target.value)} disabled={busy}>
+          <option value="">Turned-off source…</option>
+          {data?.sources.map((s) => (
+            <option key={s.name} value={s.name}>{s.label} ({s.links} links, {s.files} files)</option>
+          ))}
+        </select>
+        <button className="btn primary" disabled={!source || busy || scan.isPending} onClick={() => scan.mutate(source)}>
+          <Icon name="scan" /> {st?.running ? `Checking ${st.scanned}/${st.total}…` : "Preview"}
+        </button>
+        {st?.applying && <span>Cleaning… {st.apply_done}/{st.apply_total} series</span>}
+      </div>
+      {data && data.sources.length === 0 && <p className="hint">No turned-off source is still linked or owns files.</p>}
+      {st?.error && <div className="error-banner">Failed: {st.error}</div>}
+      {st && st.source && !st.running && (
+        <div className="scan-banner">
+          <strong>{label(st.source)}:</strong> {findings.length} series · {findings.reduce((n, f) => n + f.broken.length, 0)} broken
+          files · {findings.reduce((n, f) => n + f.volumes.length, 0)} volume archives · {findings.filter((f) => f.linked).length} linked
+          {st.skipped.length > 0 && <> · {st.skipped.length} skipped (library not reachable)</>}
+          {(st.deleted > 0 || st.unlinked > 0) && (
+            <> · done: {st.deleted} files deleted, {st.cleared} chapters to re-download, {st.removed} chapters removed, {st.unlinked} links removed</>
+          )}
+        </div>
+      )}
+      {findings.length > 0 && (
+        <>
+          <div className="issue-bulk-actions">
+            <button className="btn" onClick={() => replace(selectedVisible.length === ids.length ? [] : ids)}>
+              {selectedVisible.length === ids.length && ids.length > 0 ? "Clear selected" : "Select all"}
+            </button>
+            <span>{selectedVisible.length} selected</span>
+            <button className="btn danger" disabled={selectedVisible.length === 0 || busy || apply.isPending}
+              onClick={async () => {
+                if (await confirm(`Clean up ${label(st!.source)} in ${chosen.length} series?\n\nDeletes ${files(chosen)} file(s) permanently and removes the source's links. Each series is checked again just before.`, "Clean up")) {
+                  apply.mutate(selectedVisible);
+                }
+              }}>
+              Clean up selected
+            </button>
+          </div>
+          <table className="data-table queue-table">
+            <thead>
+              <tr>
+                <th style={{ width: 34 }}></th>
+                <th>Series</th>
+                <th style={{ width: 120 }}>Broken files</th>
+                <th style={{ width: 150 }}>Volume archives</th>
+                <th style={{ width: 110 }}>Kept (release)</th>
+                <th style={{ width: 70 }}>Linked</th>
+                <th style={{ width: 80 }}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <Fragment key={f.series_id}>
+                  <tr className={selected.has(f.series_id) ? "selected" : undefined}
+                    onClick={(e) => {
+                      if (!(e.target as Element).closest("a, button, input")) click(ids, f.series_id, e.shiftKey);
+                    }}
+                    onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}>
+                    <td className="cell-select">
+                      <input type="checkbox" checked={selected.has(f.series_id)} onChange={() => {}}
+                        onClick={(e) => { e.stopPropagation(); click(ids, f.series_id, e.shiftKey); }} />
+                    </td>
+                    <td><Link to={`/series/${f.series_id}`}>{f.title}</Link></td>
+                    <td>{f.broken.length || "—"}</td>
+                    <td title={f.typical_pages ? `Usual chapter: ${f.typical_pages} pages` : "Not judged: too few other files to compare"}>
+                      {f.volumes.length || "—"}
+                    </td>
+                    <td>{f.kept || "—"}</td>
+                    <td>{f.linked ? "yes" : "—"}</td>
+                    <td>
+                      {(f.broken.length + f.volumes.length) > 0 && (
+                        <button className="btn sm" onClick={() => setOpen(open === f.series_id ? null : f.series_id)}>
+                          {open === f.series_id ? "Hide" : "Files"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                  {open === f.series_id && (
+                    <tr><td colSpan={7}>
+                      <table className="data-table">
+                        <tbody>
+                          {f.broken.map((i) => (
+                            <tr key={`b${i.id}`}><td style={{ width: 80 }}>{i.number}</td><td>{i.file}</td><td className="health-help">{i.reason}</td></tr>
+                          ))}
+                          {f.volumes.map((i) => (
+                            <tr key={`v${i.id}`}><td style={{ width: 80 }}>{i.number}</td><td>{i.file}</td>
+                              <td className="health-help">{i.pages} pages (usual {f.typical_pages})</td></tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </td></tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {confirmDialog}
+    </section>
   );
 }

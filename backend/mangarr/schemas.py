@@ -32,12 +32,17 @@ class RootFolderOut(BaseModel):
     naming_template: str = ""
     naming_template_no_volume: str = ""
     content_types: str = ""
+    # fork: "" = automatic, "-" = none, else a source name; effective is what
+    # applies now (the automatic pick included)
+    origin_source: str = ""
+    origin_effective: str = ""
 
 
 class RootFolderUpdateIn(BaseModel):
     naming_template: str | None = None
     naming_template_no_volume: str | None = None
     content_types: list[str] | None = None
+    origin_source: str | None = None
 
 
 class RootFolderIn(BaseModel):
@@ -70,6 +75,7 @@ class ChapterOut(BaseModel):
     available_sources: str | None
     file_source: str = ""
     file_group: str = ""
+    listed_groups: str = ""  # fork: newline-separated
 
 
 class SeriesOut(BaseModel):
@@ -127,6 +133,12 @@ class SeriesDetailOut(SeriesOut):
     # grabs try them for this series (override applied, blocked removed)
     global_source_order: list[str] = []
     effective_source_order: list[str] = []
+    # fork: reasons the metadata match may be wrong (empty when fine/confirmed)
+    match_warnings: list[str] = []
+    # fork: automatic identity check (confirmed / conflict / review /
+    # unverified / "" = not checked yet) and why
+    identity_state: str = ""
+    identity_reason: str = ""
     # release rhythm from MangaUpdates release dates (see release_schedule)
     cadence_days: float | None = None
     cadence_label: str = ""
@@ -562,6 +574,12 @@ class FileMapIn(BaseModel):
     chapter_id: int
 
 
+class FileMapNumberIn(BaseModel):
+    """Fork: map a file to a chapter by number (chapters-only libraries)."""
+    file_path: str
+    number: float
+
+
 class FileMapRangeIn(BaseModel):
     file_path: str
     from_number: float
@@ -670,6 +688,8 @@ class VolumeResyncPreviewOut(BaseModel):
     # ranked like the resync itself ranks maps: most complete first, so the
     # first candidate is what an unqualified resync would apply
     candidates: list[VolumeCandidateOut]
+    # fork: true when volumes are turned off, so there is nothing to review
+    chapters_only: bool = False
 
 
 class SeriesFolderOut(BaseModel):
@@ -679,6 +699,9 @@ class SeriesFolderOut(BaseModel):
     primary: bool
     exists: bool
     volume_offset: int | None = None
+    # fork: the source the files in this folder came from (its root folder's
+    # "Files here came from"), "" when none
+    origin: str = ""
 
 
 class SeriesFolderIn(BaseModel):

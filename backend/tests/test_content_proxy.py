@@ -221,6 +221,27 @@ async def test_exact_duplicate_pages_are_rejected_before_writing(tmp_path):
     assert not dest.exists()
 
 
+async def test_duplicate_pages_are_kept_when_the_check_is_turned_off(tmp_path):
+    # fork: Settings → Reject duplicate chapters = off keeps every download
+    source = FakeSource()
+    page = b"\xff\xd8\xff\xe0image"
+    existing_path = tmp_path / "chapter-1.cbz"
+    write_cbz(existing_path, [page], "<ComicInfo/>")
+    series = Series(id=1, title="Test Series")
+    existing = Chapter(
+        id=1, series_id=1, number=1, downloaded=True, file_path=str(existing_path)
+    )
+    candidate = Chapter(id=2, series_id=1, number=2)
+    series.chapters.extend([existing, candidate])
+    dest = tmp_path / "chapter-2.cbz"
+
+    await direct.download_chapter_to_cbz(
+        source, "c2", series, candidate, dest, reject_duplicates=False,
+    )
+
+    assert dest.exists()
+
+
 async def test_duplicate_page_check_reads_archives_off_the_event_loop(tmp_path, monkeypatch):
     import threading
 
@@ -280,3 +301,24 @@ async def test_duplicate_error_carries_the_page_signature(tmp_path):
     with pytest.raises(direct.DuplicateChapterPagesError) as caught:
         await direct.download_chapter_to_cbz(source, "c2", series, candidate, tmp_path / "c2.cbz")
     assert caught.value.signature is not None and len(caught.value.signature) == 1
+
+
+async def test_short_chapter_repeating_a_known_placeholder_image_is_not_refused(tmp_path):
+    """Review M-30: a legitimate 2-page chapter whose pages repeat one image
+    is a different page signature from a 1-page placeholder of that image."""
+    from mangarr.library.matcher import page_bytes_signature
+
+    source = FakeSource()
+
+    async def two_pages(chapter_external_id):
+        return ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+
+    source.get_pages = two_pages
+    series, chapter = media_objects()
+    page = await source.download_page(None, "https://cdn.example/1.jpg")
+    known = frozenset({page_bytes_signature([page])})
+    dest = tmp_path / "chapter.cbz"
+
+    await direct.download_chapter_to_cbz(source, "c1", series, chapter, dest, placeholders=known)
+
+    assert dest.exists()

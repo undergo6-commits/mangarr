@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import Integer, case, cast, func, select, text, update as sa_update
+from pydantic import BaseModel
+from sqlalchemy import Integer, case, cast, func, or_, select, text, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .. import settings_service
+from .. import catalog_bridge, settings_service
 from ..adding import (
     AddOptions,
     LibraryIndex,
@@ -37,7 +38,9 @@ from ..metadata_issues import (
     ArchiveOwnership, detect_series_issues, load_archive_ownership, manual_archive_lock,
     relocate_archive_issues,
 )
-from ..models import Chapter, Download, DownloadKind, DownloadStatus, RootFolder, Series
+from ..models import (
+    Chapter, Download, DownloadKind, DownloadStatus, HistoryEvent, RootFolder, Series,
+)
 from ..release_schedule import cadence_label, release_schedule
 from ..schemas import (
     AddSeriesIn,
@@ -82,10 +85,15 @@ class _Counts(NamedTuple):
     specials_downloaded: int = 0
 
 
-def _count_chapters(chapters: Iterable[Chapter]) -> _Counts:
+def _count_chapters(chapters: Iterable[Chapter], series_monitored: bool = True) -> _Counts:
+    """Fork: like Sonarr, a chapter you unmonitored and don't have (a
+    creator's note, say) is not counted as missing while the series is
+    monitored. An unmonitored series still counts every chapter."""
     totals = [0, 0, 0, 0]
     for c in chapters:
         if c.excluded:
+            continue
+        if series_monitored and not c.monitored and not c.downloaded:
             continue
         offset = 2 if is_special_chapter(c.number) else 0
         totals[offset] += 1
@@ -201,7 +209,14 @@ async def list_series(session: AsyncSession = Depends(get_session)):
             func.sum(case((special, 1), else_=0)),
             func.sum(case((special, downloaded), else_=0)),
         )
-        .where(Chapter.excluded == False)  # noqa: E712
+        .join(Series, Series.id == Chapter.series_id)
+        .where(
+            Chapter.excluded == False,  # noqa: E712
+            # Fork: mirror of _count_chapters — skip unmonitored chapters you
+            # don't have while the series is monitored
+            or_(Chapter.downloaded == True, Chapter.monitored == True,  # noqa: E712
+                Series.monitored == False),  # noqa: E712
+        )
         .group_by(Chapter.series_id)
     )
     for series_id, *totals in rows.all():
@@ -370,7 +385,34 @@ async def edit_series_bulk(body: SeriesEditorIn, session: AsyncSession = Depends
             _apply_monitoring(series, body.monitored, body.monitor_mode, body.monitor_from)
         out.updated += 1
     await session.commit()
+    if new_root is not None:
+        for series in series_list:
+            await ensure_series_folder(session, series.id)
     return out
+
+
+async def ensure_series_folder(session: AsyncSession, series_id: int) -> Path | None:
+    """Fork: create the series' folder in its root folder when it doesn't
+    exist yet (a series with no files had no folder until its first
+    download). Only the series folder is created, never the root itself.
+    Problems are logged, never raised: the edit itself already succeeded."""
+    series = await session.scalar(
+        select(Series).options(selectinload(Series.root_folder)).where(Series.id == series_id))
+    if series is None or series.root_folder is None or not series.folder_name:
+        return None
+    root = Path(series.root_folder.path)
+    folder = root / series.folder_name
+    try:
+        if not await asyncio.to_thread(root.is_dir):
+            log.warning("root folder %s is not reachable; %r's folder wasn't created", root, series.title)
+            return None
+        if not await asyncio.to_thread(folder.exists):
+            await asyncio.to_thread(folder.mkdir)
+            log.info("created series folder %s", folder)
+    except OSError as exc:
+        log.warning("couldn't create series folder %s: %s", folder, exc)
+        return None
+    return folder
 
 
 @router.post("/editor/refresh", response_model=SeriesBulkOut, status_code=202)
@@ -484,7 +526,23 @@ async def get_series(series_id: int, session: AsyncSession = Depends(get_session
     out.english_title = series.title_english or english_title(
         series.provider_title or series.title, split_alt_titles(series.alt_titles)
     )
-    _apply_counts(out, _count_chapters(series.chapters))
+    _apply_counts(out, _count_chapters(series.chapters, series.monitored))
+    # fork: signs that the series is matched to the wrong metadata entry
+    from .. import match_check
+
+    owned = [c.number for c in series.chapters if c.downloaded and not c.excluded]
+    origin_name, origin_label = (await match_check.origin_lookup(session)).get(
+        series.root_folder_id, ("", ""))
+    suspect = match_check.suspect_of(
+        series, max(owned) if owned else None,
+        [(link.source_name, link.external_title) for link in series.source_links],
+        origin_name, origin_label, match_check.origin_missing(series.id),
+    )
+    out.match_warnings = suspect.reasons if suspect else []
+    from ..catalog_identity import detail_of, identity_reason_text
+
+    out.identity_state = series.identity_state if series.identity_key == match_check.match_key(series) else ""
+    out.identity_reason = identity_reason_text(detail_of(series)) if out.identity_state else ""
     out.refreshing = series_id in REFRESHING
     out.global_source_order = _content_source_names(await settings_service.get_all(session))
     out.effective_source_order = order_sources(out.global_source_order, series)
@@ -553,6 +611,7 @@ async def update_series(
             await locks.enter_async_context(manual_archive_lock)
         await _apply_series_edit(series_id, body, session)
         if changes_layout:
+            await ensure_series_folder(session, series_id)
             await _refresh_issues(session, series_id)
     if changes_title and not changes_layout:
         # A title edit must not wait behind a refresh holding the series.
@@ -636,6 +695,14 @@ async def _apply_series_edit(
         series.source_priority = ",".join(dict.fromkeys(body.source_priority))
     if body.blocked_sources is not None:
         _check_source_names(body.blocked_sources, "blocked_sources")
+        # Review M-27: allowing a source again in Automation starts a fresh
+        # failure count for the automatic per-series block
+        from .. import source_report
+        from ..automation import split_names
+
+        allowed_again = set(split_names(series.blocked_sources)) - set(body.blocked_sources)
+        source_report.note_unblocked(session, series.id, sorted(allowed_again),
+                                     "allowed again in Automation")
         series.blocked_sources = ",".join(dict.fromkeys(body.blocked_sources))
     if body.preferred_groups is not None:
         series.preferred_groups = _clean_lines(body.preferred_groups)
@@ -670,6 +737,165 @@ async def _apply_series_edit(
 async def delete_series(series_id: int, session: AsyncSession = Depends(get_session)):
     if not await _delete_series_locked(session, series_id):
         raise HTTPException(404, "Series not found")
+
+
+class SeriesMatchIn(BaseModel):
+    """Fork: point a series at a different metadata entry."""
+    provider: str  # mangaupdates | anilist
+    provider_id: str
+    relink_sources: bool = True
+    remove_missing_chapters: bool = True
+
+
+# Fork: MangaUpdates search records carry no chapter count or full list of
+# other names; Fix Match fetches the full entry for this many top results.
+MATCH_DETAIL_RESULTS = 10
+
+
+@router.get("/{series_id}/match-candidates")
+async def match_candidates(
+    series_id: int, q: str, provider: str = "mangaupdates",
+    session: AsyncSession = Depends(get_session),
+):
+    """Fork: Fix Match search results with chapter counts, next to the
+    highest chapter you have, so a too-short entry is easy to rule out."""
+    from ..api.search import metadata_results
+    from ..metadata.mangaupdates import provider as mangaupdates
+
+    if provider not in {"mangaupdates", "anilist"}:
+        raise HTTPException(422, "provider must be mangaupdates or anilist")
+    highest = await session.scalar(
+        select(func.max(Chapter.number)).where(
+            Chapter.series_id == series_id,
+            Chapter.downloaded == True,  # noqa: E712
+            Chapter.excluded == False,  # noqa: E712
+        )
+    )
+    results = await metadata_results(session, provider, q)
+    if provider == "mangaupdates" and results:
+        top = results[:MATCH_DETAIL_RESULTS]
+        details = await asyncio.gather(
+            *(mangaupdates.get_series(r.provider_id) for r in top), return_exceptions=True,
+        )
+        for result, meta in zip(top, details, strict=True):
+            if isinstance(meta, BaseException) or meta is None:
+                continue
+            result.total_chapters = meta.total_chapters
+            result.total_volumes = meta.total_volumes or result.total_volumes
+            result.status = meta.status or result.status
+            result.alt_titles = meta.alt_titles or result.alt_titles
+            if not result.year:
+                result.year = meta.year
+    # fork: what the site this folder's files came from has, as a reference
+    from .. import match_check, origin as origin_mod
+
+    reference = None
+    series = await session.scalar(
+        select(Series).where(Series.id == series_id).options(selectinload(Series.source_links))
+    )
+    if series is not None:
+        name, label = (await match_check.origin_lookup(session)).get(
+            series.root_folder_id, ("", ""))
+        if name:
+            link = next((sl for sl in series.source_links if sl.source_name == name), None)
+            listed = [
+                number for number, sources in (await session.execute(
+                    select(Chapter.number, Chapter.available_sources)
+                    .where(Chapter.series_id == series_id)
+                )).all()
+                if name in (sources or "").split(",")
+            ]
+            reference = {
+                "source": label,
+                "title": link.external_title if link else origin_mod.folder_title(series),
+                "linked": link is not None,
+                "highest_listed": max(listed) if listed else None,
+            }
+    return {"highest_owned": highest, "origin": reference,
+            "results": [r.model_dump() for r in results]}
+
+
+@router.post("/{series_id}/match", status_code=202)
+async def fix_series_match(
+    series_id: int, body: SeriesMatchIn, session: AsyncSession = Depends(get_session)
+):
+    """Fork: "Fix match". Switch the series to another MangaUpdates or AniList
+    entry; the refresh that follows brings its title, cover, description and
+    chapter list. Optionally forget the download-source links (they were found
+    with the old titles) and chapter rows that have no file. Files and the
+    folder are never touched."""
+    from ..jobs import chapter_cleanup, tasks as task_module
+
+    if body.provider not in {"mangaupdates", "anilist"}:
+        raise HTTPException(422, "provider must be mangaupdates or anilist")
+    try:
+        provider_id = int(body.provider_id)
+    except ValueError:
+        raise HTTPException(422, "provider_id must be a number") from None
+    column = Series.mangaupdates_id if body.provider == "mangaupdates" else Series.anilist_id
+    other = await session.scalar(select(Series).where(column == provider_id, Series.id != series_id))
+    if other is not None:
+        raise HTTPException(409, f"That entry is already in your library as {other.title!r}")
+    lock = await acquire_series_lock(series_id)
+    try:
+        series = await session.scalar(
+            select(Series).where(Series.id == series_id)
+            .options(selectinload(Series.source_links), selectinload(Series.chapters))
+        )
+        if series is None:
+            raise HTTPException(404, "Series not found")
+        old = (f"MangaUpdates {series.mangaupdates_id}" if series.mangaupdates_id
+               else f"AniList {series.anilist_id}")
+        # fork (catalog): the entries this pick replaces, recorded as wrong for this series
+        replaced_ids = {"mangaupdates": series.mangaupdates_id, "anilist": series.anilist_id}
+        if body.provider == "mangaupdates":
+            series.mangaupdates_id = provider_id
+            # identity (title, cover, description) follows the chosen entry
+            series.anilist_id = None
+        else:
+            series.anilist_id = provider_id
+            # found again by title on the refresh, from the new AniList titles
+            series.mangaupdates_id = None
+        series.alt_titles = ""
+        # picked by hand, so the match check takes it as right
+        series.match_confirmed = f"{body.provider}:{provider_id}"
+        # checked again for the new entry (it counts as confirmed by you)
+        series.identity_state = ""
+        removed_links = 0
+        if body.relink_sources:
+            for link in list(series.source_links):
+                await session.delete(link)
+                removed_links += 1
+            for key in [k for k in task_module._link_retry_at if k[0] == series_id]:
+                task_module._link_retry_at.pop(key, None)
+        removed_chapters = 0
+        if body.remove_missing_chapters:
+            removed_chapters = await chapter_cleanup._remove_rows(
+                session, series_id,
+                [c.id for c in series.chapters if not (c.downloaded and c.file_path)],
+            )
+        session.add(HistoryEvent(
+            series_id=series_id, event="rematched",
+            detail=(f"{old} → {body.provider} {provider_id}; "
+                    f"{removed_links} source link(s) and {removed_chapters} chapter(s) "
+                    "without a file removed"),
+        ))
+        await session.commit()
+        catalog_on = catalog_bridge.enabled(await settings_service.get_all(session))
+        if catalog_on:
+            catalog_bridge.identity_decision(series, body.provider, provider_id,
+                                             replaced=replaced_ids, action="fix-match")
+    finally:
+        lock.release()
+    log.info("Series %d rematched to %s %d", series_id, body.provider, provider_id)
+    REFRESHING.add(series_id)
+    asyncio.get_running_loop().create_task(refresh_series_full(series_id, force_scan=True))
+    if body.provider == "mangaupdates":
+        from ..catalog_identity import check_pending
+
+        asyncio.get_running_loop().create_task(check_pending(force_ids=[series_id]))
+    return {"status": "refreshing", "removed_links": removed_links,
+            "removed_chapters": removed_chapters}
 
 
 @router.post("/{series_id}/refresh", status_code=202)

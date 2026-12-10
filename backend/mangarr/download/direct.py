@@ -170,6 +170,8 @@ async def download_chapter_to_cbz(
     web_url: str = "",
     optimization: ImageOptimization = ImageOptimization(),
     placeholders: frozenset[PageSignature] = frozenset(),
+    include_volume: bool = True,
+    reject_duplicates: bool = True,
 ) -> None:
     """Fetches all pages of a chapter and writes the CBZ to dest_path.
     progress_cb(done, total) is called as pages finish. `placeholders` are
@@ -185,7 +187,20 @@ async def download_chapter_to_cbz(
     if proxy_enabled:
         validate_proxy_url(proxy_url, f"{source.name} content proxy")
 
-    page_urls = await source.get_pages_for_chapter(chapter_external_id, chapter.number)
+    from ..catalog.acquisition import parse_parts_payload
+
+    part_ids = parse_parts_payload(chapter_external_id)
+    if part_ids:
+        # fork (catalog): a chapter combined from its parts, in order
+        page_urls = []
+        for n, part_id in enumerate(part_ids, 1):
+            part_pages = await source.get_pages(part_id)  # parts carry their own numbers
+            if not part_pages:
+                raise RuntimeError(f"{source.name} returned no pages for chapter {chapter.number} "
+                                   f"(part {n} of {len(part_ids)})")
+            page_urls.extend(part_pages)
+    else:
+        page_urls = await source.get_pages_for_chapter(chapter_external_id, chapter.number)
     if not page_urls:
         raise RuntimeError(f"{source.name} returned no pages for chapter {chapter.number}")
     if len(page_urls) > MAX_CHAPTER_PAGES:
@@ -311,7 +326,8 @@ async def download_chapter_to_cbz(
     source_signature: PageSignature = tuple(original_identities)  # type: ignore[arg-type]
     if len(source_signature) <= PLACEHOLDER_MAX_PAGES and source_signature in placeholders:
         raise PlaceholderPagesError(chapter.number, len(source_signature))
-    await _reject_duplicate_pages(series, chapter, Path(dest_path), source_signature)
+    if reject_duplicates:
+        await _reject_duplicate_pages(series, chapter, Path(dest_path), source_signature)
 
     original_signature = None
     if optimization.enabled:
@@ -330,7 +346,7 @@ async def download_chapter_to_cbz(
     comicinfo = build_comicinfo(
         series=series.title,
         number=chapter.number,
-        volume=chapter.volume,
+        volume=chapter.volume if include_volume else None,
         title=chapter.title,
         summary=series.description if chapter.number in (0, 1) else "",
         web=web_url,
