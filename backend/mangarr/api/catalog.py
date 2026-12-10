@@ -284,6 +284,26 @@ async def start_bulk(body: BulkIn):
         raise HTTPException(422, f"Bad request: {exc}") from None
 
 
+@router.get("/auto")
+async def auto_confirmed(session: AsyncSession = Depends(get_session)):
+    """Series with automatic confirmations (step 5), newest first."""
+    from ..catalog.verify import auto_confirmed as listing
+
+    rows = await asyncio.to_thread(listing, get_catalog().store)
+    ids = dict((await session.execute(select(Series.catalog_uuid, Series.id).where(
+        Series.catalog_uuid.in_([r["series_uuid"] for r in rows])))).all()) if rows else {}
+    return [{**r, "series_id": ids.get(r["series_uuid"])} for r in rows]
+
+
+@router.post("/series/{series_id}/auto/leave-out")
+async def auto_leave_out(series_id: int, session: AsyncSession = Depends(get_session)):
+    """Undo this series' automatic confirmations and stop making them there."""
+    from ..catalog.verify import leave_out
+
+    _, series_uuid = await _linked_series(session, series_id)
+    return {"undone": await asyncio.to_thread(leave_out, get_catalog().store, series_uuid)}
+
+
 class FileCheckIn(BaseModel):
     scope: str = "managed"  # managed | linked
     recheck: bool = False   # also files already checked with an answer

@@ -120,7 +120,9 @@ def build_plan(store: CatalogStore, series_uuid: str, *, extras: bool = False) -
         key = (row["provider_key"], row["external_release_id"])
         if row["state"] != "rejected" and row["chapter_state"] != "rejected":
             any_labels[key].add(row["label"])
-        if (row["state"] == "confirmed" and row["decided_by"] == "manual" and row["active"]
+        # automatic confirmations count only while they're switched on (verify.set_auto
+        # turns them back into proposals when switched off)
+        if (row["state"] == "confirmed" and row["decided_by"] in ("manual", "auto") and row["active"]
                 and row["listed"] and row["chapter_state"] != "rejected"):
             confirmed_by_release[key].append(row)
     for key, items in confirmed_by_release.items():

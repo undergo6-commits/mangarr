@@ -111,7 +111,7 @@ it). **Undo my choice** clears your decision so the catalog proposes again.
      excluded, not deleted, and can be included again on the series page.
 - **Series list** by status (needs your decision, ready, managed, …) with
   what's open in each, linking to its Chapter sources.
-- **Files on disk** (see below) and **Automatic checking (trial)**.
+- **Files on disk** and **Automatic checking** (both below).
 
 **Issues** shows a count of catalog questions with a link to this page.
 
@@ -165,11 +165,15 @@ Checking only collects evidence. Nothing is confirmed, and no file is moved,
 renamed, downloaded or un-wanted because of a result. A result only applies to
 the file it looked at: a new file for the chapter clears it.
 
-## Automatic checking (trial)
+## Automatic checking
 
-Rules that would confirm reliable matches without asking are being tried out.
-For now they only take notes, which the Catalog page compares with your own
-decisions:
+**Settings → Catalog → Confirm automatically** (off by default) lets two rules
+confirm matches without asking; downloads then use them like your own. The
+Catalog page lists the series with automatic confirmations, with **Leave out**
+to undo them for a series and stop there. Turning the setting off returns every
+automatic confirmation to a suggestion. Each refresh re-checks them, and one
+the rules no longer back is withdrawn. The rules are scored against your own
+decisions on the Catalog page:
 
 - **Sites agree**: at least two sites list the chapter the same way.
 - **Next chapter on a trusted site**: the next whole chapter on a site whose
@@ -177,5 +181,4 @@ decisions:
 - **Different numbering**: at least eight matching titles. This one stays a
   question; in testing it disagreed with your decisions.
 
-Nothing is confirmed by these rules and downloads don't change until you
-switch a rule on.
+Different numbering is never confirmed automatically.

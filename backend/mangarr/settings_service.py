@@ -35,6 +35,9 @@ DEFAULTS: dict[str, str] = {
     # Fork: catalog-managed series download confirmed extras (bonus chapters,
     # omakes, specials) only when this is on; until then they are held
     "catalog_extras": "false",
+    # Fork (step 5): "sites agree" and "next chapter on a trusted site" confirm
+    # on their own; off returns every automatic confirmation to a proposal
+    "catalog_auto_confirm": "false",
     # Fork: group names shown as "Official" on the series page (one per line)
     "official_groups": "\n".join([
         "MANGA UP!", "MANGA Plus", "VIZ Media", "VIZ", "Yen Press", "Seven Seas",
@@ -206,6 +209,8 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("torrent_monitor_enabled must be true or false")
     if values.get("catalog_enabled", "false") not in {"true", "false"}:
         raise ValueError("catalog_enabled must be true or false")
+    if values.get("catalog_auto_confirm", "false") not in {"true", "false"}:
+        raise ValueError("catalog_auto_confirm must be true or false")
     if values.get("catalog_extras", "false") not in {"true", "false"}:
         raise ValueError("catalog_extras must be true or false")
     if values.get("chapters_only", "false") not in {"true", "false"}:
@@ -359,6 +364,18 @@ async def set_many(session: AsyncSession, values: dict[str, str]) -> None:
         else:
             row.value = value
     await session.commit()
+    if "catalog_auto_confirm" in values:
+        import asyncio
+
+        from .catalog.service import get_catalog
+        from .catalog.verify import set_auto
+
+        try:
+            await asyncio.to_thread(set_auto, get_catalog().store, values["catalog_auto_confirm"] == "true")
+        except Exception:  # noqa: BLE001 - the catalog isn't set up: nothing to switch
+            import logging
+
+            logging.getLogger(__name__).warning("catalog: couldn't apply the automatic-confirm switch", exc_info=True)
     if "catalog_extras" in values:
         from .catalog_bridge import forget_extras_setting
 

@@ -480,6 +480,9 @@ def propose(conn: sqlite3.Connection, series_uuid: str) -> dict:
         " AND NOT EXISTS (SELECT 1 FROM catalog_mappings m WHERE m.chapter_uuid=catalog_chapters.uuid)",
         (series_uuid,))
     _reclassify(conn, series_uuid, now)
+    from .verify import apply_auto  # local: verify imports this module
+
+    apply_auto(conn, series_uuid)
     conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET"
                  " value=excluded.value", (f"notes:{series_uuid}", json.dumps(notes)))
     return {"chapters": len(chapter_uuid), "mapped": len(proposals), "unresolved": len(unresolved)}

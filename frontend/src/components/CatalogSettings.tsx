@@ -76,6 +76,18 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
         wait instead of downloading.
       </p>
       <div className="form-row">
+        <label>Confirm automatically</label>
+        <Toggle on={form.catalog_auto_confirm === "true"}
+          onChange={(value) => setForm({ ...form, catalog_auto_confirm: value ? "true" : "false" })}
+          label="Confirm matches the sites agree on, and the next chapter on a trusted site" />
+      </div>
+      <p className="section-hint">
+        On: releases at least two sites number the same way, and the next chapter on a site whose numbering you
+        confirmed, are confirmed without asking and can be downloaded. Different numbering is always asked. The
+        Catalog page lists them per series, with Leave out. Off: every automatic confirmation goes back to being a
+        suggestion.
+      </p>
+      <div className="form-row">
         <label>Extras</label>
         <Toggle on={form.catalog_extras === "true"}
           onChange={(value) => setForm({ ...form, catalog_extras: value ? "true" : "false" })}
