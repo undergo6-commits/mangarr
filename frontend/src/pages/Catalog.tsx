@@ -48,6 +48,7 @@ interface Job {
 interface Overview {
   computing: boolean;
   revision: number; // goes up whenever any row changes
+  from_disk: boolean; // the overview saved before a restart, until the first check
   computed_at: string | null;
   error: string;
   totals: {
@@ -127,7 +128,8 @@ export default function Catalog() {
     ? { ...full.data, computing: live.computing, job: live.job, collection: live.collection, error: live.error }
     : full.data;
   const refresh = useMutation({
-    mutationFn: () => api.post<Overview>("/catalog/overview/refresh"),
+    // fork: "Check again" recounts the series that changed; full recounts all
+    mutationFn: (full: boolean) => api.post<Overview>(`/catalog/overview/refresh${full ? "?full=true" : ""}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["catalog-overview"] }),
   });
   const bulk = useMutation({
@@ -226,8 +228,13 @@ export default function Catalog() {
   return (
     <>
       <Toolbar title="Catalog">
-        <button className="btn" disabled={refresh.isPending || data?.computing} onClick={() => refresh.mutate()}>
+        <button className="btn" disabled={refresh.isPending || data?.computing} onClick={() => refresh.mutate(false)}
+          title="Recount the series that changed since the last check">
           <Icon name="refresh" /> {data?.computing ? "Checking…" : "Check again"}
+        </button>
+        <button className="btn" disabled={refresh.isPending || data?.computing} onClick={() => refresh.mutate(true)}
+          title="Recount every series, changed or not (slower)">
+          Recheck everything
         </button>
       </Toolbar>
       <div className="content">

@@ -116,9 +116,9 @@ async def test_bulk_action_recounts_only_its_series(maker, tmp_path, sources, mo
     recounted: list[list[int]] = []
     original = catalog_bridge._readiness_rows
 
-    def counting(library):
+    def counting(library, **kwargs):
         recounted.append(sorted(s["id"] for s in library))
-        return original(library)
+        return original(library, **kwargs)
 
     monkeypatch.setattr(catalog_bridge, "_readiness_rows", counting)
     catalog_bridge.start_job("leftovers", [first])
@@ -218,3 +218,109 @@ def test_duplicate_check_skips_the_destination_and_links_to_it(tmp_path):
     assert direct._find_duplicate_pages([*existing, (4.0, other)], dest, candidate) == (4.0, other)
     # a missing file is simply not compared
     assert direct._find_duplicate_pages([(5.0, str(tmp_path / "gone.cbz"))], dest, candidate) is None
+
+
+# ------------------------------------- PR 5: saved overview, changed-only
+
+def _changes(store):
+    with store.read() as conn:
+        return {r[0]: r[1] for r in conn.execute("SELECT series_uuid, seq FROM catalog_changes")}
+
+
+def test_every_kind_of_catalog_write_moves_its_series_counter(tmp_path):
+    from mangarr.catalog import review, verify
+    from mangarr.catalog.readiness import record_collection
+    from mangarr.catalog.store import GLOBAL_CHANGES
+    from tests.test_catalog_plan import accept_all, make
+
+    store, uuid = make(tmp_path)
+    other = _changes(store)
+    assert other[uuid] > 0  # recording observations counted
+
+    def moved(action, key=uuid):
+        before = _changes(store).get(key, 0)
+        action()
+        return _changes(store).get(key, 0) > before
+
+    assert moved(lambda: accept_all(store, uuid))  # decisions + mappings
+    assert moved(lambda: record_collection(store, uuid, "complete", 3, 3))
+    with store.read() as conn:
+        release_id = conn.execute("SELECT r.id FROM catalog_releases r JOIN catalog_provider_series ps"
+                                  " ON ps.id=r.provider_series_id WHERE ps.series_uuid=?", (uuid,)).fetchone()[0]
+
+    def hand_edit():  # like a fix run by hand on the VM
+        with store.write() as conn:
+            conn.execute("UPDATE catalog_releases SET listed=0 WHERE id=?", (release_id,))
+
+    assert moved(hand_edit)
+
+    def unresolved():
+        with store.write() as conn:
+            conn.execute("INSERT OR REPLACE INTO catalog_unresolved (release_id, reason, updated_at)"
+                         " VALUES (?, 'test', 'now')", (release_id,))
+
+    assert moved(unresolved)
+    assert moved(lambda: verify.set_auto(store, True), GLOBAL_CHANGES)
+    assert moved(lambda: review.set_deferred(store, uuid, "agree", True))  # a "later" answer
+    assert not moved(lambda: review.set_deferred(store, uuid, "agree", False), GLOBAL_CHANGES)
+
+
+async def _overview_pass(full=False):
+    await catalog_bridge.refresh_overview(full)
+    return catalog_bridge._last_pass["calculated"], {r["id"]: r for r in catalog_bridge.overview()["series"]}
+
+
+async def test_only_changed_series_are_recalculated(maker, tmp_path, sources):  # noqa: F811
+    from tests.test_catalog_plan import accept_all
+
+    first = await _series(maker, tmp_path, "First")
+    second = await _series(maker, tmp_path, "Second")
+    uuids = {}
+    for sid in (first, second):
+        uuids[sid] = (await catalog_bridge.collect_series(sid))["series_uuid"]
+    n, rows = await _overview_pass()
+    assert n == 2
+    n, again = await _overview_pass()
+    assert n == 0 and again == rows  # nothing changed: nothing recalculated, same rows
+
+    accept_all(get_store(), uuids[first])  # an answer
+    n, after = await _overview_pass()
+    assert n == 1 and after[second] == rows[second]
+    assert after[first] != rows[first]
+
+    async with maker() as session:  # a download changes what you have
+        series = await load(session, second)
+        series.chapters.append(Chapter(number=1.0, downloaded=True, file_path="/x/1.cbz"))
+        await session.commit()
+    n, _ = await _overview_pass()
+    assert n == 1
+
+    n, full = await _overview_pass(full=True)
+    assert n == 2
+    n, changed_only = await _overview_pass()
+    assert n == 0 and changed_only == full  # changed-only equals a full recount
+
+
+async def test_a_restart_shows_the_saved_overview_then_recounts_only_changes(maker, tmp_path, sources):  # noqa: F811
+    sid = await _series(maker, tmp_path, "Saved")
+    await catalog_bridge.collect_series(sid)
+    _, rows = await _overview_pass()
+    assert (get_store().path.parent / catalog_bridge.OVERVIEW_FILE).exists()
+
+    # as after a restart
+    catalog_bridge._overview.update(series=[], computed_at=None, from_disk=False)
+    catalog_bridge._saved.clear()
+    catalog_bridge._loaded = False
+    shown = catalog_bridge.overview()
+    assert shown["from_disk"] and {r["id"]: r for r in shown["series"]} == rows
+    n, again = await _overview_pass()
+    assert n == 0 and again == rows and not catalog_bridge.overview()["from_disk"]
+
+
+async def test_a_new_build_recalculates_everything(maker, tmp_path, sources, monkeypatch):  # noqa: F811
+    sid = await _series(maker, tmp_path, "Build")
+    await catalog_bridge.collect_series(sid)
+    await _overview_pass()
+    monkeypatch.setattr(catalog_bridge, "_algorithm", "another-build")
+    n, _ = await _overview_pass()
+    assert n == 1

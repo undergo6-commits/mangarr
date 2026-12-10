@@ -227,7 +227,16 @@ async def main(args: argparse.Namespace) -> dict:
     print(f"  built in {time.perf_counter() - started:.1f}s", flush=True)
 
     print("Timings (median of %d):" % args.repeat, flush=True)
-    await _measure("catalog overview: whole library", catalog_bridge.refresh_overview, args.repeat, results)
+    async def whole_library():
+        if hasattr(catalog_bridge, "_saved"):
+            await catalog_bridge.refresh_overview(full=True)
+        else:
+            await catalog_bridge.refresh_overview()
+    await _measure("catalog overview: whole library", whole_library, args.repeat, results)
+    if hasattr(catalog_bridge, "_saved"):  # saved readiness (perf PR 5): the next check, nothing changed
+        async def changed_only():
+            await catalog_bridge.refresh_overview()
+        await _measure("catalog overview: nothing changed", changed_only, args.repeat, results)
     data = catalog_bridge.overview()
     states: dict[str, int] = data["totals"]["states"]
     results["overview_states"] = states
