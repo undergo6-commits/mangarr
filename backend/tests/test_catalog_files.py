@@ -95,3 +95,13 @@ async def test_extras_setting_is_read_for_plans(maker):  # noqa: F811
         await settings_service.set_many(session, {"catalog_extras": "true"})
     assert await catalog_bridge.extras_wanted() is True
     catalog_bridge.forget_extras_setting()
+
+
+def test_a_title_mangarr_wrote_from_the_row_is_not_evidence():
+    from types import SimpleNamespace
+
+    row = SimpleNamespace(title="The Duel", title_source="suwa-1")
+    assert not catalog_bridge._independent_title("The Duel", row)        # written from the row
+    assert catalog_bridge._independent_title("Aftermath", row)           # says something else
+    row.title_source = "comicinfo"                                      # the row read it from the file
+    assert catalog_bridge._independent_title("The Duel", row)
