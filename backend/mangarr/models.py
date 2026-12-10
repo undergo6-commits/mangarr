@@ -238,7 +238,7 @@ class Chapter(Base):
     # fork (Batch 2.5): how canonical_uuid was set: number | created | verified
     # ("" on older links = number). See catalog_bridge.file_links.
     catalog_link: Mapped[str] = mapped_column(String, default="", server_default="")
-    # fork (Batch 5): the last file check, JSON {"v", "labels", "how", "path", "at"};
+    # fork (catalog file check): the last check, JSON {"v", "labels", "how", "path", "at"};
     # it only counts while "path" is still the chapter's file
     file_check: Mapped[str] = mapped_column(Text, default="", server_default="")
 

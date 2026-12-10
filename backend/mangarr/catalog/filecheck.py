@@ -1,4 +1,4 @@
-"""Checking chapter files against the catalog (Batch 5).
+"""Catalog file check: chapter files against the catalog.
 
 When a series is switched to the catalog, its existing files are linked to
 catalog chapters by number alone ("Chapter 12.cbz" -> chapter 12). That is

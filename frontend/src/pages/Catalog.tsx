@@ -536,7 +536,7 @@ const HOW_LABEL: Record<string, string> = {
   title: "its title",
 };
 
-// Batch 5: files linked to catalog chapters by number alone, checked against
+// Catalog file check: files linked to catalog chapters by number alone, checked against
 // real evidence of which chapter they are. Only reports; changes no file.
 function FilesSection({ busy }: { busy: boolean }) {
   const queryClient = useQueryClient();

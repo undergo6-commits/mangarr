@@ -1,4 +1,4 @@
-"""Fork: Batch 5 — checking chapter files against the catalog."""
+"""Fork: catalog file check — checking chapter files against the catalog."""
 
 from __future__ import annotations
 

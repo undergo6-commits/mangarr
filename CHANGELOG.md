@@ -5,7 +5,7 @@ repository.
 
 ## December 2026
 
-### Mangarr Catalog, Batch 5: checking files on disk
+### Mangarr Catalog: file check (files on disk)
 - Catalog page → **Files on disk**: files linked to catalog chapters by the
   number in their name are checked against real evidence of which chapter they
   are, using only mappings you confirmed: the release Mangarr downloaded the file

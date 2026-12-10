@@ -1,4 +1,4 @@
-"""Fork: Batch 5 — checking a series' files against the catalog (app side)."""
+"""Fork: catalog file check — checking a series' files against the catalog (app side)."""
 
 from __future__ import annotations
 

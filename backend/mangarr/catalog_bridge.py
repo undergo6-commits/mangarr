@@ -834,7 +834,7 @@ async def _bulk_leftovers(series_id: int, item) -> str | None:
     return None
 
 
-# ------------------------------------------------- Batch 5: checking files
+# ------------------------------------------------ catalog file check
 #
 # Files linked by number alone are checked against evidence of which
 # catalog chapter they really are (see catalog/filecheck.py). Only
