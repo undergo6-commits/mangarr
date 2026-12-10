@@ -99,7 +99,7 @@ assignments goes through the volume preview you confirm. See
 
 ## Which sources may add chapters
 
-Different sites often number the same release differently (split parts such as
+Different sites often number the same release differently (decimals such as
 154.1/154.2, episode numbering). **Settings → Media Management → New chapters
 come from** (also per series) decides which sources may create new chapter
 entries. With *MangaUpdates + each series' top source*, only MangaUpdates and
@@ -107,7 +107,9 @@ the series' numbering source (the linked source with the most whole chapters)
 add chapters; other sources supply chapters that are already listed.
 
 **System → Cleanup** finds chapters created earlier by inconsistent numbering;
-see [Library Management](library-management.md#chapter-cleanup).
+see [Library Management](library-management.md#chapter-cleanup). To match each
+site's releases to the right chapters, whatever their numbering, use the
+optional [Catalog](catalog.md).
 
 ## Timeouts and slow sources
 
@@ -161,7 +163,8 @@ chapters it has, and the numbers the series doesn't have. A note sums it up:
 
 - **whole chapters** — numbers line up with the series;
 - **split** — many chapters are listed only as decimals (10.1, 10.2 without
-  10). Those stay decimal chapters and won't match whole-chapter files;
+  10). Those stay decimal chapters and won't match whole-chapter files
+  (see [Missing whole chapters](library-management.md#missing-whole-chapters));
 - **doesn't line up** — it lists fewer than half of the series' whole
   chapters: different numbering, or the wrong series.
 
@@ -206,8 +209,8 @@ no longer read the series' other files to compare. Leave it on unless you have a
 reason to keep exact copies.
 
 If one source keeps producing these, block it for that series, or turn it off.
-Its leftover fractional chapters (split parts, whole volumes filed as "8.1",
-other translations) show up in **System → Cleanup**; review each series there
+Its leftover fractional chapters (its own decimal numbering, whole volumes filed
+as "8.1", other translations) show up in **System → Cleanup**; review each series there
 before **Delete files**, which deletes permanently.
 
 Once a newer download of the same chapter exists or the chapter is imported,

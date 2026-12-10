@@ -197,6 +197,11 @@ export default function Catalog() {
     .sort((a, b) => a.title.localeCompare(b.title));
   const job = data?.job;
   const busy = bulk.isPending || !!job?.running;
+  // parts are no longer proposed (your sites don't split chapters): these two
+  // steps only show up if a library still has something for them
+  const showSplit = candidates.split.length > 0;
+  const showWhole = wholeRows.length > 0;
+  const nControl = 2 + Number(showSplit) + Number(showWhole);
 
   return (
     <>
@@ -258,23 +263,23 @@ export default function Catalog() {
                   changed meanwhile is skipped.`}
                 count={candidates.agree.length} busy={busy} active={step === "agree"}
                 onPreview={() => open(step === "agree" ? null : "agree")} />
-              <StepRow
+              {showSplit && <StepRow
                 n={2} title="Match chapters released in parts"
                 text={`${candidates.split.length} series have sites that release some chapters in parts (like
                   12.1, 12.2). Matching them makes each part count toward its chapter. Mangarr still prefers a
                   whole copy when one exists; parts whose numbering doesn't say which part they are are set
                   aside when the chapter is available whole.`}
                 count={candidates.split.length} busy={busy} active={step === "split"}
-                onPreview={() => open(step === "split" ? null : "split")} />
-              <StepRow
-                n={3} title="Whole chapter or only part 1?"
+                onPreview={() => open(step === "split" ? null : "split")} />}
+              {showWhole && <StepRow
+                n={2 + Number(showSplit)} title="Whole chapter or only part 1?"
                 text={`${wholeRows.length} series have sites that list a chapter as one release while other sites
                   release it in parts. Only you can tell if the single copy is the whole chapter. "Not sure" puts
                   a series off without deciding anything.`}
                 count={wholeRows.length} busy={false} active={wholeOpen}
                 label={wholeOpen ? "Close" : `Answer (${wholeRows.length})`}
-                onPreview={() => setWholeOpen(!wholeOpen)} />
-              {wholeOpen && (
+                onPreview={() => setWholeOpen(!wholeOpen)} />}
+              {showWhole && wholeOpen && (
                 <div className="settings-section" style={{ marginTop: 8, maxHeight: 480, overflow: "auto" }}>
                   {wholeRows.slice(0, wholeShown).map((r) => (
                     <div key={r.id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap",
@@ -305,14 +310,13 @@ export default function Catalog() {
                 </div>
               )}
               <StepRow
-                n={4} title="Let the catalog decide for ready series"
-                text={`${candidates.control.length} series are fully ready: nothing open, nothing waiting for a
-                  whole release. Their downloads will follow the confirmed chapters only. "Go back to Mangarr's
+                n={nControl} title="Let the catalog decide for ready series"
+                text={`${candidates.control.length} series are fully ready: nothing open, nothing held. Their downloads will follow the confirmed chapters only. "Go back to Mangarr's
                   rules" in a series undoes it; nothing downloaded is touched.`}
                 count={candidates.control.length} busy={busy} active={step === "control"}
                 onPreview={() => open(step === "control" ? null : "control")} />
               <StepRow
-                n={5} title="Stop wanting leftover chapters"
+                n={nControl + 1} title="Stop wanting leftover chapters"
                 text={`${t!.leftovers} wanted chapters in ${candidates.leftovers.length} catalog-managed series
                   aren't listed by any site (usually old numbering like 1.1), so they will never download. They
                   are excluded, not deleted, and can be included again on the series page. Chapters a site lists

@@ -5,12 +5,24 @@ repository.
 
 ## December 2026
 
+### Branding
+- Pícaro the pirate cat: new favicon (16–64 px), home-screen and app icons,
+  sidebar logo, and gold sidebar navigation marks that still show the current
+  page and hover (the active tab on phones keeps the accent colour). README
+  logo. The old icon files are kept.
+
+### Documentation
+- New [Catalog](docs/catalog.md) guide; Features, Library Management, Sources,
+  Troubleshooting and the README brought up to date with December's changes.
+
 ### Mangarr Catalog: no automatic chapter parts
 - The sites this library uses don't split chapters. A decimal release (45.5,
   3.1) is now its own chapter (a special, side story or announcement), and a
   story-arc title like "Rift (1)" is just a title. Parts are never proposed, the
   "whole chapter or only part 1?" questions are gone, and nothing is held as
   "only available in parts". A release can still be marked as a part by hand.
+  The Catalog page's "Match chapters released in parts" and "Whole chapter or
+  only part 1?" steps only appear if a library still has something for them.
 - Repair (run once): part confirmations from the "chapters in parts" step or the
   grouped "whole or part 1?" answer go back to undecided and are proposed again
   as their own chapters; parts you set by hand on a single release are kept.
@@ -20,9 +32,9 @@ repository.
 ### Mangarr Catalog: extras, chapters combined from parts, numbering restarts
 - Settings → Catalog → **Extras**: catalog-managed series download confirmed
   bonus chapters, omakes and specials when on; off (default) keeps holding them.
-- A chapter no source has whole, but one site has every part of (confirmed by
-  you, with a known number of parts), is downloaded as **one file combined from
-  its parts**, in order. A whole release from any source still comes first.
+- A chapter no source has whole, but one site has every part of (parts you
+  confirmed by hand, with a known number of parts), is downloaded as **one file
+  combined from its parts**, in order. A whole release from any source still comes first.
   Sources that check each chapter's identity (Fanfox, Toonily) aren't used for this.
 - New question in Chapter sources: **a site that restarts its numbering each
   season** ("Season 2 Chapter 1") can be numbered continuously (season 2 chapter
@@ -52,6 +64,35 @@ repository.
   evidence when it is installed. A check only applies to the file it looked at:
   a new file drops the old result.
 
+### Root folders
+- Setting a series' root folder (Edit or the bulk editor) creates the series'
+  folder in it. Deleting a root folder that series still use asks first ("Delete
+  it anyway?") and says how many series are left without one.
+- The catalog never treats a series without a root folder as ready.
+
+### Mangarr Catalog: automatic checking (trial)
+- Catalog page → **Automatic checking (trial)**: rules that would confirm
+  matches without asking (sites agree on 2+ sites; the next chapter on a site
+  whose plain numbering you confirmed; different numbering with 8+ matching
+  titles) only take notes and are scored against your decisions. Nothing is
+  confirmed and downloads don't change until a rule is switched on.
+
+### Mangarr Catalog: Catalog page
+- New **Catalog** page: totals, the big steps with a preview each (confirm
+  where sites agree, let the catalog decide for fully ready series, stop
+  wanting leftover chapters), background progress with skipped reasons, and the
+  series list by status. Issues shows a count and a link.
+- A chapter only one site lists waits for a second site; it is asked about only
+  after 14 days and only if you're missing it. **Not sure — decide later** on
+  every question. Leftovers are only wanted chapters no site lists at all.
+- Settings → Catalog → **Analyze my library** (was Collect the library), with
+  **Retry failed**.
+
+### Mangarr Catalog: foundations
+- Downloads use only matches you confirmed by hand; extras are held; each
+  series gets a readiness state; a release a site stops listing is noticed
+  without being confused by group filters.
+
 ### Mangarr Catalog: simpler Chapter sources window
 - The window now starts with one line about the sources, who decides downloads,
   and **Needs your decision**: plain questions with their answers as buttons —
@@ -60,7 +101,8 @@ repository.
   the other 8 sources don't. Keep it? Keep / Ignore it", "MangaDex lists “3”, but
   other sources release chapter 3 in parts: Whole chapter 3 / Only part 1 /
   Ignore it". Agreeing sources are one question, and all split chapters are one
-  question instead of one per site.
+  question instead of one per site. *(The part questions were removed on
+  December 10: see "no automatic chapter parts".)*
 - Ignored releases (with Undo), the side-by-side comparison and past decisions
   are folded away. In the comparison, clicking an entry opens its editor right
   under that row (before, it opened at the top of the window, out of sight).
@@ -74,7 +116,8 @@ repository.
   to: a source numbering one higher still fills the right chapter.
 - A source without a confirmed release for a chapter is skipped for it and the
   next source in your order with one is used. A chapter confirmed only in parts
-  is held until a whole release is confirmed. Automatic torrent grabs are off
+  is held until a whole release is confirmed *(since December 10: or combined
+  from its parts when one site has them all)*. Automatic torrent grabs are off
   for these series; manual search and Grab only offer confirmed releases.
 - Before downloading and again before installing, the mapping is checked; if it
   changed or is no longer confirmed, the download stops with "held by the
@@ -90,7 +133,8 @@ repository.
   another source at a constant difference, or titles like "Chapter 280 - 237";
   only inside that run), chapters released in parts ("Part 1", "(1)",
   "[1/2]", "Chapter 3: Chapter 3.1: …", or W.1/W.2 numbering) shown as one
-  chapter with p1/p2, and ranges ("Chapters 10-12"). A part never counts as the
+  chapter with p1/p2 *(no longer proposed since December 10; decimals are their
+  own chapters)*, and ranges ("Chapters 10-12"). A part never counts as the
   whole chapter; a lone release that could be either stays under "Not placed".
   Notices and extras numbered over a real chapter are not placed.
 - **Suggestions**: accept or reject a source's whole pattern at once (e.g.
@@ -101,7 +145,7 @@ repository.
 - Fix Match and "Match is right" record the chosen entry as a manual catalog
   fact; the replaced entry is recorded as wrong for that series. Sources that
   are no longer linked stop taking part (their history is kept).
-- Settings → Catalog → **Collect the library**: collects every series with
+- Settings → Catalog → **Collect the library** *(now **Analyze my library**)*: collects every series with
   linked sources, one at a time (Collect new series / Collect all / Resume /
   Stop; resumes after a restart).
 - Wider Chapter sources view with the chapter column fixed, short source names,

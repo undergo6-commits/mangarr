@@ -238,8 +238,9 @@ export function CatalogChaptersModal({ seriesId, title, onClose }: {
             <p>
               <b>The catalog decides</b> what this series downloads: only chapters you confirmed, only from releases
               you confirmed. {plan.data.downloadable.length} of {plan.data.confirmed_chapters} confirmed chapters can be
-              downloaded{plan.data.held.length > 0 && <>; {plan.data.held.length} wait for a whole release (only parts
-              are confirmed: {plan.data.held.slice(0, 6).map((h) => h.label).join(", ")}{plan.data.held.length > 6 ? "…" : ""})</>}.
+              downloaded{plan.data.held.length > 0 && <>; {plan.data.held.length} held (extras, until Settings → Catalog →
+              Extras is on, or chapters you confirmed only as parts): <span title={plan.data.held.map((h) => `${h.label}: ${h.reason}`).join("\n")}>
+              {plan.data.held.slice(0, 6).map((h) => h.label).join(", ")}{plan.data.held.length > 6 ? "…" : ""}</span></>}.
             </p>
           ) : (
             <p>

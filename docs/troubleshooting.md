@@ -36,6 +36,18 @@ to lower it or turn it off. See
   [Advanced](advanced.md#source-proxies).
 - See [Sources](sources.md#when-a-download-fails).
 
+## "held by the catalog" / a managed series doesn't download a chapter
+
+For a series the [catalog](catalog.md) decides for, only releases you confirmed
+are downloaded. "held by the catalog" in Activity means the match changed or
+was no longer confirmed between queuing and installing; it isn't counted
+against the source. Open the series' **Chapter sources**: the chapter may need
+an answer under **Needs your decision**, be waiting for a second site (a
+chapter only one site lists is matched once another lists it), or be held as an
+extra (**Settings → Catalog → Extras**). A series with no root folder never
+downloads. **Go back to Mangarr's rules** returns the series to number matching
+at any time; nothing downloaded is touched.
+
 ## A source refuses every request
 
 If **System → Status** says a source "refused its last 8 requests", test from

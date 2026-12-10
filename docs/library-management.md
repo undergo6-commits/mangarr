@@ -30,8 +30,14 @@ it won't re-download what's on disk.
      Titan`).
 
 Matching is filename-based and handles the usual variety: `Series - Ch. 12.cbz`,
-`Series ch. 12`, `Volume 03.cbr`, `Series v03 (2019).cbz`, whole-volume archives
-(which mark every chapter in that volume), and folders of loose images.
+`Series ch. 12`, `Vol.01 Chapter 001.cbz`, `Volume 03.cbr`, `Series v03 (2019).cbz`,
+whole-volume archives (which mark every chapter in that volume), and folders of
+loose images. A file with a chapter number in its name is matched by that number;
+the volume in its name doesn't matter. With **Chapters only** on, such a file is
+that chapter or nothing: it is never read as a whole-volume archive. A series
+with no source linked yet gets a chapter for every file named as a whole chapter,
+so its files match right away (a re-sync, which rebuilds the list from the
+sources, doesn't add chapters from disk).
 Library Import and Scan Disk also recognize existing PDFs. Use chapter or
 volume names such as `Series - Ch. 12.pdf`, `Series Ch. 12-15.pdf`, or
 `Series Vol. 03.pdf`. Mangarr keeps the original PDFs in place and marks
@@ -125,6 +131,12 @@ Add root folders under **Settings → Root Folders**. Each root folder can:
   when linking, and Match Check warns when that site uses a name the
   metadata entry doesn't know or no longer lists the series.
 
+Setting a series' root folder (series **Edit** or the bulk editor) creates the
+series' folder in it right away; the root folder itself is never created.
+Deleting a root folder that series still use asks first and says how many; those
+series are then left without a root folder and nothing is downloaded for them
+until you set a new one.
+
 **System → Status** shows the disk space of each root folder and warns when a
 root folder or network share is unavailable.
 
@@ -214,7 +226,7 @@ at a time keeps each batch short.
 ## Chapter cleanup
 
 **System → Cleanup** finds chapters that a source's own numbering added (for
-example split parts), based on the *New chapters come from* setting (see
+example its decimals), based on the *New chapters come from* setting (see
 [Sources](sources.md#which-sources-may-add-chapters)).
 
 - Chapters without files can be removed in bulk.
@@ -230,8 +242,8 @@ source lists while the series also has its decimals.
 ### Releases (groups) on the series page
 
 Some sites host several releases of a series under one entry, each numbered
-its own way: one team numbers every piece as a whole chapter, another keeps
-the original parts (3-1, 3-2), listed as 3.1 and 3.2. Mangarr keeps all of
+its own way: one team numbers every release as a whole chapter, another uses
+decimals (3-1, 3-2), listed as 3.1 and 3.2. Mangarr keeps all of
 them and labels each chapter with its release in the **Release** column:
 
 - the group recorded when Mangarr downloaded the file, or
@@ -252,8 +264,8 @@ files because of it, and file names stay as Kavita expects them.
 Some sources list a chapter as decimals (10.1, 10.2) with no plain 10. Files
 named for the whole chapter (`Ch. 0010.cbz`) then can't match. Decimals are
 kept as their own chapters, because they are often extras, and a decimal on
-its own never adds a whole chapter (for some series 10.1 really is the first
-part). A whole chapter is added only on real evidence:
+its own never adds a whole chapter (some series really start a chapter at
+10.1). A whole chapter is added only on real evidence:
 
 - a file explicitly named for it ("Ch." or "Chapter", with or without a volume
   in the name), inside the range of chapters the series already has. Scan
@@ -271,8 +283,8 @@ scans those series. Files on disk are not changed.
 For a source you turned off that is still linked to series or still owns
 files Mangarr downloaded from it. Pick it in **System → Cleanup → Retired
 source cleanup** and click **Preview**; nothing changes until **Clean up
-selected**. The source's other releases (another team's numbering, split
-parts) are kept and labeled under Release. Only these go:
+selected**. The source's other releases (another team's numbering, its decimal
+numbering) are kept and labeled under Release. Only these go:
 
 - broken files: 0 bytes, or not a readable archive;
 - whole volumes it saved as one chapter: at least 3× the series' usual page
