@@ -5,6 +5,16 @@ repository.
 
 ## December 2026
 
+### Performance: less wasted Catalog work
+- Answering a question on the Catalog page recalculates only that series'
+  row instead of reading the whole library first (about 85 times faster on a
+  1,000-series test library).
+- A full Catalog check opens catalog.db once instead of three or more times
+  per series.
+- While a job runs, the Catalog page polls a small progress summary and
+  reloads the series list only when the result changes (0.6 KB instead of
+  about 340 KB every 3 seconds on 1,000 series). Results are unchanged.
+
 ### Performance: baseline measurements
 - `scripts/perf_baseline.py` builds a throwaway fake library and times the
   Catalog overview, one series' row, one series' readiness, the Catalog page's
