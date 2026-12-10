@@ -5,6 +5,13 @@ repository.
 
 ## December 2026
 
+### Performance: baseline measurements
+- `scripts/perf_baseline.py` builds a throwaway fake library and times the
+  Catalog overview, one series' row, one series' readiness, the Catalog page's
+  poll size and the download duplicate-page check, with query, catalog.db and
+  file system call counts. Used to compare the performance PRs before and after.
+- The log now says how long each Catalog overview and bulk action took.
+
 ### Mangarr Catalog: confirm automatically (step 5)
 - Settings → Catalog → **Confirm automatically** (off by default): releases at
   least two sites number the same way, and the next chapter on a site whose
