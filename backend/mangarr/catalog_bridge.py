@@ -550,7 +550,7 @@ _overview: dict = {"computing": False, "again": False, "computed_at": None, "ser
 # recount that started earlier must not put back what it read before that
 _row_touched: dict[int, float] = {}
 _job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "skipped": [], "error": ""}
-JOB_KINDS = ("agree", "split", "control", "leftovers", "files")
+JOB_KINDS = ("agree", "split", "control", "leftovers", "files", "fixfiles")
 
 
 async def _library() -> list[dict]:
@@ -736,7 +736,8 @@ async def _run_job(kind: str, items: list) -> None:
             sid = item["series_id"] if isinstance(item, dict) else int(item)
             try:
                 problem = await {"agree": _bulk_agree, "split": _bulk_split, "control": _bulk_control,
-                                 "leftovers": _bulk_leftovers, "files": _bulk_files}[kind](sid, item)
+                                 "leftovers": _bulk_leftovers, "files": _bulk_files,
+                                 "fixfiles": _bulk_fix_files}[kind](sid, item)
             except Exception as exc:  # noqa: BLE001
                 problem = f"{type(exc).__name__}: {exc}"
             if problem:
@@ -963,6 +964,10 @@ async def check_series_files(series_id: int, *, read_titles: bool = True, rechec
                 current = _file_check(c)
                 if not recheck and current.get("v") in ("verified", "disagree", "part", "combined"):
                     continue
+                if str(current.get("how", "")).startswith("fixed"):
+                    # relinked by "fix files that don't match" (file_fixes): the
+                    # file was renamed, so its old evidence can't be found again
+                    continue
                 path = Path(c.file_path)
                 dl = last_dl.get(c.id)
                 came_from = c.file_source or ""
@@ -1016,6 +1021,16 @@ def _independent_title(title: str, chapter) -> bool:
 async def _bulk_files(series_id: int, item) -> str | None:
     """Results are recorded per file (see file_report), not as skips."""
     await check_series_files(series_id, recheck=bool(isinstance(item, dict) and item.get("recheck")))
+    return None
+
+
+async def _bulk_fix_files(series_id: int, item) -> str | None:
+    """Fix one series' "Don't match" files (file_fixes), planned afresh."""
+    from . import file_fixes
+
+    result = await file_fixes.apply_series(series_id)
+    if result["errors"]:
+        return "; ".join(f"{p['name']}: {p['reason']}" for p in result["problems"])
     return None
 
 

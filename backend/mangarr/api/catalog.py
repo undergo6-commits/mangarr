@@ -341,6 +341,68 @@ async def check_one_series_files(series_id: int):
         raise HTTPException(404, str(exc)) from None
 
 
+# ---- step 6.2: fix files that don't match (see file_fixes.py)
+
+@router.get("/files/fixes/preview")
+async def file_fixes_preview(series_id: int | None = None):
+    """What fixing would do, for one series or every series with such files.
+    Read-only."""
+    from .. import file_fixes
+
+    if series_id is None:
+        return await file_fixes.preview_all()
+    try:
+        return await file_fixes.preview_series(series_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
+class FixFilesIn(BaseModel):
+    series_ids: list[int]
+
+
+@router.post("/files/fixes")
+async def file_fixes_apply_all(body: FixFilesIn):
+    """Fix the listed series in the background (progress under /bulk). Each
+    series is planned again just before its files move."""
+    if catalog_bridge.job_progress()["running"]:
+        raise HTTPException(409, "Another bulk action is still running")
+    if not body.series_ids:
+        raise HTTPException(422, "No series to fix")
+    return catalog_bridge.start_job("fixfiles", [int(i) for i in body.series_ids])
+
+
+@router.post("/series/{series_id}/files/fix")
+async def file_fixes_apply(series_id: int):
+    """Fix one series' files now."""
+    from .. import file_fixes
+
+    if catalog_bridge.job_progress()["running"]:
+        raise HTTPException(409, "A bulk action is still running")
+    try:
+        return await file_fixes.apply_series(series_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.get("/files/fixes")
+async def file_fixes_recent():
+    """Applied fixes, newest first, with whether they were undone."""
+    from .. import file_fixes
+
+    return await asyncio.to_thread(file_fixes.recent)
+
+
+@router.post("/files/fixes/{fix_id}/undo")
+async def file_fixes_undo(fix_id: str):
+    from .. import file_fixes
+
+    try:
+        return await file_fixes.undo(fix_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
 @router.post("/series/{series_id}/review")
 async def decide_series_pattern(series_id: int, body: PatternDecision,
                                 session: AsyncSession = Depends(get_session)):
