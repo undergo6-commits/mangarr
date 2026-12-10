@@ -324,3 +324,55 @@ async def test_a_new_build_recalculates_everything(maker, tmp_path, sources, mon
     monkeypatch.setattr(catalog_bridge, "_algorithm", "another-build")
     n, _ = await _overview_pass()
     assert n == 1
+
+
+# ------------------------------------------ PR 6: saved page signatures
+
+def test_saved_signatures_survive_a_restart_without_reopening(tmp_path, monkeypatch):
+    import os
+
+    from mangarr.library import matcher
+    from mangarr.library.matcher import archive_source_page_signature, page_bytes_signature
+
+    path = tmp_path / "c1.cbz"
+    _cbz(path, [b"one", b"two"])
+    expected = page_bytes_signature([b"one", b"two"])
+    assert archive_source_page_signature(path) == expected
+    matcher._source_page_signature_cache._items.clear()  # as after a restart
+
+    opened = []
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda p, *a, **k: (opened.append(str(p)), real_open(p, *a, **k))[1])
+    assert archive_source_page_signature(path) == expected
+    assert str(path) not in opened
+
+
+def test_a_changed_file_is_read_again(tmp_path):
+    import os
+
+    from mangarr.library import matcher
+    from mangarr.library.matcher import archive_source_page_signature, page_bytes_signature
+
+    path = tmp_path / "c1.cbz"
+    _cbz(path, [b"old"])
+    assert archive_source_page_signature(path) == page_bytes_signature([b"old"])
+    replacement = tmp_path / "new.cbz"
+    _cbz(replacement, [b"new", b"pages"])
+    os.replace(replacement, path)  # new inode, size and time
+    matcher._source_page_signature_cache._items.clear()
+    assert archive_source_page_signature(path) == page_bytes_signature([b"new", b"pages"])
+
+
+def test_a_broken_saved_cache_never_stops_the_check(tmp_path, monkeypatch):
+    from mangarr.library import matcher
+    from mangarr.library.matcher import archive_source_page_signature, page_bytes_signature
+
+    broken = matcher.SavedSignatures(tmp_path / "is-a-folder")
+    (tmp_path / "is-a-folder").mkdir()
+    monkeypatch.setattr(matcher._source_page_signature_cache, "_saved", broken)
+    path = tmp_path / "c1.cbz"
+    _cbz(path, [b"x"])
+    assert archive_source_page_signature(path) == page_bytes_signature([b"x"])
+    assert broken._off
+    matcher._source_page_signature_cache._items.clear()
+    assert archive_source_page_signature(path) == page_bytes_signature([b"x"])

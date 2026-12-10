@@ -190,6 +190,87 @@ _ARCHIVE_READ_ERRORS = (
 )
 
 
+class SavedSignatures:
+    """Fork (performance): page signatures that survive a restart, in a small
+    SQLite file under the data folder, so the first download after a restart
+    doesn't re-open every other archive in the series over the network.
+
+    An entry is used only while the file still has the same inode, size and
+    modification time (the device is left out: a network share can get a new
+    device number when it is mounted again); anything else is a miss and the
+    archive is read as before. Any error turns the saved cache off for this
+    run; it never stops a download."""
+
+    def __init__(self, path: Path | None = None):
+        self._path = path
+        self._conn = None
+        self._lock = threading.Lock()
+        self._off = False
+
+    def _db(self):
+        if self._conn is None:
+            import sqlite3
+
+            path = self._path
+            if path is None:
+                from ..config import config
+
+                path = config.data_dir / "archive-cache.db"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=5)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")  # a lost entry only means one re-read
+            conn.execute("CREATE TABLE IF NOT EXISTS signatures (path TEXT PRIMARY KEY, ino INTEGER NOT NULL,"
+                         " size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, value TEXT)")
+            self._conn = conn
+        return self._conn
+
+    def _failed(self, exc: Exception) -> None:
+        import logging
+
+        self._off = True
+        logging.getLogger(__name__).warning("saved archive signatures turned off for this run: %s", exc)
+
+    @staticmethod
+    def _version(st: os.stat_result) -> tuple[int, int, int]:
+        return st.st_ino, st.st_size, st.st_mtime_ns
+
+    def get(self, path: str, st: os.stat_result):
+        """(True, value) on a hit, (False, None) otherwise."""
+        if self._off or not st.st_ino:
+            return False, None
+        try:
+            with self._lock:
+                row = self._db().execute("SELECT ino, size, mtime_ns, value FROM signatures WHERE path=?",
+                                         (path,)).fetchone()
+        except Exception as exc:  # noqa: BLE001
+            self._failed(exc)
+            return False, None
+        if row is None or tuple(row[:3]) != self._version(st):
+            return False, None
+        value = json.loads(row[3]) if row[3] is not None else None
+        return True, (tuple(tuple(pair) for pair in value) if value is not None else None)
+
+    def put(self, path: str, st: os.stat_result, value) -> None:
+        if self._off or not st.st_ino:
+            return
+        try:
+            with self._lock:
+                self._db().execute(
+                    "INSERT INTO signatures (path, ino, size, mtime_ns, value) VALUES (?, ?, ?, ?, ?)"
+                    " ON CONFLICT (path) DO UPDATE SET ino=excluded.ino, size=excluded.size,"
+                    " mtime_ns=excluded.mtime_ns, value=excluded.value",
+                    (path, *self._version(st), json.dumps(value) if value is not None else None))
+        except Exception as exc:  # noqa: BLE001
+            self._failed(exc)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+
 class _ArchiveCache:
     """Values read from the current version of each archive path.
 
@@ -200,8 +281,9 @@ class _ArchiveCache:
     value. Transient I/O errors are not cached.
     """
 
-    def __init__(self, maxsize: int | None = None):
+    def __init__(self, maxsize: int | None = None, saved: SavedSignatures | None = None):
         self._maxsize = maxsize
+        self._saved = saved  # fork: optional second level that survives restarts
         self._items: OrderedDict[str, tuple[ArchiveVersion, Any]] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -225,6 +307,11 @@ class _ArchiveCache:
                 if cached is not None and cached[0] == archive_version(current):
                     self._items.move_to_end(key)
                     return cached[1]
+            if self._saved is not None:
+                hit, value = self._saved.get(key, current)
+                if hit:
+                    self._remember(key, archive_version(current), value)
+                    return value
         try:
             # O_NONBLOCK keeps a FIFO with an archive suffix from hanging a scan.
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -250,12 +337,17 @@ class _ArchiveCache:
                 return default
             except _ARCHIVE_READ_ERRORS:
                 value = default
+        self._remember(key, version, value)
+        if self._saved is not None:
+            self._saved.put(key, file_stat, value)
+        return value
+
+    def _remember(self, key: str, version: ArchiveVersion, value: Any) -> None:
         with self._lock:
             self._items[key] = (version, value)
             self._items.move_to_end(key)
             if self._maxsize is not None and len(self._items) > self._maxsize:
                 self._items.popitem(last=False)
-        return value
 
 
 _comicinfo_title_cache = _ArchiveCache()
@@ -265,7 +357,9 @@ _chapter_numbers_cache = _ArchiveCache(256)
 # every download re-read archives over the network share. Entries are small
 # (one CRC/size pair per page).
 _page_signature_cache = _ArchiveCache(8192)
-_source_page_signature_cache = _ArchiveCache(8192)
+saved_signatures = SavedSignatures()
+# fork: the download duplicate check's signatures also survive a restart
+_source_page_signature_cache = _ArchiveCache(8192, saved=saved_signatures)
 
 
 def comicinfo_title(path: Path) -> str:
