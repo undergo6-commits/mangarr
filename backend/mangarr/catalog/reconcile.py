@@ -34,7 +34,7 @@ from .labels import label_from_number, normalize_label, same_number, sort_key
 from .store import utcnow
 from .titles import ParsedTitle, parse
 
-ALGORITHM_VERSION = 3  # 3: add-ons and "extra pages" don't make an extra; chapter kind by majority
+ALGORITHM_VERSION = 4  # 4: a part marker alone ("Rift (1)") isn't a split; 3: add-ons and "extra pages" don't make an extra; chapter kind by majority
 MIN_ANCHORS = 5
 MAX_PARTS = 20
 
@@ -230,6 +230,10 @@ def split_group(whole: int, rels: list[Rel]) -> tuple[dict[int, Proposal], dict[
     by_ps: dict[int, list[Rel]] = defaultdict(list)
     for r in sorted(rels, key=lambda r: (r.eff, r.id)):
         by_ps[r.ps_id].append(r)
+    # a chapter only comes in parts when some site lists it more than once;
+    # "Rift (1)", "Rift (2)" on consecutive chapters is a story arc, not parts
+    if not any(len(items) >= 2 for items in by_ps.values()):
+        return None
     markers = {r.id: _marker_part(r, whole) for r in rels}
     seq = {ps: [r.label for r in items] for ps, items in by_ps.items()}
     evidence_parts = any(p for p, _ in markers.values())
