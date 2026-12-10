@@ -61,7 +61,7 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
   return (
     <div className="sidebar">
       <div className="sidebar-logo">
-        <img className="logo-mark" src="/mangarr-icon.svg" alt="" />
+        <img className="logo-mark" src="/branding/icon-64.png" alt="" />
         mangarr
       </div>
       <button type="button" className="sidebar-search" onClick={onSearch}>

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/public/mangarr-icon.svg" width="160" height="160" alt="Mangarr icon">
+  <img src="docs/branding/logo-primary.png" width="480" alt="Mangarr, with Pícaro the pirate cat">
 </p>
 
 # Mangarr
