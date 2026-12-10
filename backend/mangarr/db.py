@@ -109,6 +109,8 @@ _COLUMN_MIGRATIONS: list[tuple[str, str, str, str | None]] = [
     ("chapters", "canonical_uuid", "VARCHAR", None),
     ("series", "catalog_controlled", "BOOLEAN NOT NULL DEFAULT 0", None),
     ("chapters", "catalog_link", "VARCHAR NOT NULL DEFAULT ''", None),
+    # Batch 5: result of the last file check (JSON; see catalog_bridge.check_series_files)
+    ("chapters", "file_check", "TEXT NOT NULL DEFAULT ''", None),
 ]
 
 # Chapters mangarr downloaded before file provenance was tracked: the latest

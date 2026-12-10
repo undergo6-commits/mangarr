@@ -2252,6 +2252,7 @@ async def _install_direct_download(
         chapter.file_path = str(dest)
         chapter.file_source = dl.source_name
         chapter.file_group = dl.release_group
+        catalog_bridge.note_installed(series, chapter, checked=True)  # fork (catalog Batch 5)
         session.add(HistoryEvent(
             series_id=series.id, chapter_id=chapter.id, event="imported",
             source_name=dl.source_name, detail=str(dest),

@@ -284,6 +284,43 @@ async def start_bulk(body: BulkIn):
         raise HTTPException(422, f"Bad request: {exc}") from None
 
 
+class FileCheckIn(BaseModel):
+    scope: str = "managed"  # managed | linked
+    recheck: bool = False   # also files already checked with an answer
+
+
+@router.get("/files")
+async def file_report():
+    """Library-wide file check: counts, and files whose evidence disagrees."""
+    return await catalog_bridge.file_report()
+
+
+@router.post("/files/check")
+async def start_file_check(body: FileCheckIn, session: AsyncSession = Depends(get_session)):
+    """Check linked chapter files against the catalog, in the background
+    (progress under /bulk). Only records results: no file or download changes."""
+    if catalog_bridge.job_progress()["running"]:
+        raise HTTPException(409, "Another bulk action is still running")
+    query = select(Series.id).where(Series.catalog_uuid.is_not(None), Series.deletion_pending.is_(False))
+    if body.scope == "managed":
+        query = query.where(Series.catalog_controlled.is_(True))
+    elif body.scope != "linked":
+        raise HTTPException(422, "scope must be managed or linked")
+    ids = [r[0] for r in (await session.execute(query.order_by(Series.title))).all()]
+    if not ids:
+        raise HTTPException(422, "No series to check")
+    return catalog_bridge.start_job("files", [{"series_id": i, "recheck": body.recheck} for i in ids])
+
+
+@router.post("/series/{series_id}/files/check")
+async def check_one_series_files(series_id: int):
+    """Check one series' files again now (all of them)."""
+    try:
+        return await catalog_bridge.check_series_files(series_id, recheck=True)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
 @router.post("/series/{series_id}/review")
 async def decide_series_pattern(series_id: int, body: PatternDecision,
                                 session: AsyncSession = Depends(get_session)):

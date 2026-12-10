@@ -81,6 +81,7 @@ const JOB_LABEL: Record<string, string> = {
   split: "Matching chapters released in parts",
   control: "Letting the catalog decide",
   leftovers: "Stopping leftover chapters",
+  files: "Checking files",
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -364,6 +365,7 @@ export default function Catalog() {
               )}
             </section>
 
+            <FilesSection busy={busy} />
             <ShadowSection />
 
             <section className="settings-section">
@@ -511,6 +513,100 @@ function ShadowSection() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface FileItem {
+  chapter_id: number; series_id: number; series: string; number: number; file: string;
+  v: "disagree" | "part" | "combined"; labels: string[]; how: string;
+}
+
+interface FileReport {
+  files: number; verified: number; unchecked: number; no_evidence: number; flagged: number;
+  items: FileItem[]; more: number;
+}
+
+const HOW_LABEL: Record<string, string> = {
+  download: "the release it was downloaded from",
+  "file name": "the folder's site lists this file name",
+  "site numbering": "the folder's site numbers it that way",
+  title: "its title",
+};
+
+// Batch 5: files linked to catalog chapters by number alone, checked against
+// real evidence of which chapter they are. Only reports; changes no file.
+function FilesSection({ busy }: { busy: boolean }) {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["catalog-files"],
+    queryFn: () => api.get<FileReport>("/catalog/files"),
+    refetchInterval: busy ? 5000 : 120000,
+  });
+  const start = useMutation({
+    mutationFn: (p: { scope: string; recheck: boolean }) => api.post("/catalog/files/check", p),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["catalog-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["catalog-files"] });
+    },
+  });
+  const [show, setShow] = useState(false);
+  if (!data) return null;
+  const describe = (it: FileItem) => {
+    const ch = it.labels.join(", ");
+    if (it.v === "part") return `only part of chapter ${ch}`;
+    if (it.v === "combined") return `chapters ${ch} together`;
+    return `chapter ${ch}`;
+  };
+  return (
+    <section className="settings-section">
+      <h3>Files on disk</h3>
+      <p className="section-hint">
+        When a series was switched over, its files were matched to chapters by the number in their name. That is
+        wrong when a file came from a site that numbers differently. Checking looks for real evidence: the release
+        Mangarr downloaded it from, the site the folder came from, or a chapter title. A bare number never counts.
+        Checking only records the result; no file is moved, renamed or downloaded.
+      </p>
+      <div className="stat-tiles">
+        <div><span>Files</span><strong>{data.files.toLocaleString()}</strong><small>linked to the catalog</small></div>
+        <div><span>Verified</span><strong>{data.verified.toLocaleString()}</strong><small>evidence matches</small></div>
+        <div><span>Don't match</span><strong>{data.flagged.toLocaleString()}</strong><small>evidence says another chapter</small></div>
+        <div><span>Number only</span><strong>{(data.unchecked + data.no_evidence).toLocaleString()}</strong>
+          <small>{data.no_evidence.toLocaleString()} checked, no evidence · {data.unchecked.toLocaleString()} not checked</small></div>
+      </div>
+      <ErrorNotice error={start.error} />
+      <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+        <button className="btn primary" disabled={busy || start.isPending}
+          onClick={() => start.mutate({ scope: "managed", recheck: false })}>
+          Check files of managed series</button>
+        <button className="btn" disabled={busy || start.isPending}
+          onClick={() => start.mutate({ scope: "linked", recheck: true })}>
+          Check every linked series again</button>
+        {data.flagged > 0 && (
+          <button className={`btn${show ? " primary" : ""}`} onClick={() => setShow(!show)}>
+            Files that don't match ({data.flagged.toLocaleString()})</button>
+        )}
+      </div>
+      {show && data.items.length > 0 && (
+        <div style={{ maxHeight: 420, overflow: "auto", marginTop: 8 }}>
+          <table className="data-table">
+            <thead><tr><th>Series</th><th style={{ width: 90 }}>Linked as</th><th>File</th>
+              <th>Evidence says</th><th>Because of</th></tr></thead>
+            <tbody>
+              {data.items.map((it) => (
+                <tr key={it.chapter_id}>
+                  <td><Link to={`/series/${it.series_id}?sources`}>{it.series}</Link></td>
+                  <td>{it.number}</td>
+                  <td className="section-hint">{it.file}</td>
+                  <td>{describe(it)}</td>
+                  <td className="section-hint">{HOW_LABEL[it.how] ?? it.how}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {data.more > 0 && <p className="section-hint">…and {data.more.toLocaleString()} more.</p>}
         </div>
       )}
     </section>
