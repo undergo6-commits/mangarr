@@ -32,11 +32,11 @@ MIN_PREVIOUS = 3  # the previous season must have reached at least this chapter
 
 
 def season_of(*texts: str | None) -> int | None:
-    for text in texts:
-        m = _SEASON.search(text or "")
-        if m:
-            return int(m.group(1))
-    return None
+    """The first season marker, searching the texts in order. Fork: one
+    search over the texts joined by NUL, which no marker can span (whitespace
+    in the pattern never matches it), so the leftmost match is still the first text's."""
+    m = _SEASON.search("\0".join(t for t in texts if t))
+    return int(m.group(1)) if m else None
 
 
 def _declined(conn, series_uuid: str) -> set[str]:
@@ -55,11 +55,7 @@ def find(conn, series_uuid: str) -> list[dict]:
         " JOIN catalog_providers p ON p.key=ps.provider_key"
         " WHERE ps.series_uuid=? AND ps.active=1 AND r.listed=1 AND r.parsed_number IS NOT NULL",
         (series_uuid,)).fetchall()
-    current: dict[int, list] = defaultdict(list)
-    for m in conn.execute(
-            "SELECT m.release_id, c.label, m.decided_by, m.state FROM catalog_mappings m"
-            " JOIN catalog_chapters c ON c.uuid=m.chapter_uuid WHERE c.series_uuid=?", (series_uuid,)):
-        current[m["release_id"]].append(m)
+    current: dict[int, list] | None = None  # fork: read only when a site has seasons
     by_site: dict[int, list] = defaultdict(list)
     for r in rows:
         by_site[r["ps_id"]].append(r)
@@ -72,6 +68,12 @@ def find(conn, series_uuid: str) -> list[dict]:
             seasons[season_of(r["raw_name"], r["title"], r["raw_label"]) or 1].append(r)
         if len(seasons) < 2:
             continue
+        if current is None:
+            current = defaultdict(list)
+            for m in conn.execute(
+                    "SELECT m.release_id, c.label, m.decided_by, m.state FROM catalog_mappings m"
+                    " JOIN catalog_chapters c ON c.uuid=m.chapter_uuid WHERE c.series_uuid=?", (series_uuid,)):
+                current[m["release_id"]].append(m)
         offset, moves, segments, ok = 0.0, [], [], True
         order = sorted(seasons)
         for prev, season in pairwise(order):
