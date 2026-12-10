@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
@@ -124,22 +125,37 @@ def _find_duplicate_pages(
     existing: list[tuple[float, str]], dest_path: Path, candidate: PageSignature
 ) -> tuple[float, str] | None:
     """Blocking: stats (and on a cache miss reads) each archive, which on a
-    network share can take seconds for a long series."""
-    checked: set[str] = set()
+    network share can take seconds for a long series.
+
+    Fork: one stat per file. Paths are compared as written (abspath, no
+    syscalls) and the same file reached by another path (a link) is
+    recognised by its device and inode from that stat, instead of resolving
+    every path component (an lstat each) first."""
+    def file_id(st: os.stat_result) -> tuple[int, int] | None:
+        return (st.st_dev, st.st_ino) if st.st_ino else None  # 0: no usable inode
+
     try:
-        dest_key = str(dest_path.resolve(strict=False))
+        dest_id = file_id(os.stat(dest_path))
     except OSError:
-        dest_key = str(dest_path.absolute())
+        dest_id = None
+    dest_key = os.path.abspath(dest_path)
+    checked: set[str] = set()
+    seen: set[tuple[int, int]] = set()
     for number, file_path in existing:
-        path = Path(file_path)
-        try:
-            key = str(path.resolve(strict=False))
-        except OSError:
-            key = str(path.absolute())
+        key = os.path.abspath(file_path)
         if key == dest_key or key in checked:
             continue
         checked.add(key)
-        if archive_source_page_signature(path) == candidate:
+        try:
+            current = os.stat(file_path)
+        except OSError:
+            continue  # gone or unreadable: nothing to compare (as before)
+        fid = file_id(current)
+        if fid is not None:
+            if fid == dest_id or fid in seen:
+                continue
+            seen.add(fid)
+        if archive_source_page_signature(Path(file_path), current) == candidate:
             return number, file_path
     return None
 

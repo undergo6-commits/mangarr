@@ -5,6 +5,11 @@ repository.
 
 ## December 2026
 
+### Performance: fewer file lookups per download
+- Before saving a download, Mangarr checks it isn't a copy of another
+  chapter in the series. That check now makes one file lookup per chapter
+  instead of about five, which matters most on network shares (SMB).
+
 ### Performance: faster Catalog recounts
 - After a bulk action on the Catalog page, only the series it touched are
   recounted, not the whole library. **Check again** still recounts

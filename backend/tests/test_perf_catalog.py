@@ -161,3 +161,60 @@ def test_season_marker_search_is_unchanged():
              ("", "", None), ("Ep. 5", None, "s 7"), ("Bonus S", None, "4"), ("Chapter 10", "Season", "2")]
     for case in cases:
         assert season_of(*case) == old(*case), case
+# ---------------------------------------- PR 4: duplicate-page check lookups
+
+def _cbz(path, pages):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+        for i, page in enumerate(pages):
+            zf.writestr(f"{i:03d}.jpg", page)
+    return str(path)
+
+
+def test_duplicate_check_makes_one_stat_per_file(tmp_path, monkeypatch):
+    import os
+
+    from mangarr.download import direct
+    from mangarr.library.matcher import page_bytes_signature
+
+    files = [(float(n), _cbz(tmp_path / f"c{n}.cbz", [f"p{n}".encode()])) for n in range(1, 6)]
+    calls = {"stat": 0, "lstat": 0}
+    real_stat, real_lstat = os.stat, os.lstat
+
+    def stat(*a, **k):
+        calls["stat"] += 1
+        return real_stat(*a, **k)
+
+    def lstat(*a, **k):
+        calls["lstat"] += 1
+        return real_lstat(*a, **k)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert direct._find_duplicate_pages(files, tmp_path / "new.cbz", ((1, 1),)) is None
+    calls.update(stat=0, lstat=0)  # warm: what each later download costs
+    assert direct._find_duplicate_pages(files, tmp_path / "new.cbz", ((1, 1),)) is None
+    assert calls == {"stat": 6, "lstat": 0}  # the destination + one per file (was 4 lstat + 1 stat each)
+    match = direct._find_duplicate_pages(files, tmp_path / "new.cbz", page_bytes_signature([b"p3"]))
+    assert match == (3.0, files[2][1])
+
+
+def test_duplicate_check_skips_the_destination_and_links_to_it(tmp_path):
+    import os
+
+    from mangarr.download import direct
+    from mangarr.library.matcher import page_bytes_signature
+
+    dest = tmp_path / "dest.cbz"
+    _cbz(dest, [b"same"])
+    link = tmp_path / "alias.cbz"
+    os.link(dest, link)
+    other = _cbz(tmp_path / "other.cbz", [b"same"])
+    candidate = page_bytes_signature([b"same"])
+    # the destination itself (any spelling) and a hard link to it are not duplicates
+    existing = [(1.0, str(dest)), (2.0, str(tmp_path / "x" / ".." / "dest.cbz")), (3.0, str(link))]
+    assert direct._find_duplicate_pages(existing, dest, candidate) is None
+    assert direct._find_duplicate_pages([*existing, (4.0, other)], dest, candidate) == (4.0, other)
+    # a missing file is simply not compared
+    assert direct._find_duplicate_pages([(5.0, str(tmp_path / "gone.cbz"))], dest, candidate) is None

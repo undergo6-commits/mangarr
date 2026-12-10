@@ -205,14 +205,18 @@ class _ArchiveCache:
         self._items: OrderedDict[str, tuple[ArchiveVersion, Any]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, path: Path, read: Callable[[zipfile.ZipFile], T], default: T) -> T:
+    def get(self, path: Path, read: Callable[[zipfile.ZipFile], T], default: T,
+            current: os.stat_result | None = None) -> T:
+        """``current``: the caller's fresh stat of ``path`` (fork: saves a
+        second stat on network mounts when the caller already made one)."""
         if path.suffix.lower() not in {".cbz", ".zip"}:
             return default
         key = str(path)
         try:
             # A hit only needs a stat, which matters on network mounts. A miss
             # reads through the descriptor whose fstat forms the cached version.
-            current = path.stat()
+            if current is None:
+                current = path.stat()
         except OSError:
             return default
         if stat.S_ISREG(current.st_mode):
@@ -362,8 +366,9 @@ def _read_archive_page_signature(archive: zipfile.ZipFile) -> PageSignature | No
 PAGE_PROVENANCE_NAME = "MangarrPageProvenance.json"
 
 
-def archive_source_page_signature(path: Path) -> PageSignature | None:
-    return _source_page_signature_cache.get(path, _read_archive_source_page_signature, None)
+def archive_source_page_signature(path: Path, current: os.stat_result | None = None) -> PageSignature | None:
+    """``current``: a fresh stat of ``path`` the caller already made."""
+    return _source_page_signature_cache.get(path, _read_archive_source_page_signature, None, current)
 
 
 def _read_archive_source_page_signature(archive: zipfile.ZipFile) -> PageSignature | None:
