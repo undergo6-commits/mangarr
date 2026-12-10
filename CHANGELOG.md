@@ -5,6 +5,12 @@ repository.
 
 ## December 2026
 
+### Performance: saved file fingerprints
+- The page fingerprints used by the download duplicate check are saved in
+  `archive-cache.db` in the data folder, so the first download after a
+  restart doesn't re-open every other chapter file in the series. A file
+  that changed is read again; the cache can be deleted at any time.
+
 ### Performance: Catalog checks only redo what changed
 - The Catalog page's results are saved, so after a restart they show at
   once, and **Check again** only recounts series that changed since the last

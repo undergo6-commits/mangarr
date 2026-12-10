@@ -269,7 +269,15 @@ async def main(args: argparse.Namespace) -> dict:
         candidate = ((1, 1), (2, 2))  # matches nothing, so every file is checked
         dest = folder / "new.cbz"
 
+        saved = getattr(matcher, "saved_signatures", None)  # perf PR 6: survives restarts
+
         def clear_cache():
+            matcher._source_page_signature_cache._items.clear()
+            if saved is not None:
+                with saved._lock:
+                    saved._db().execute("DELETE FROM signatures")
+
+        def restart():
             matcher._source_page_signature_cache._items.clear()
 
         async def dup_check():
@@ -278,6 +286,9 @@ async def main(args: argparse.Namespace) -> dict:
                        results, fs=True, before=clear_cache)
         await _measure(f"download duplicate check: warm ({args.archives} files)", dup_check, args.repeat,
                        results, fs=True)
+        if saved is not None:
+            await _measure(f"download duplicate check: after restart ({args.archives} files)", dup_check,
+                           args.repeat, results, fs=True, before=restart)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
