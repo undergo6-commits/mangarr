@@ -1005,7 +1005,7 @@ async def check_series_files(series_id: int, *, read_titles: bool = True, rechec
     return counts
 
 
-async def _independent_title(title: str, chapter) -> bool:
+def _independent_title(title: str, chapter) -> bool:
     """A ComicInfo title is evidence only when it didn't come from the row:
     a different title, or the row's title was itself read from the file."""
     from .catalog.filecheck import norm
