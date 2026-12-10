@@ -316,7 +316,7 @@ def preview_whole_chapters(
     span = active_span(chapter.number for chapter in chapters if not chapter.excluded)
     found: dict[float, str] = {}
     for item in media:
-        whole = disk_whole_number(item, known, span, unbounded=no_sources)
+        whole = disk_whole_number(item, known, span)
         if whole is None or whole in found:
             continue
         if comicinfo_number(item.path) in known:

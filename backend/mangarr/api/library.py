@@ -1057,7 +1057,8 @@ async def _scan_now(session: AsyncSession, series: Series) -> int:
     result = scan_series(
         series, _active_chapters(series), _folders_of(series),
         _volume_offsets_of(series), root=_root_of(series),
-        **scan_options(series, await settings_service.get_all(session)),
+        # a re-sync rebuilds rows from the sources: disk never adds rows here
+        chapters_only=scan_options(series, await settings_service.get_all(session))["chapters_only"],
     )
     if not result.root_unavailable:
         await detect_series_issues(session, series)

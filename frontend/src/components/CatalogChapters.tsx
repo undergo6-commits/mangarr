@@ -66,7 +66,7 @@ interface Matrix {
 
 interface Item {
   key: string;
-  kind: "agree" | "offset" | "split" | "combined" | "whole_or_part" | "lonely" | "unplaced";
+  kind: "agree" | "offset" | "split" | "combined" | "whole_or_part" | "lonely" | "unplaced" | "reset";
   sentence: string;
   count?: number;
   release_id?: number;
