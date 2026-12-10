@@ -5,6 +5,16 @@ repository.
 
 ## December 2026
 
+### Mangarr Catalog: confirm automatically (step 5)
+- Settings → Catalog → **Confirm automatically** (off by default): releases at
+  least two sites number the same way, and the next chapter on a site whose
+  numbering you confirmed, are confirmed without asking and can be downloaded.
+  Different numbering is always asked. Each refresh re-checks them; one the
+  rules no longer back is withdrawn.
+- Catalog page → **Automatic checking**: the series with automatic
+  confirmations and **Leave out** (undo them there and stop). Turning the
+  setting off returns every automatic confirmation to a suggestion.
+
 ### Branding
 - Pícaro the pirate cat: new favicon (16–64 px), home-screen and app icons,
   sidebar logo, and gold sidebar navigation marks that still show the current

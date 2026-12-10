@@ -224,3 +224,80 @@ def shadow_report(store: CatalogStore, limit: int = 50) -> dict:
             recent.append(item)
     return {"rule_version": RULE_VERSION, "rules": dict(rules), "recent": recent, "contradicted": wrong,
             "since": rows[-1]["first_seen"] if rows else None}
+
+
+# ------------------------------------------- automatic confirmation (step 5)
+#
+# User sign-off 2026-12-10: "sites agree" and "next chapter on a trusted site"
+# confirm on their own when switched on (Settings -> Catalog). Such mappings
+# are state='confirmed', decided_by='auto': downloads use them, questions skip
+# them, and propose() still re-checks them (one the rules no longer back is
+# withdrawn). "Different numbering" stays a question. One switch turns it off
+# and returns every automatic confirmation to a proposal; a series can be
+# left out (its automatic confirmations are undone and not made again).
+
+AUTO_RULES = ("agree", "next")
+AUTO_KEY = "auto_confirm"
+
+
+def auto_enabled(conn) -> bool:
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (AUTO_KEY,)).fetchone()
+    return bool(row and row["value"] == "1")
+
+
+def _left_out(conn, series_uuid: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM catalog_decisions WHERE series_uuid=? AND entity_type='auto' AND action='leave_out'"
+        " AND revoked_at IS NULL", (series_uuid,)).fetchone() is not None
+
+
+def apply_auto(conn, series_uuid: str) -> int:
+    if not auto_enabled(conn) or _left_out(conn, series_uuid):
+        return 0
+    import uuid as _uuid
+
+    now = utcnow()
+    n = 0
+    for s in conn.execute("SELECT release_id, chapter_label FROM catalog_shadow WHERE series_uuid=? AND rule IN"
+                          f" ({','.join('?' * len(AUTO_RULES))})", (series_uuid, *AUTO_RULES)).fetchall():
+        cid = str(_uuid.uuid5(_uuid.UUID(series_uuid), f"chapter:{s['chapter_label']}"))
+        n += conn.execute(
+            "UPDATE catalog_mappings SET state='confirmed', revision=revision+1, updated_at=?"
+            " WHERE release_id=? AND chapter_uuid=? AND decided_by='auto' AND state='proposed'",
+            (now, s["release_id"], cid)).rowcount
+    return n
+
+
+def set_auto(store: CatalogStore, on: bool) -> int:
+    """The one switch. Off: every automatic confirmation goes back to a proposal."""
+    with store.write() as conn:
+        conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value",
+                     (AUTO_KEY, "1" if on else "0"))
+        if on:
+            return 0
+        return conn.execute("UPDATE catalog_mappings SET state='proposed', revision=revision+1, updated_at=?"
+                            " WHERE decided_by='auto' AND state='confirmed'", (utcnow(),)).rowcount
+
+
+def auto_confirmed(store: CatalogStore) -> list[dict]:
+    """Automatic confirmations per series, newest first."""
+    with store.read() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT c.series_uuid, cs.title, count(*) AS count, max(m.updated_at) AS last"
+            " FROM catalog_mappings m JOIN catalog_chapters c ON c.uuid=m.chapter_uuid"
+            " LEFT JOIN catalog_series cs ON cs.uuid=c.series_uuid"
+            " WHERE m.decided_by='auto' AND m.state='confirmed' GROUP BY c.series_uuid ORDER BY last DESC")]
+
+
+def leave_out(store: CatalogStore, series_uuid: str) -> int:
+    """Undo one series' automatic confirmations and stop making them there."""
+    from .review import _log
+
+    with store.write() as conn:
+        series_uuid = store.resolve_uuid(conn, series_uuid)
+        n = conn.execute(
+            "UPDATE catalog_mappings SET state='proposed', revision=revision+1, updated_at=? WHERE decided_by='auto'"
+            " AND state='confirmed' AND chapter_uuid IN (SELECT uuid FROM catalog_chapters WHERE series_uuid=?)",
+            (utcnow(), series_uuid)).rowcount
+        _log(conn, series_uuid, "auto", series_uuid, "leave_out", after={"undone": n})
+    return n

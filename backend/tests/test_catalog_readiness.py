@@ -29,13 +29,16 @@ def clean(tmp_path: Path):
 
 # ------------------------------------------------------------ downloads
 
-def test_only_hand_confirmed_mappings_reach_downloads(tmp_path):
+def test_automatic_confirmations_reach_downloads_only_while_switched_on(tmp_path):
+    from mangarr.catalog import verify
+
     store, uuid = make(tmp_path)
     accept_all(store, uuid, {"offset"})
     assert ("suwa-1", "s0") in build_plan(store, uuid).release
-    # an automatically confirmed mapping (future auto-verification) is not usable
-    with store.write() as conn:
+    with store.write() as conn:  # as if confirmed automatically
         conn.execute("UPDATE catalog_mappings SET decided_by='auto' WHERE decided_by='manual'")
+    assert ("suwa-1", "s0") in build_plan(store, uuid).release
+    verify.set_auto(store, False)  # the off switch returns them to proposals
     assert build_plan(store, uuid).release == {}
 
 

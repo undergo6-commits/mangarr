@@ -463,12 +463,39 @@ function ShadowSection() {
     refetchInterval: 120000,
   });
   const [show, setShow] = useState<"recent" | "contradicted" | null>(null);
+  const queryClient = useQueryClient();
+  const auto = useQuery({
+    queryKey: ["catalog-auto"],
+    queryFn: () => api.get<{ series_id: number | null; title: string; count: number }[]>("/catalog/auto"),
+    refetchInterval: 120000,
+  });
+  const leaveOut = useMutation({
+    mutationFn: (id: number) => api.post(`/catalog/series/${id}/auto/leave-out`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["catalog-auto"] }),
+  });
   if (!data) return null;
   const rules = Object.entries(data.rules);
   const items = show === "contradicted" ? data.contradicted : show === "recent" ? data.recent : [];
   return (
     <section className="settings-section">
-      <h3>Automatic checking (trial)</h3>
+      <h3>Automatic checking</h3>
+      {(auto.data?.length ?? 0) > 0 && (
+        <details style={{ marginBottom: 8 }}>
+          <summary>Confirmed automatically: {auto.data!.reduce((n, a) => n + a.count, 0).toLocaleString()} releases
+            in {auto.data!.length} series</summary>
+          <table className="data-table"><tbody>
+            {auto.data!.slice(0, 200).map((a, i) => (
+              <tr key={a.series_id ?? `x${i}`}>
+                <td>{a.series_id ? <Link to={`/series/${a.series_id}?sources`}>{a.title}</Link> : a.title}</td>
+                <td style={{ width: 90 }}>{a.count}</td>
+                <td style={{ width: 120 }}>{a.series_id && (
+                  <button className="btn" disabled={leaveOut.isPending} title="Undo them and stop confirming automatically here"
+                    onClick={() => leaveOut.mutate(a.series_id!)}>Leave out</button>)}</td>
+              </tr>
+            ))}
+          </tbody></table>
+        </details>
+      )}
       <p className="section-hint">
         Mangarr is trying out rules that would confirm reliable chapter matches without asking you. For now they
         only take notes: nothing is confirmed and downloads don't change. When you decide one of these yourself,

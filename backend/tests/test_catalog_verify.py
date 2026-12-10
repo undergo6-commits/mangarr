@@ -77,3 +77,33 @@ def test_shadow_records_new_chapters_and_scores_your_decisions(tmp_path):
     review.reject_release(store, rid)
     report = shadow_report(store)
     assert report["rules"]["next"]["contradicted"] == 1 and report["contradicted"][0]["you_said"] == "rejected"
+
+
+def test_switched_on_sites_agree_confirms_by_itself_and_off_undoes_it(tmp_path):
+    from mangarr.catalog import verify
+    from mangarr.catalog.acquisition import build_plan
+    from mangarr.catalog.observations import SeriesRef, record
+    from mangarr.catalog.reconcile import propose
+    from mangarr.catalog.store import CatalogStore
+    from tests.test_catalog_reconcile import r, src
+
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.ensure_schema()
+    uuid = record(store, SeriesRef(1, title="A"), [
+        src("a", [r(float(n), raw=str(n), ext=f"a{n}") for n in range(1, 6)]),
+        src("b", [r(float(n), raw=str(n), ext=f"b{n}") for n in range(1, 6)])])
+    assert not build_plan(store, uuid).chapters
+    verify.set_auto(store, True)
+    with store.write() as conn:
+        propose(conn, uuid)
+    plan = build_plan(store, uuid)
+    assert sorted(plan.chapters, key=float) == ["1", "2", "3", "4", "5"]
+    assert not [i for i in review.attention(store, uuid) if i["kind"] == "agree"]
+    assert verify.auto_confirmed(store)[0]["count"] == 10
+    assert verify.set_auto(store, False) == 10
+    assert not build_plan(store, uuid).chapters
+    verify.set_auto(store, True)
+    assert verify.leave_out(store, uuid) == 0  # nothing confirmed yet since switching back on
+    with store.write() as conn:
+        propose(conn, uuid)
+    assert not build_plan(store, uuid).chapters  # left out: not confirmed again
