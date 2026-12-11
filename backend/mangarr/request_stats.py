@@ -80,7 +80,14 @@ def record(host: str, url_key: bytes | None, seconds: float, status: int | None)
 
 def _key(request) -> bytes | None:
     try:
-        return hashlib.blake2b(f"{request.method} {request.url}".encode(), digest_size=12).digest()
+        digest = hashlib.blake2b(f"{request.method} {request.url}".encode(), digest_size=12)
+        # POST APIs (Suwayomi's GraphQL, MangaUpdates search) send different
+        # questions to the same address: the body is part of what's asked
+        try:
+            digest.update(request.content)
+        except Exception:  # noqa: BLE001 - streamed body: address only
+            pass
+        return digest.digest()
     except Exception:  # noqa: BLE001
         return None
 
