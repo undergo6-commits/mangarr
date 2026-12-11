@@ -41,6 +41,9 @@ from ..schemas import (
     CleanupResultOut,
     FileMapIn,
     FileMapNumberIn,
+    FileMapNumbersIn,
+    FileMapNumbersOut,
+    FileMapNumbersSkippedOut,
     FileMapRangeIn,
     FileMapRangeOut,
     FilesystemEntryOut,
@@ -142,8 +145,12 @@ def _media_paths_of(series: Series) -> dict[str, Path]:
     return media
 
 
-def _require_series_media_path(series: Series, raw_path: str) -> Path:
-    path = _media_paths_of(series).get(_canonical_path(raw_path))
+def _require_series_media_path(
+    series: Series, raw_path: str, media: dict[str, Path] | None = None,
+) -> Path:
+    if media is None:
+        media = _media_paths_of(series)
+    path = media.get(_canonical_path(raw_path))
     if path is None:
         raise HTTPException(400, "File is not a media file in this series' configured folders")
     if not path.exists():
@@ -312,20 +319,62 @@ async def map_file_number(
     async with series_lock(series_id), manual_archive_lock:
         series = await _load(session, series_id)
         media_path = _require_series_media_path(series, body.file_path)
-        same = [c for c in series.chapters if c.number == body.number]
-        if any(c.excluded for c in same):
-            raise HTTPException(409, f"Chapter {body.number:g} is excluded for this series")
-        chapter = same[0] if same else None
-        if chapter is None:
-            chapter = Chapter(series_id=series.id, number=body.number, monitored=series.monitored)
-            series.chapters.append(chapter)
-        chapter.downloaded = True
-        chapter.file_path = str(media_path)
-        if media_path.is_file() and media_path.suffix.lower() == ".pdf":
-            _pin_pdf_mapping(series, chapter, media_path)
+        _map_to_number(series, media_path, body.number)
         await session.flush()
         await _reconcile_issues(session, series)
         await session.commit()
+
+
+def _map_to_number(series: Series, media_path: Path, number: float) -> None:
+    """Point chapter `number` at `media_path`, adding the chapter when the
+    series doesn't track it yet. 409 for an excluded chapter."""
+    same = [c for c in series.chapters if c.number == number]
+    if any(c.excluded for c in same):
+        raise HTTPException(409, f"Chapter {number:g} is excluded for this series")
+    chapter = same[0] if same else None
+    if chapter is None:
+        chapter = Chapter(series_id=series.id, number=number, monitored=series.monitored)
+        series.chapters.append(chapter)
+    chapter.downloaded = True
+    chapter.file_path = str(media_path)
+    if media_path.is_file() and media_path.suffix.lower() == ".pdf":
+        _pin_pdf_mapping(series, chapter, media_path)
+
+
+@router.post("/series/{series_id}/files/map-numbers", response_model=FileMapNumbersOut)
+async def map_file_numbers(
+    series_id: int, body: FileMapNumbersIn, session: AsyncSession = Depends(get_session)
+):
+    """Fork: map every ticked Unmatched file in one go, each to the chapter
+    number shown beside it. Changes Mangarr's chapter list only; no file on
+    disk is touched. A row that can't be mapped (bad number, missing file,
+    excluded chapter, or a number already used by another row of this batch)
+    is skipped with its reason and the rest still go through."""
+    async with series_lock(series_id), manual_archive_lock:
+        series = await _load(session, series_id)
+        skipped: list[FileMapNumbersSkippedOut] = []
+        used: set[float] = set()
+        mapped = 0
+        media = _media_paths_of(series)  # one folder walk for the whole batch
+        for item in body.items:
+            try:
+                if item.number < 0:
+                    raise HTTPException(422, "Chapter number must be 0 or more")
+                if item.number in used:
+                    raise HTTPException(
+                        409, f"Another ticked file is already mapped to chapter {item.number:g}")
+                media_path = _require_series_media_path(series, item.file_path, media)
+                _map_to_number(series, media_path, item.number)
+            except HTTPException as exc:
+                skipped.append(FileMapNumbersSkippedOut(file_path=item.file_path, reason=str(exc.detail)))
+                continue
+            used.add(item.number)
+            mapped += 1
+        if mapped:
+            await session.flush()
+            await _reconcile_issues(session, series)
+            await session.commit()
+        return FileMapNumbersOut(mapped=mapped, skipped=skipped)
 
 
 @router.get("/series/{series_id}/cleanup", response_model=CleanupPlanOut)
