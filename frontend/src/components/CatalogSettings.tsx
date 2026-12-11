@@ -2,6 +2,7 @@
 // MangaBaka import and the status are live actions.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { SettingsSection } from "./SettingsSection";
 import type { Settings as SettingsType } from "../api/types";
 import { ErrorNotice, Toggle, formatBytes } from "./common";
 
@@ -59,8 +60,7 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
   const mb = s?.mangabaka;
 
   return (
-    <div className="settings-section">
-      <h3>Catalog</h3>
+    <SettingsSection title="Catalog">
       <div className="form-row">
         <label>Mangarr Catalog</label>
         <Toggle on={form.catalog_enabled === "true"}
@@ -199,6 +199,6 @@ export function CatalogSettings({ form, setForm }: { form: SettingsType; setForm
         MangaBaka data is free for personal, non-commercial use; credit MangaBaka and the original
         providers. Each installation downloads its own copy.
       </p>
-    </div>
+    </SettingsSection>
   );
 }

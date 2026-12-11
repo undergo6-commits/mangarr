@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { SettingsSection } from "./SettingsSection";
 import type { Settings as SettingsType, SuwayomiExtension, SuwayomiSource, SuwayomiStatus, SuwayomiUpdates } from "../api/types";
 import { ErrorNotice, Spinner, Toggle } from "./common";
 import { Icon } from "./Icon";
@@ -69,8 +70,7 @@ export function SuwayomiSettings({
     mutationFn: () => api.get<SuwayomiStatus>(`/suwayomi/status?url=${encodeURIComponent(url)}`),
   });
   return (
-    <div className="settings-section">
-      <h3>Suwayomi (extension sources)</h3>
+    <SettingsSection title="Suwayomi (extension sources)">
       <p className="section-hint">
         A headless Suwayomi server runs Tachiyomi/Mihon extensions. Each Suwayomi source you pick below
         becomes a Mangarr source in the priority list above, and downloads go through Suwayomi
@@ -97,7 +97,7 @@ export function SuwayomiSettings({
       {savedEnabled && savedUrl ? <SuwayomiManager /> : (
         <p className="section-hint">Turn it on, set the URL and click <strong>Save Changes</strong> to manage extensions and sources here.</p>
       )}
-    </div>
+    </SettingsSection>
   );
 }
 
