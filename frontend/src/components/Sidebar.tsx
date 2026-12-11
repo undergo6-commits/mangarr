@@ -2,7 +2,8 @@ import { Icon, type IconName } from "./Icon";
 import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, appVersion } from "../api/client";
-import type { HealthCheck, LibraryIssue } from "../api/types";
+import type { HealthCheck, LibraryIssue, Settings } from "../api/types";
+import { suwayomiWebUrl } from "./SuwayomiSettings";
 import { paletteShortcut } from "./CommandPalette";
 
 // Small, scalable pirate-themed navigation marks; functional icons stay unchanged.
@@ -19,6 +20,7 @@ function PirateNavIcon({ name }: { name: IconName }) {
     warning: "M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v4 M15 13v3 M15 19v2",
     settings: "M12 2v20 M2 12h20 M5 5l14 14 M19 5L5 19 M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16 M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
     database: "M12 6v15 M7 10h10 M3 14v4l4-2 M21 14v4l-4-2 M3 18q9 9 18 0 M12 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
+    external: "M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6",
     search: "M3 15l3 3 13-10-3-4z M14 5l4 5 M5 13l4 5 M3 15l-1 3 3 3 3-2",
   };
   const path = paths[name];
@@ -55,6 +57,12 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
     queryFn: () => api.get<HealthCheck[]>("/system/health"),
     refetchInterval: 60000,
   });
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.get<Settings>("/settings"),
+  });
+  const suwayomiLink = suwayomiWebUrl(settings);
+
   const problems = (health ?? []).filter((c) => c.level !== "info");
   const healthError = problems.some((c) => c.level === "error");
 
@@ -92,6 +100,13 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
             )}
           </NavLink>
         ))}
+        {suwayomiLink && (
+          <a className="nav-item" href={suwayomiLink} target="_blank" rel="noopener noreferrer"
+            title="Open Suwayomi in a new tab">
+            <span className="icon"><PirateNavIcon name="external" /></span>
+            Suwayomi
+          </a>
+        )}
       </nav>
       <div className="sidebar-footer">v{appVersion()}</div>
     </div>

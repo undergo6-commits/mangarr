@@ -191,3 +191,14 @@ def test_a_burst_of_suwayomi_server_failures_pauses_every_suwayomi_source():
     tasks._note_download_failure("suwa-1", error)
     assert tasks._source_cooling_down("suwa-1") and tasks._source_cooling_down("suwa-2")
     assert not tasks._source_cooling_down("mangadex")
+
+
+def test_suwayomi_web_url_must_be_http():
+    import pytest as _pytest
+
+    from mangarr import settings_service
+
+    values = {**settings_service.DEFAULTS, "suwayomi_web_url": "192.168.1.250:4567"}
+    with _pytest.raises(ValueError, match="suwayomi_web_url"):
+        settings_service.validate(values)
+    settings_service.validate({**values, "suwayomi_web_url": "http://192.168.1.250:4567"})

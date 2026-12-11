@@ -143,6 +143,9 @@ DEFAULTS: dict[str, str] = {
     # sources used as Mangarr sources: [{"id": "123", "name": "...", "lang": "en"}]
     "suwayomi_enabled": "false",
     "suwayomi_url": "",
+    # Fork: address the browser opens for the sidebar "Suwayomi" link; blank =
+    # suwayomi_url, with a docker/localhost host swapped for Mangarr's own host
+    "suwayomi_web_url": "",
     "suwayomi_sources": "[]",
     # Library
     "library_scan_on_add": "true",  # adopt existing on-disk files on add/refresh
@@ -315,6 +318,8 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("suwayomi_enabled must be true or false")
     if values.get("suwayomi_url") and not values["suwayomi_url"].startswith(("http://", "https://")):
         raise ValueError("suwayomi_url must start with http:// or https://")
+    if values.get("suwayomi_web_url") and not values["suwayomi_web_url"].startswith(("http://", "https://")):
+        raise ValueError("suwayomi_web_url must start with http:// or https://")
     for key, value in values.items():
         if _is_dynamic_key(key) and value not in {"true", "false"}:
             raise ValueError(f"{key} must be true or false")

@@ -16,6 +16,7 @@ const artwork = {
   "close": <><path d="M6 6l12 12M18 6 6 18"/></>,
   "database": <><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></>,
   "download": <><path d="M12 4v11m-4-4 4 4 4-4M5 17v3h14v-3"/></>,
+  "external": <><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></>,
   "files": <><path d="M7 4h7l4 4v12H7zM14 4v4h4M10 12h5m-5 3h5"/></>,
   "folder-open": <><path d="M3 18V6a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v2M3 19l2.2-8h16l-2.2 8z"/></>,
   "folder-up": <><path d="M3 8a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 17v-6m-3 3 3-3 3 3"/></>,
