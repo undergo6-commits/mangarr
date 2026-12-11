@@ -376,3 +376,37 @@ def test_a_broken_saved_cache_never_stops_the_check(tmp_path, monkeypatch):
     assert broken._off
     matcher._source_page_signature_cache._items.clear()
     assert archive_source_page_signature(path) == page_bytes_signature([b"x"])
+
+
+# ------------------------------------------------------ PR 7: indexes
+
+async def test_frequent_lookups_use_an_index(tmp_path):
+    import sqlite3
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from mangarr import db
+    from mangarr.models import Base
+
+    path = tmp_path / "m.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        for name, table, columns, where in db._INDEXES:
+            await conn.exec_driver_sql(f"CREATE INDEX {name} ON {table} ({columns})"
+                                       + (f" WHERE {where}" if where else ""))
+    await engine.dispose()
+    conn = sqlite3.connect(path)
+    cases = {
+        "SELECT id FROM downloads WHERE kind = ? AND status = ?": "ix_downloads_kind_status",
+        "SELECT id FROM downloads WHERE series_id = ? AND status IN (?, ?)": "ix_downloads_series_status",
+        "SELECT id FROM history WHERE series_id = ? ORDER BY id DESC": "ix_history_series",
+        "SELECT id FROM history WHERE chapter_id IN (?, ?)": "ix_history_chapter",
+        "SELECT id FROM library_issues WHERE series_id = ?": "ix_library_issues_series",
+        ("SELECT count(chapters.id) FROM chapters JOIN series ON series.id = chapters.series_id"
+         " WHERE chapters.monitored = 1 AND chapters.downloaded = 0 AND chapters.excluded = 0"
+         " AND series.monitored = 1"): "ix_chapters_wanted",
+    }
+    for sql, index in cases.items():
+        plan = " ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, [1] * sql.count("?")))
+        assert index in plan, (sql, plan)

@@ -207,6 +207,61 @@ def _build_archives(folder: Path, count: int) -> list[tuple[float, str]]:
     return out
 
 
+async def _main_db_timings(ids: list[int], repeat: int, results: dict) -> None:
+    """mangarr.db lookups that run often: download queue, Wanted page, one
+    series' history, downloads and issues. Fills history (3 events per
+    chapter) and downloads (1 per downloaded chapter) first."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import insert, select, text
+
+    from mangarr.db import session_scope
+    from mangarr.models import Chapter, Download, DownloadKind, DownloadStatus, HistoryEvent, LibraryIssue
+
+    now = datetime.now(timezone.utc)
+    async with session_scope() as session:
+        chapters = (await session.execute(select(Chapter.id, Chapter.series_id, Chapter.downloaded))).all()
+        history, downloads, issues = [], [], []
+        for i, c in enumerate(chapters):
+            when = now - timedelta(minutes=i)
+            for event in ("grabbed", "imported", "renamed"):
+                history.append({"series_id": c.series_id, "chapter_id": c.id, "event": event, "created_at": when})
+            if c.downloaded:
+                downloads.append({"series_id": c.series_id, "chapter_id": c.id, "kind": DownloadKind.DIRECT,
+                                  "status": DownloadStatus.DONE, "updated_at": when})
+            if i % 50 == 0:
+                issues.append({"key": f"k{i}", "series_id": c.series_id, "chapter_id": c.id, "kind": "title",
+                               "file_path": "/x", "field": "Title", "title": "t", "detail": "d"})
+        for rows, model in ((history, HistoryEvent), (downloads, Download), (issues, LibraryIssue)):
+            for start in range(0, len(rows), 20_000):
+                await session.execute(insert(model), rows[start:start + 20_000])
+        await session.commit()
+    print(f"  (mangarr.db: {len(chapters)} chapters, {len(history)} history, {len(downloads)} downloads)",
+          flush=True)
+    sid = ids[len(ids) // 2]
+    queries = {
+        "download queue poll (every 10 s)":
+            ("SELECT id FROM downloads WHERE kind = 'direct' AND status = 'queued'", {}),
+        "wanted page count (every 15 s)":
+            ("SELECT count(chapters.id) FROM chapters JOIN series ON series.id = chapters.series_id"
+             " WHERE chapters.monitored = 1 AND chapters.downloaded = 0 AND chapters.excluded = 0"
+             " AND series.monitored = 1 AND series.deletion_pending IS 0", {}),
+        "one series' history":
+            ("SELECT id FROM history WHERE series_id = :sid ORDER BY id DESC LIMIT 50", {"sid": sid}),
+        "one series' downloads in flight":
+            ("SELECT id FROM downloads WHERE series_id = :sid AND status IN ('queued', 'downloading')",
+             {"sid": sid}),
+        "one series' issues":
+            ("SELECT id FROM library_issues WHERE series_id = :sid", {"sid": sid}),
+    }
+    for label, (sql, params) in queries.items():
+        async def run(sql=sql, params=params):
+            async with session_scope() as session:
+                for _ in range(10):
+                    (await session.execute(text(sql), params)).all()
+        await _measure(f"db x10: {label}", run, repeat, results)
+
+
 # ---------------------------------------------------------------------- main
 
 async def main(args: argparse.Namespace) -> dict:
@@ -261,6 +316,8 @@ async def main(args: argparse.Namespace) -> dict:
     results["poll_bytes"] = {"full": full, "summary": small}
     print(f"  {'catalog page poll size':<38} full {full / 1024:.0f} KB, summary {small / 1024:.1f} KB "
           f"(the page asks every 3 s while a job runs)", flush=True)
+
+    await _main_db_timings(ids, args.repeat, results)
 
     base = args.library or tmp
     folder = base / f"mangarr-perf-{os.getpid()}"

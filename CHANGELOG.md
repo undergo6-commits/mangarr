@@ -5,6 +5,12 @@ repository.
 
 ## December 2026
 
+### Performance: database indexes
+- Indexes for the lookups that read a whole table before: the download
+  queue (checked every 10 seconds), the Wanted page, and one series'
+  history, downloads and issues. They're created on the first start after
+  updating and change no data.
+
 ### Performance: saved file fingerprints
 - The page fingerprints used by the download duplicate check are saved in
   `archive-cache.db` in the data folder, so the first download after a
