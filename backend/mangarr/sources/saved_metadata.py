@@ -2,8 +2,9 @@
 (Wikipedia, Viz) kept on disk for their 24-hour lifetime, so a restart
 doesn't fetch every series' list again on the next new-chapter check.
 
-A small SQLite file in the data folder (``metadata-cache.db``); it can be
-deleted at any time. Any error turns it off for this run and the source
+A small SQLite file in the data folder (``metadata-cache.db``, about 5 MB
+for 500 series' lists); it can be deleted at any time. Size is bounded by
+the number of series, and lists expired over a week are pruned. Any error turns it off for this run and the source
 simply fetches as before.
 """
 
@@ -13,7 +14,6 @@ import json
 import logging
 import threading
 import time
-from dataclasses import asdict
 from pathlib import Path
 
 from .base import ChapterMetadata
@@ -66,7 +66,8 @@ class SavedMetadata:
             left = row[0] - time.time()
             if left <= 0:
                 return None
-            return left, [ChapterMetadata(**item) for item in json.loads(row[1])]
+            return left, [ChapterMetadata(source, number, volume, title, kind, url)
+                          for number, volume, title, kind, url in json.loads(row[1])]
         except Exception as exc:  # noqa: BLE001
             self._failed(exc)
             return None
@@ -75,7 +76,9 @@ class SavedMetadata:
         if self._off:
             return
         try:
-            data = json.dumps([asdict(r) for r in rows])
+            # compact: one short list per row (the source name is the key)
+            data = json.dumps([[r.number, r.volume, r.title, r.kind, r.url] for r in rows],
+                              separators=(",", ":"))
             with self._lock:
                 self._db().execute(
                     "INSERT INTO lists (source, external_id, expires, rows) VALUES (?, ?, ?, ?)"

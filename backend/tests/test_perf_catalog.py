@@ -579,6 +579,12 @@ def test_unused_saved_fingerprints_are_pruned(tmp_path):
     assert saved.get(str(f), f.stat())[0]  # a hit marks it used again
     assert saved.prune() == 1
     assert saved.get(str(f), f.stat())[0]
+    g = tmp_path / "c.cbz"
+    g.write_bytes(b"y")
+    saved.put(str(g), g.stat(), None)
+    saved._db().execute("UPDATE signatures SET used_day = used_day - 5 WHERE path = ?", (str(f),))
+    assert saved.prune(max_entries=1) == 1  # over the ceiling: least recently used goes
+    assert not saved.get(str(f), f.stat())[0] and saved.get(str(g), g.stat())[0]
     saved.close()
 
 

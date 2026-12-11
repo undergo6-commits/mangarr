@@ -280,16 +280,27 @@ class SavedSignatures:
         except Exception as exc:  # noqa: BLE001
             self._failed(exc)
 
-    def prune(self, unused_days: int = 60) -> int:
+    # about 1 KB per chapter file: a hard ceiling of roughly 200 MB
+    MAX_ENTRIES = 200_000
+
+    def prune(self, unused_days: int = 60, max_entries: int | None = None) -> int:
         """Drop entries not used for ``unused_days`` (files deleted, renamed or
-        replaced long ago). Nothing on disk is looked at; a dropped entry that
-        is needed again only costs one re-read."""
+        replaced long ago), then the least recently used beyond
+        ``max_entries``. Nothing on disk is looked at; a dropped entry that is
+        needed again only costs one re-read."""
         if self._off:
             return 0
+        limit = self.MAX_ENTRIES if max_entries is None else max_entries
         try:
             with self._lock:
-                return self._db().execute("DELETE FROM signatures WHERE used_day < ?",
-                                          (self._today() - unused_days,)).rowcount
+                db = self._db()
+                gone = db.execute("DELETE FROM signatures WHERE used_day < ?",
+                                  (self._today() - unused_days,)).rowcount
+                extra = db.execute("SELECT COUNT(*) FROM signatures").fetchone()[0] - limit
+                if extra > 0:
+                    gone += db.execute("DELETE FROM signatures WHERE path IN (SELECT path FROM signatures"
+                                       " ORDER BY used_day LIMIT ?)", (extra,)).rowcount
+                return gone
         except Exception as exc:  # noqa: BLE001
             self._failed(exc)
             return 0
