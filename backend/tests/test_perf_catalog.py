@@ -410,3 +410,96 @@ async def test_frequent_lookups_use_an_index(tmp_path):
     for sql, index in cases.items():
         plan = " ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, [1] * sql.count("?")))
         assert index in plan, (sql, plan)
+
+
+# ------------------------------------- PR 8: resume a bulk action after restart
+
+def _fake_job(monkeypatch, tmp_path, seen, *, stop_after=None):
+    """Bulk action that records each series; optionally 'crashes' (cancels,
+    like a shutdown) after a number of series."""
+    import asyncio
+
+    monkeypatch.setattr(catalog_bridge, "_job_path", lambda: tmp_path / "bulk-job.json")
+    monkeypatch.setitem(catalog_bridge._job, "running", False)
+
+    async def fake(sid, item):
+        if stop_after is not None and len(seen) >= stop_after:
+            raise asyncio.CancelledError
+        seen.append(sid)
+        return "" if sid % 2 else "even"
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    for name in ("_bulk_leftovers", "_bulk_fix_files"):
+        monkeypatch.setattr(catalog_bridge, name, fake)
+    monkeypatch.setattr(catalog_bridge, "refresh_rows", nothing)
+    monkeypatch.setattr(catalog_bridge, "refresh_overview", nothing)
+
+
+async def _wait_job():
+    import asyncio
+
+    for _ in range(500):
+        if not catalog_bridge.job_progress()["running"]:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("bulk action did not finish")
+
+
+async def test_a_finished_bulk_action_leaves_nothing_to_resume(tmp_path, monkeypatch):
+    seen: list[int] = []
+    _fake_job(monkeypatch, tmp_path, seen)
+    catalog_bridge.start_job("leftovers", [1, 2, 3])
+    await _wait_job()
+    assert seen == [1, 2, 3]
+    assert not (tmp_path / "bulk-job.json").exists()
+    assert await catalog_bridge.resume_interrupted_job() is None
+
+
+async def test_an_interrupted_bulk_action_resumes_at_the_next_series(tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    seen: list[int] = []
+    _fake_job(monkeypatch, tmp_path, seen, stop_after=2)
+    catalog_bridge.start_job("leftovers", [1, 2, 3, 4, 5])
+    for task in list(catalog_bridge._tasks):
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    saved = json.loads((tmp_path / "bulk-job.json").read_text())
+    assert saved["next"] == 2 and saved["ok"] == 1 and len(saved["skipped"]) == 1
+
+    # "restart": fresh progress, then resume
+    seen2: list[int] = []
+    _fake_job(monkeypatch, tmp_path, seen2)
+    catalog_bridge._job.update(done=0, total=0, ok=0, skipped=[], error="")
+    progress = await catalog_bridge.resume_interrupted_job()
+    assert progress["running"] and progress["done"] == 2 and progress["total"] == 5
+    await _wait_job()
+    assert seen2 == [3, 4, 5]  # finished series are not redone
+    final = catalog_bridge.job_progress()
+    assert final["done"] == 5 and final["ok"] == 3 and final["skipped_count"] == 2
+    assert not (tmp_path / "bulk-job.json").exists()
+
+
+async def test_fixing_files_is_never_restarted_on_its_own(tmp_path, monkeypatch):
+    import json
+
+    seen: list[int] = []
+    _fake_job(monkeypatch, tmp_path, seen)
+    (tmp_path / "bulk-job.json").write_text(json.dumps(
+        {"kind": "fixfiles", "items": [{"series_id": 1}, {"series_id": 2}], "next": 1,
+         "ok": 1, "skipped": []}))
+    progress = await catalog_bridge.resume_interrupted_job()
+    assert not progress["running"] and "Interrupted by a restart after 1 of 2" in progress["error"]
+    assert seen == [] and not (tmp_path / "bulk-job.json").exists()
+
+
+async def test_an_unreadable_saved_bulk_action_is_ignored(tmp_path, monkeypatch):
+    _fake_job(monkeypatch, tmp_path, [])
+    (tmp_path / "bulk-job.json").write_text("{not json")
+    assert await catalog_bridge.resume_interrupted_job() is None
+    assert not (tmp_path / "bulk-job.json").exists()
