@@ -20,6 +20,7 @@ const PAGES = [
   { to: "/system/logs", label: "Logs", keywords: "errors log file" },
   { to: "/system/blocklist", label: "Blocklist", keywords: "failed cooldown blocked releases" },
   { to: "/system/stats", label: "Statistics", keywords: "stats counts size sources" },
+  { to: "/system/performance", label: "Performance", keywords: "speed timings requests disk space dashboard" },
   { to: "/system/database", label: "Database", keywords: "backup restore vacuum compact cleanup sqlite" },
 ];
 

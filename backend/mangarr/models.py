@@ -472,3 +472,17 @@ class SourceHealth(Base):
     # review M-25: last time the source answered *in time* — with data or an
     # error. This tracks timeouts only, not whether requests succeeded.
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SourcePause(Base):
+    """Fork (System → Performance): each time a source was paused because it
+    kept failing or refusing, so downtime can be counted over days. Written in
+    batches by source_health.flush(); kept 90 days."""
+
+    __tablename__ = "source_pauses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_name: Mapped[str] = mapped_column(String, index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    minutes: Mapped[float] = mapped_column(Float, default=0.0)
+    reason: Mapped[str] = mapped_column(String, default="")  # failing / refusing / suwayomi down
