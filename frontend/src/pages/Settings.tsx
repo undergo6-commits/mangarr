@@ -14,6 +14,7 @@ import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
 import { CatalogSettings } from "../components/CatalogSettings";
 import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SuwayomiSettings } from "../components/SuwayomiSettings";
+import { SettingsSection, SettingsSectionsProvider, useSettingsSections } from "../components/SettingsSection";
 
 function BrowserSecurity({ dirty }: { dirty: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -44,8 +45,7 @@ function BrowserSecurity({ dirty }: { dirty: boolean }) {
   }
 
   return (
-    <section className="settings-section" aria-labelledby="browser-security-title">
-      <h3 id="browser-security-title">Browser Security</h3>
+    <SettingsSection title="Browser Security">
       {mode !== "external" ? (
         <>
           <p className="section-hint">
@@ -75,7 +75,7 @@ function BrowserSecurity({ dirty }: { dirty: boolean }) {
       ) : (
         <p className="section-hint">Mangarr's browser login is disabled for this deployment.</p>
       )}
-    </section>
+    </SettingsSection>
   );
 }
 
@@ -206,8 +206,7 @@ function RootFolders() {
   });
 
   return (
-    <div className="settings-section">
-      <h3>Root Folders</h3>
+    <SettingsSection title="Root Folders">
       <p className="section-hint">Library locations where series folders and CBZ files are created.</p>
       {remove.isError && <div className="error-banner">{(remove.error as Error).message}</div>}
       {data?.map((rf) => <RootFolderRow key={rf.id} rf={rf} onRemove={() => remove.mutate(rf.id)} />)}
@@ -228,7 +227,7 @@ function RootFolders() {
           + Add
         </button>
       </div>
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -296,8 +295,7 @@ function ApiKeys() {
   });
 
   return (
-    <div className="settings-section">
-      <h3>API Keys</h3>
+    <SettingsSection title="API Keys">
       <p className="section-hint">
         Create keys for external clients (e.g. NextPanel or scripts) to access the API. Send a
         key as the <code>X-Api-Key</code> header. Any key here grants full access — revoke ones
@@ -326,7 +324,7 @@ function ApiKeys() {
           + Generate Key
         </button>
       </div>
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -343,8 +341,7 @@ interface TorznabConfig {
 export function TorznabSettings({ form, setForm }: { form: SettingsType; setForm: (form: SettingsType) => void }) {
   const entries: TorznabConfig[] = JSON.parse(form.torznab_indexers || "[]");
   const update = (next: TorznabConfig[]) => setForm({ ...form, torznab_indexers: JSON.stringify(next) });
-  return <div className="settings-section">
-    <h3>Torznab indexers (optional)</h3>
+  return <SettingsSection title="Torznab indexers (optional)">
     <p className="section-hint">Add API URLs from Prowlarr, Jackett, or a Torznab indexer. Enable qBittorrent to search and download. Re-enter the API key after changing an indexer's URL.</p>
     {entries.map((entry, index) => {
       const set = (patch: Partial<TorznabConfig>) => update(entries.map((item, i) => i === index ? { ...item, ...patch } : item));
@@ -364,7 +361,7 @@ export function TorznabSettings({ form, setForm }: { form: SettingsType; setForm
     <p className="section-hint">One variant per line (up to 10). Tokens: {"{series}, {chapter}, {volume}, {year}"}. Examples: {"{series} c{chapter:03d}"} or {"{series} v{volume:02d}"}. Decimal chapter numbers are preserved. Volume queries require chapter-to-volume metadata. Override these in a series' Automation options.</p>
     <div className="form-row"><label>Scheduled torrent fallback</label><Toggle label="Search torrents for missing monitored chapters" on={form.torrent_monitor_enabled === "true"} onChange={(enabled) => setForm({ ...form, torrent_monitor_enabled: String(enabled) })} /></div>
     <p className="section-hint">After direct sources, search enabled torrent indexers for missing monitored chapters. Requires seeders and matching chapter/volume coverage. Active downloads and recently failed releases are skipped. Add-time Search now uses torrents regardless of this toggle.</p>
-  </div>;
+  </SettingsSection>;
 }
 
 const SOURCE_HINTS: Record<string, string> = {
@@ -519,8 +516,7 @@ export function ProxySettings({
   );
 
   return (
-    <div className="settings-section proxy-settings mobile-proxy-settings">
-      <h3>Proxy</h3>
+    <SettingsSection title="Proxy" className="proxy-settings mobile-proxy-settings">
       <p className="section-hint">
         Route chapter page and image downloads through a shared HTTP(S) proxy. Source requests
         stay direct unless you explicitly select all requests below.
@@ -578,7 +574,7 @@ export function ProxySettings({
         Proxied downloads fail closed: if the proxy is unavailable, Mangarr does not retry that
         request directly. The all-requests mode below overrides the content toggle for that source.
       </p>
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -588,8 +584,7 @@ export function SourceRequestProxySettings({ form, set }: {
   set: (key: string) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void;
 }) {
   return (
-    <div className="settings-section">
-      <h3>Source request proxies</h3>
+    <SettingsSection title="Source request proxies">
       <p className="section-hint">
         MangaFire and WeebCentral can use a separate proxy for all source requests: search,
         frontend and scripts, signing, chapters, page manifests, and images. Existing content
@@ -628,7 +623,7 @@ export function SourceRequestProxySettings({ form, set }: {
         is missing or unavailable. Saving changes affects new requests and jobs; an active
         download keeps its original route. Disabled sources retain their settings.
       </p>
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -753,8 +748,7 @@ function KavitaSettings({
   };
 
   return (
-    <div className="settings-section">
-      <h3>Connect — Kavita</h3>
+    <SettingsSection title="Connect — Kavita">
       <p className="section-hint">
         Trigger a Kavita scan after chapters are imported so new downloads appear in the reader
         right away. Create an API key in Kavita under Settings → Account → API Key.
@@ -852,7 +846,7 @@ function KavitaSettings({
         each series in Kavita and scan just that series. Leave it empty to use the folder of the
         matched Kavita library.
       </p>
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -864,8 +858,7 @@ export function ImageOptimizationSettings({ form, setForm }: {
   const change = (key: string) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm({ ...form, [key]: event.target.value });
   return (
-    <div className="settings-section">
-      <h3>Chapter Image Optimization</h3>
+    <SettingsSection title="Chapter Image Optimization">
       <p className="section-hint">
         Original quality is the default. Turn on optimization to reduce storage for new direct
         downloads using lossy compression. Existing files and torrent imports are unchanged.
@@ -914,7 +907,7 @@ export function ImageOptimizationSettings({ form, setForm }: {
         See the logs for skipped pages.
       </p>
       <ImageOptimizationPreview form={form} />
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -971,6 +964,7 @@ export default function Settings() {
   });
 
   const [browsing, setBrowsing] = useState(false);
+  const sections = useSettingsSections();
 
   if (loadError && !saved) return <><Toolbar title="Settings" /><ErrorNotice error={loadError} retry={() => void retryLoad()} /></>;
 
@@ -994,12 +988,15 @@ export default function Settings() {
   return (
     <>
       <Toolbar title="Settings">
+        <button className="btn" type="button" onClick={sections.expandAll}>Expand all</button>
+        <button className="btn" type="button" onClick={sections.collapseAll}>Collapse all</button>
         {dirty && <span role="status">Unsaved changes</span>}
         {save.isSuccess && !dirty && <span style={{ color: "var(--success)", fontSize: 13 }}>Saved</span>}
         <button className="btn primary" onClick={() => save.mutate()} disabled={save.isPending || !dirty}>
           {save.isPending ? "Saving…" : "Save Changes"}
         </button>
       </Toolbar>
+      <SettingsSectionsProvider state={sections.state}>
       <div className="content">
         <ErrorNotice error={loadError} retry={() => void retryLoad()} />
         <ErrorNotice error={save.error} />
@@ -1007,8 +1004,7 @@ export default function Settings() {
         <BrowserSecurity dirty={dirty} />
         <ApiKeys />
 
-        <div className="settings-section">
-          <h3>Media Management</h3>
+        <SettingsSection title="Media Management">
           <p className="section-hint">
             Naming uses {"{series}"}, {"{volume:02d}"} and {"{chapter:04.1f}"} placeholders. Output
             is Komga/Kavita-friendly CBZ.
@@ -1160,15 +1156,14 @@ export default function Settings() {
           <p className="section-hint">
             Applies once a series is finished or cancelled and every monitored chapter is on disk.
           </p>
-        </div>
+        </SettingsSection>
 
         <ImageOptimizationSettings form={form} setForm={setForm} />
 
         <CatalogSettings form={form} setForm={setForm} />
 
         {/* Fork: database maintenance schedule (actions live on the Database page) */}
-        <div className="settings-section">
-          <h3>Database</h3>
+        <SettingsSection title="Database">
           <div className="form-row">
             <label>Scheduled backups</label>
             <Toggle on={(form.backup_enabled ?? "true") === "true"} onChange={setBool("backup_enabled")} label="Scheduled backups" />
@@ -1194,10 +1189,9 @@ export default function Settings() {
             download records that old. Backups, compacting and cleanup are on
             the <a href="/system/database">Database</a> page.
           </p>
-        </div>
+        </SettingsSection>
 
-        <div className="settings-section">
-          <h3>Sources</h3>
+        <SettingsSection title="Sources">
           <p className="section-hint">
             Chapters are grabbed from the highest-priority enabled source that has them — use the
             arrows to reorder.
@@ -1223,7 +1217,7 @@ export default function Settings() {
             </p>
           </div>
           <SourcePriority form={form} setForm={setForm} />
-        </div>
+        </SettingsSection>
 
         <SuwayomiSettings
           form={form}
@@ -1232,27 +1226,10 @@ export default function Settings() {
           savedUrl={saved.suwayomi_url ?? ""}
         />
 
-        {/* Fork (roadmap A-08): folded away until a proxy is in use */}
-        <details
-          className="settings-collapsible"
-          open={
-            Boolean((form.download_proxy_url ?? "").trim()) ||
-            Object.keys(form).some(
-              (key) =>
-                (key.endsWith("_proxy_enabled") && form[key] === "true") ||
-                (key.endsWith("_proxy_mode") && form[key] === "all"),
-            )
-          }
-        >
-          <summary className="section-hint" style={{ cursor: "pointer", margin: "12px 0" }}>
-            Proxy settings (not in use — expand to set one up)
-          </summary>
-          <ProxySettings form={form} setForm={setForm} set={set} />
-          <SourceRequestProxySettings form={form} set={set} />
-        </details>
+        <ProxySettings form={form} setForm={setForm} set={set} />
+        <SourceRequestProxySettings form={form} set={set} />
 
-        <div className="settings-section">
-          <h3>MangaDex Account</h3>
+        <SettingsSection title="MangaDex Account">
           <p className="section-hint">
             Optional but recommended: create a free MangaDex account and a personal API client
             (Settings → API Clients on mangadex.org). Without credentials, MangaDex limits guests
@@ -1279,7 +1256,7 @@ export default function Settings() {
             {text("mangadex_language")}
           </div>
           <MangaDexTest form={form} />
-        </div>
+        </SettingsSection>
 
         {(form.qbittorrent_enabled === "true" || (form.torznab_indexers ?? "[]") !== "[]") ? (
           <TorznabSettings form={form} setForm={setForm} />
@@ -1289,8 +1266,7 @@ export default function Settings() {
           </p>
         )}
 
-        <div className="settings-section">
-          <h3>Download Client — qBittorrent</h3>
+        <SettingsSection title="Download Client — qBittorrent">
           <p className="section-hint">
             Torrent grabs (Nyaa and Torznab releases) are sent to qBittorrent and imported when complete.
             Re-enter the password after changing the URL or username, before testing or saving.
@@ -1358,7 +1334,7 @@ export default function Settings() {
               </span>
             )}
           </div>
-        </div>
+        </SettingsSection>
 
         <KavitaSettings
           form={form}
@@ -1368,8 +1344,7 @@ export default function Settings() {
           savedUrl={saved.kavita_url ?? ""}
         />
 
-        <div className="settings-section">
-          <h3>Connect — Webhook</h3>
+        <SettingsSection title="Connect — Webhook">
           <p className="section-hint">
             Notify a request manager (e.g. NextPanel) whenever chapters are imported, so requests
             flip to Available instantly. Point the URL at NextPanel's
@@ -1399,8 +1374,9 @@ export default function Settings() {
               </span>
             )}
           </div>
-        </div>
+        </SettingsSection>
       </div>
+      </SettingsSectionsProvider>
       {browsing && (
         <FolderBrowser
           onPick={(path) => {

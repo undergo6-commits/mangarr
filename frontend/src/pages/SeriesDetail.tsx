@@ -40,6 +40,7 @@ import { SOURCE_LABELS, sourceLabel } from "../sources";
 import { SeriesSourceHealth } from "./SystemSources";
 import { FixMatchModal, IdentityChip, MatchWarning } from "../components/FixMatch";
 import { CatalogChaptersModal } from "../components/CatalogChapters";
+import { MenuButton } from "../components/Menu";
 
 function InteractiveSearch({
   seriesId,
@@ -1064,6 +1065,7 @@ export default function SeriesDetail() {
   // Fork (Kavita review KR-13)
   const kavitaRescan = useMutation({
     mutationFn: () => api.post<{ detail: string }>(`/series/${seriesId}/kavita-rescan`),
+    onSuccess: () => showWorkNotice("Kavita scan queued. Kavita is asked within about 15 seconds (System → Status shows progress)."),
   });
 
   const confirmVolumes = useMutation({
@@ -1220,6 +1222,7 @@ export default function SeriesDetail() {
     refresh.isPending ? "Refreshing metadata, source links, and chapters…" :
     deleteSeries.isPending ? "Removing series…" :
     toggleMonitor.isPending ? "Updating monitoring…" :
+    kavitaRescan.isPending ? "Asking Kavita to rescan…" :
     series?.refreshing
       ? "Setting up — fetching metadata, linking sources, and syncing chapters…" :
     workNotice;
@@ -1228,6 +1231,7 @@ export default function SeriesDetail() {
     refresh.error,
     scan.error,
     toggleMonitor.error,
+    kavitaRescan.error,
     toggleChapter.error,
     deleteSeries.error,
   ];
@@ -1390,50 +1394,6 @@ export default function SeriesDetail() {
         </button>
         <button
           className="btn"
-          title="Scan this series' folders and match files on disk"
-          onClick={() => scan.mutate()}
-          disabled={scan.isPending}
-        >
-          {scan.isPending ? "Scanning…" : <><Icon name="scan" /> Scan Disk</>}
-        </button>
-        <button
-          className="btn"
-          title={
-            kavitaRescan.isError
-              ? (kavitaRescan.error as Error).message
-              : kavitaRescan.isSuccess
-                ? "Queued; Kavita is asked within about 15 seconds (System → Status shows progress)"
-                : "Ask Kavita to rescan this series now"
-          }
-          onClick={() => kavitaRescan.mutate()}
-          disabled={kavitaRescan.isPending}
-        >
-          <Icon name="refresh" />{" "}
-          {kavitaRescan.isPending ? "Queuing…" : kavitaRescan.isSuccess ? "Kavita scan queued" : kavitaRescan.isError ? "Kavita scan failed" : "Rescan in Kavita"}
-        </button>
-        <button
-          className="btn"
-          title="Browse detected files and manually map unmatched files"
-          onClick={() => setShowFiles(true)}
-        >
-          <Icon name="files" /> Files
-        </button>
-        <button
-          className="btn"
-          title="Preview and apply the configured file naming pattern"
-          onClick={() => setShowRename(true)}
-        >
-          <Icon name="rename" /> Rename
-        </button>
-        <button
-          className="btn"
-          title="Find duplicate or orphaned files that can be cleaned up"
-          onClick={() => setShowCleanup(true)}
-        >
-          <Icon name="cleanup" /> Clean up
-        </button>
-        <button
-          className="btn"
           title={
             missingChapters.length === 0
               ? "Every chapter is already downloaded"
@@ -1454,34 +1414,11 @@ export default function SeriesDetail() {
         </button>
         <button
           className="btn"
-          title="Search direct sources and torrent indexers for this series, including whole-volume packs"
-          onClick={() => setSearch({ title: `${series.title} (all releases)` })}
-        >
-          <Icon name="search" /> Search Releases
-        </button>
-        <button
-          className="btn"
           title="Monitoring mode, source order, scanlation groups, upgrades, and volume merging"
           onClick={() => setShowAutomation(true)}
         >
           <Icon name="settings" /> Automation
         </button>
-        <button
-          className="btn"
-          title="Wrong cover or series? Pick the right MangaUpdates or AniList entry"
-          onClick={() => setShowFixMatch(true)}
-        >
-          <Icon name="link" /> Fix Match
-        </button>
-        {appSettings?.catalog_enabled === "true" && (
-          <button
-            className="btn"
-            title="Compare how each linked source numbers this series' chapters (Mangarr Catalog)"
-            onClick={() => setShowCatalog(true)}
-          >
-            <Icon name="database" /> Chapter sources
-          </button>
-        )}
         <button
           className="btn"
           title={series.monitored ? "Stop automatically grabbing new chapters" : "Automatically grab new chapters"}
@@ -1490,17 +1427,84 @@ export default function SeriesDetail() {
         >
           {series.monitored ? <><Icon name="bookmark" /> Monitored</> : <><Icon name="bookmark-off" /> Unmonitored</>}
         </button>
-        <button
-          className="btn danger"
-          title="Remove this series from Mangarr without deleting files"
-          disabled={deleteSeries.isPending}
-          onClick={() => {
-            if (confirm(`Remove "${series.title}" from library? Files on disk are kept.`))
-              deleteSeries.mutate();
-          }}
-        >
-          <Icon name="close" />
-        </button>
+        <MenuButton
+          label="Files"
+          icon="files"
+          title="Scan, browse, rename, and clean up this series' files"
+          items={[
+            {
+              label: scan.isPending ? "Scanning…" : "Scan Disk",
+              icon: "scan",
+              title: "Scan this series' folders and match files on disk",
+              disabled: scan.isPending,
+              onSelect: () => scan.mutate(),
+            },
+            {
+              label: "Browse files",
+              icon: "files",
+              title: "Browse detected files and manually map unmatched files",
+              onSelect: () => setShowFiles(true),
+            },
+            {
+              label: "Rename",
+              icon: "rename",
+              title: "Preview and apply the configured file naming pattern",
+              onSelect: () => setShowRename(true),
+            },
+            {
+              label: "Clean up",
+              icon: "cleanup",
+              title: "Find duplicate or orphaned files that can be cleaned up",
+              onSelect: () => setShowCleanup(true),
+            },
+            { separator: true },
+            {
+              label: kavitaRescan.isPending ? "Asking Kavita…" : "Rescan in Kavita",
+              icon: "refresh",
+              title: "Ask Kavita to rescan this series now",
+              disabled: kavitaRescan.isPending,
+              onSelect: () => kavitaRescan.mutate(),
+            },
+          ]}
+        />
+        <MenuButton
+          label="More"
+          title="More actions for this series"
+          items={[
+            {
+              label: "Search Releases",
+              icon: "search",
+              title: "Search direct sources and torrent indexers for this series, including whole-volume packs",
+              onSelect: () => setSearch({ title: `${series.title} (all releases)` }),
+            },
+            {
+              label: "Fix Match",
+              icon: "link",
+              title: "Wrong cover or series? Pick the right MangaUpdates or AniList entry",
+              onSelect: () => setShowFixMatch(true),
+            },
+            ...(appSettings?.catalog_enabled === "true"
+              ? [{
+                  label: "Chapter sources",
+                  icon: "database" as const,
+                  title: "Compare how each linked source numbers this series' chapters (Mangarr Catalog)",
+                  onSelect: () => setShowCatalog(true),
+                }]
+              : []),
+            { separator: true },
+            {
+              label: "Remove series",
+              icon: "close",
+              title: "Remove this series from Mangarr without deleting files",
+              danger: true,
+              disabled: deleteSeries.isPending,
+              onSelect: () => {
+                if (confirm(`Remove "${series.title}" from library? Files on disk are kept.`))
+                  deleteSeries.mutate();
+              },
+            },
+          ]}
+        />
       </Toolbar>
       <div className="content">
         {busyNotice && (
