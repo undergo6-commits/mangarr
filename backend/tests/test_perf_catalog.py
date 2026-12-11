@@ -503,3 +503,98 @@ async def test_an_unreadable_saved_bulk_action_is_ignored(tmp_path, monkeypatch)
     (tmp_path / "bulk-job.json").write_text("{not json")
     assert await catalog_bridge.resume_interrupted_job() is None
     assert not (tmp_path / "bulk-job.json").exists()
+
+
+# ---------------------------------- saved chapter lists, pruning saved caches
+
+def _viz(monkeypatch, calls):
+    import httpx
+
+    from mangarr.sources import viz
+    from mangarr.sources.base import ChapterMetadata
+
+    def answer(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text="<html></html>")
+
+    monkeypatch.setattr(viz, "parse_archive", lambda text, url: [
+        ChapterMetadata(source_name="viz", number=1.0, volume=1, title="One"),
+        ChapterMetadata(source_name="viz", number=None, volume=1, title="Extra", kind="extra")])
+    return viz.VizSource(client=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+
+
+async def test_a_restart_reuses_the_saved_chapter_list(monkeypatch):
+    calls: list[str] = []
+    first = _viz(monkeypatch, calls)
+    rows = await first.get_chapter_metadata("/series/x")
+    assert len(calls) == 1
+    restarted = _viz(monkeypatch, calls)  # empty memory cache
+    assert await restarted.get_chapter_metadata("/series/x") == rows
+    assert await restarted.get_volume_map("/series/x") == {1.0: 1}
+    assert len(calls) == 1  # nothing fetched after the "restart"
+
+
+async def test_an_expired_saved_list_is_fetched_again(monkeypatch):
+    from mangarr.sources import saved_metadata, viz
+
+    calls: list[str] = []
+    monkeypatch.setattr(viz, "CACHE_TTL", -1.0)
+    await _viz(monkeypatch, calls).get_chapter_metadata("/series/x")
+    await _viz(monkeypatch, calls).get_chapter_metadata("/series/x")
+    assert len(calls) == 2
+    monkeypatch.setattr(saved_metadata, "PRUNE_AFTER", 0.0)
+    assert saved_metadata.saved_metadata.prune() == 1
+
+
+async def test_a_broken_saved_list_file_never_stops_a_fetch(tmp_path, monkeypatch):
+    from mangarr.sources import saved_metadata
+
+    bad = tmp_path / "not-a-folder"
+    bad.write_text("x")
+    monkeypatch.setattr(saved_metadata, "saved_metadata", saved_metadata.SavedMetadata(bad / "m.db"))
+    calls: list[str] = []
+    assert len(await _viz(monkeypatch, calls).get_chapter_metadata("/series/x")) == 2
+    assert saved_metadata.saved_metadata._off
+
+
+def test_unused_saved_fingerprints_are_pruned(tmp_path):
+    import sqlite3
+
+    from mangarr.library.matcher import SavedSignatures
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)  # a cache from before used_day existed
+    old.execute("CREATE TABLE signatures (path TEXT PRIMARY KEY, ino INTEGER NOT NULL,"
+                " size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, value TEXT)")
+    old.execute("INSERT INTO signatures VALUES ('/a.cbz', 1, 2, 3, NULL)")
+    old.commit()
+    old.close()
+    saved = SavedSignatures(path)
+    assert saved.prune() == 0  # existing entries count as used today
+    f = tmp_path / "b.cbz"
+    f.write_bytes(b"x")
+    saved.put(str(f), f.stat(), [[1, 2]])
+    saved._db().execute("UPDATE signatures SET used_day = used_day - 90 WHERE path = '/a.cbz'")
+    saved._db().execute("UPDATE signatures SET used_day = used_day - 90 WHERE path = ?", (str(f),))
+    assert saved.get(str(f), f.stat())[0]  # a hit marks it used again
+    assert saved.prune() == 1
+    assert saved.get(str(f), f.stat())[0]
+    g = tmp_path / "c.cbz"
+    g.write_bytes(b"y")
+    saved.put(str(g), g.stat(), None)
+    saved._db().execute("UPDATE signatures SET used_day = used_day - 5 WHERE path = ?", (str(f),))
+    assert saved.prune(max_entries=1) == 1  # over the ceiling: least recently used goes
+    assert not saved.get(str(f), f.stat())[0] and saved.get(str(g), g.stat())[0]
+    saved.close()
+
+
+async def test_maintenance_prunes_the_saved_caches(monkeypatch):
+    from mangarr.jobs import maintenance_jobs
+    from mangarr.library import matcher
+    from mangarr.sources import saved_metadata
+
+    pruned = []
+    monkeypatch.setattr(matcher.saved_signatures, "prune", lambda: pruned.append("sig") or 0)
+    monkeypatch.setattr(saved_metadata.saved_metadata, "prune", lambda: pruned.append("lists") or 0)
+    maintenance_jobs._prune_saved_caches()
+    assert pruned == ["sig", "lists"]

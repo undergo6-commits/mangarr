@@ -13,7 +13,6 @@ numbers are never inferred from list position.
 """
 
 import re
-import time
 from collections import defaultdict
 
 import httpx
@@ -22,6 +21,7 @@ import mwparserfromhell
 from .. import USER_AGENT
 from ..util import RateLimiter, rl_request
 from .base import ChapterMetadata, DirectSource, SourceChapter, SourceSeries
+from .saved_metadata import cached_list, remember_list
 
 API_URL = "https://en.wikipedia.org/w/api.php"
 
@@ -311,14 +311,13 @@ class WikipediaSource(DirectSource):
         return _rows_to_volume_map(await self.get_chapter_metadata(external_id))
 
     async def get_chapter_metadata(self, external_id: str) -> list[ChapterMetadata]:
-        cached = self._metadata_cache.get(external_id)
-        if cached and cached[0] > time.monotonic():
-            return list(cached[1])
+        # Fork: memory, then the saved copy on disk (survives a restart)
+        cached = cached_list(self._metadata_cache, self.name, external_id)
+        if cached is not None:
+            return cached
         texts = [await self._fetch_wikitext(page) for page in await self._find_list_pages(external_id)]
         rows = _parse_pages(texts)
-        self._metadata_cache[external_id] = (
-            time.monotonic() + VOLUME_MAP_CACHE_TTL, rows,
-        )
+        remember_list(self._metadata_cache, self.name, external_id, rows, VOLUME_MAP_CACHE_TTL)
         return list(rows)
 
     async def _find_list_pages(self, article_title: str) -> list[str]:

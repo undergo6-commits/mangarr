@@ -146,3 +146,19 @@ async def _scheduled_maintenance(values: dict[str, str]) -> None:
         await cleanup(int(values.get("history_retention_days") or 0))
     except Exception:
         log.exception("scheduled database cleanup failed")
+    # Fork (performance): drop saved file fingerprints and chapter lists
+    # nothing has used for a while
+    try:
+        await asyncio.to_thread(_prune_saved_caches)
+    except Exception:
+        log.exception("pruning saved caches failed")
+
+
+def _prune_saved_caches() -> None:
+    from ..library import matcher
+    from ..sources import saved_metadata
+
+    signatures = matcher.saved_signatures.prune()
+    lists = saved_metadata.saved_metadata.prune()
+    if signatures or lists:
+        log.info("Pruned %d unused saved file fingerprints and %d old chapter lists", signatures, lists)

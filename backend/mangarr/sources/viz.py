@@ -7,7 +7,6 @@ community fallbacks.
 """
 
 import re
-import time
 from urllib.parse import urljoin
 
 import httpx
@@ -16,6 +15,7 @@ from bs4 import BeautifulSoup
 from .. import USER_AGENT
 from ..util import RateLimiter, normalize_title, rl_request
 from .base import ChapterMetadata, DirectSource, SourceChapter, SourceSeries
+from .saved_metadata import cached_list, remember_list
 
 BASE_URL = "https://www.viz.com"
 _CHAPTER_PATH = re.compile(r"^/(?:shonenjump|vizmanga)/chapters/[^/?#]+$")
@@ -104,14 +104,15 @@ class VizSource(DirectSource):
         raise NotImplementedError("viz is metadata-only")
 
     async def get_chapter_metadata(self, external_id: str) -> list[ChapterMetadata]:
-        cached = self._cache.get(external_id)
-        if cached and cached[0] > time.monotonic():
-            return list(cached[1])
+        # Fork: memory, then the saved copy on disk (survives a restart)
+        cached = cached_list(self._cache, self.name, external_id)
+        if cached is not None:
+            return cached
         url = urljoin(BASE_URL, external_id)
         response = await rl_request(self._client, "GET", url, limiter=_limiter)
         response.raise_for_status()
         rows = parse_archive(response.text, url)
-        self._cache[external_id] = (time.monotonic() + CACHE_TTL, rows)
+        remember_list(self._cache, self.name, external_id, rows, CACHE_TTL)
         return list(rows)
 
     async def get_volume_map(self, external_id: str) -> dict[float, int]:
