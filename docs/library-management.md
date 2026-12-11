@@ -21,6 +21,11 @@ it won't re-download what's on disk.
      chapter by hand. With **Chapters only** on, each unmatched file has one
      chapter box, filled in from its name; **Map** adds the chapter if the
      series doesn't have it yet (an excluded chapter is never brought back).
+     **Scan Disk** opens the Unmatched list by itself when it finds any, with
+     every row ticked: untick or correct the ones that are wrong, then
+     **Map N selected** maps them all at once. A row that can't be mapped is
+     skipped with the reason. Only Mangarr's chapter list changes; no file is
+     renamed or moved.
    - **Rename** — preview and apply mangarr's naming convention
      (see [File naming](#file-naming)). Renaming **preserves the original
      format** (a `.cbr` stays `.cbr`), never overwrites an existing file, and

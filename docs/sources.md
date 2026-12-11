@@ -62,7 +62,11 @@ Tachiyomi/Mihon extensions as Mangarr sources.
 - When extension updates are available, a banner offers **Update all**.
   Extensions are not updated automatically.
 - Suwayomi sources are shown by name, for example "Flame Comics (EN) ·
-  Suwayomi", throughout the app.
+  Suwayomi", throughout the app, including the health warnings on
+  **System → Status**.
+- A **Suwayomi** link in the sidebar opens Suwayomi's own web page. If the
+  address Mangarr uses (often a Docker name) doesn't work from your browser,
+  fill in **Web address** under **Settings → Suwayomi**.
 
 Avoid enabling the same site twice (for example FanFox natively and MangaFox
 through Suwayomi): it would be counted as two sources.
@@ -96,6 +100,9 @@ VIZ, then Wikipedia, then MangaPlus, then other sources (MangaDex, …), with
 MangaUpdates last. Normal refreshes fill in missing volumes; changing existing
 assignments goes through the volume preview you confirm. See
 [Library Management](library-management.md#volumes).
+
+VIZ and Wikipedia lists are kept for 24 hours, on disk, so a restart doesn't
+fetch them all again.
 
 ## Which sources may add chapters
 
@@ -140,7 +147,9 @@ successful request resets the count.
 finished and failed, its most common errors, refresh timeouts, and whether it
 is paused or refusing requests. Suwayomi sources also show their extension and
 version, and the top of the page shows whether Suwayomi and its FlareSolverr
-are reachable. Click a source to see the series it failed on.
+are reachable. Click a source to see the series it failed on. **System → Performance** adds
+how many times each source was paused in the last 7 days and for how long,
+and how many requests Mangarr sends to each site.
 
 A source that fails 5 downloads in a row for one series (different chapters,
 nothing finished in between, all in the last 7 days and since the source was

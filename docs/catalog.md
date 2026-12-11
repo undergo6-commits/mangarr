@@ -111,6 +111,14 @@ it). **Undo my choice** clears your decision so the catalog proposes again.
      excluded, not deleted, and can be included again on the series page.
 - **Series list** by status (needs your decision, ready, managed, …) with
   what's open in each, linking to its Chapter sources.
+- **Check again** recounts only the series that changed since the last check;
+  **Recheck everything** recounts all of them. The results are saved, so after
+  a restart the page shows them at once. Everything is recounted once a day
+  and after each Mangarr update.
+- A big step that a restart or update cuts short carries on at the next
+  series when Mangarr starts again. **Fix files** is the exception, because it
+  renames and moves files: it shows how far it got, and you run it again for
+  the rest.
 - **Files on disk** and **Automatic checking** (both below).
 
 **Issues** shows a count of catalog questions with a link to this page.

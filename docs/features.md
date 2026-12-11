@@ -62,6 +62,7 @@ See [Catalog](catalog.md).
 
 - **Status**: health checks for root folders and network shares, disk space, integrations, overdue backups, stuck downloads, Kavita scans waiting or failing, and sources that keep timing out.
 - **Tasks**, **Logs**, **Blocklist** and **Statistics** pages, in the style of Sonarr and Radarr.
+- **Performance**: how long checks and tasks take, chapters released, grabbed, imported and failed per day, week and month, source problems (failures, timeouts, pauses), web requests per site, and how much disk Mangarr's saved data uses. See [Troubleshooting](troubleshooting.md#a-refresh-or-search-takes-a-long-time).
 - **Sources**: per-source downloads OK and failed, common errors, timeouts and refusals, Suwayomi and FlareSolverr status, and the series each source fails on. A source that keeps failing one series is blocked for that series only.
 - **Database**: scheduled and on-demand backups, restore, compacting, integrity checks and cleanup of old history.
 - **Issues**: find ComicInfo metadata problems and apply recommended fixes in bulk.
