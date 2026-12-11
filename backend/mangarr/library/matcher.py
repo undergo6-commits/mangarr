@@ -222,6 +222,11 @@ class SavedSignatures:
             conn.execute("PRAGMA synchronous=NORMAL")  # a lost entry only means one re-read
             conn.execute("CREATE TABLE IF NOT EXISTS signatures (path TEXT PRIMARY KEY, ino INTEGER NOT NULL,"
                          " size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, value TEXT)")
+            # day the entry was last used; maintenance drops ones unused for a while
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(signatures)")}
+            if "used_day" not in columns:
+                conn.execute("ALTER TABLE signatures ADD COLUMN used_day INTEGER NOT NULL DEFAULT 0")
+                conn.execute("UPDATE signatures SET used_day=?", (self._today(),))
             self._conn = conn
         return self._conn
 
@@ -230,6 +235,12 @@ class SavedSignatures:
 
         self._off = True
         logging.getLogger(__name__).warning("saved archive signatures turned off for this run: %s", exc)
+
+    @staticmethod
+    def _today() -> int:
+        import time
+
+        return int(time.time() // 86400)
 
     @staticmethod
     def _version(st: os.stat_result) -> tuple[int, int, int]:
@@ -241,8 +252,12 @@ class SavedSignatures:
             return False, None
         try:
             with self._lock:
-                row = self._db().execute("SELECT ino, size, mtime_ns, value FROM signatures WHERE path=?",
-                                         (path,)).fetchone()
+                db = self._db()
+                row = db.execute("SELECT ino, size, mtime_ns, value, used_day FROM signatures WHERE path=?",
+                                 (path,)).fetchone()
+                today = self._today()
+                if row is not None and row[4] != today and tuple(row[:3]) == self._version(st):
+                    db.execute("UPDATE signatures SET used_day=? WHERE path=?", (today, path))
         except Exception as exc:  # noqa: BLE001
             self._failed(exc)
             return False, None
@@ -257,12 +272,27 @@ class SavedSignatures:
         try:
             with self._lock:
                 self._db().execute(
-                    "INSERT INTO signatures (path, ino, size, mtime_ns, value) VALUES (?, ?, ?, ?, ?)"
+                    "INSERT INTO signatures (path, ino, size, mtime_ns, value, used_day) VALUES (?, ?, ?, ?, ?, ?)"
                     " ON CONFLICT (path) DO UPDATE SET ino=excluded.ino, size=excluded.size,"
-                    " mtime_ns=excluded.mtime_ns, value=excluded.value",
-                    (path, *self._version(st), json.dumps(value) if value is not None else None))
+                    " mtime_ns=excluded.mtime_ns, value=excluded.value, used_day=excluded.used_day",
+                    (path, *self._version(st), json.dumps(value) if value is not None else None,
+                     self._today()))
         except Exception as exc:  # noqa: BLE001
             self._failed(exc)
+
+    def prune(self, unused_days: int = 60) -> int:
+        """Drop entries not used for ``unused_days`` (files deleted, renamed or
+        replaced long ago). Nothing on disk is looked at; a dropped entry that
+        is needed again only costs one re-read."""
+        if self._off:
+            return 0
+        try:
+            with self._lock:
+                return self._db().execute("DELETE FROM signatures WHERE used_day < ?",
+                                          (self._today() - unused_days,)).rowcount
+        except Exception as exc:  # noqa: BLE001
+            self._failed(exc)
+            return 0
 
     def close(self) -> None:
         with self._lock:

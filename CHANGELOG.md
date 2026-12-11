@@ -5,6 +5,14 @@ repository.
 
 ## December 2026
 
+### Performance: saved chapter lists, tidier saved caches
+- Chapter and volume lists from Wikipedia and Viz are kept on disk for their
+  24 hours (`metadata-cache.db` in the data folder), so the first check for
+  new chapters after a restart doesn't fetch them all again. The file can be
+  deleted at any time.
+- The hourly maintenance task now drops saved file fingerprints nothing has
+  used for 60 days, and chapter lists that expired over a week ago.
+
 ### Performance: count web requests per site
 - Mangarr now counts every request it makes to a website (sources,
   MangaUpdates, AniList, Suwayomi, Kavita...), per site and per reason
