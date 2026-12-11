@@ -27,7 +27,17 @@ interface Performance {
   tasks: { id: string; name: string; runs: number; running: boolean; last: number; average: number; longest: number }[];
   requests: { this_hour: RequestWindow; last_hour: RequestWindow | null; since_start: RequestWindow };
   storage: { files: { name: string; label: string; bytes: number }[]; free_bytes: number | null; total_bytes: number | null };
+  activity: Record<"day" | "week" | "month", { grabbed: number; imported: number; failed: number; released: number }>;
+  sources: { source: string; name: string; imported: number; failed: number; calls: number; timeouts: number;
+    pauses: number; paused_minutes: number; paused_now: boolean }[];
 }
+
+const ACTIVITY_ROWS = [
+  ["released", "Released", "Chapters with a release date in that time, from any series Mangarr knows"],
+  ["grabbed", "Grabbed", "Sent to download"],
+  ["imported", "Imported", "Landed in your library"],
+  ["failed", "Failed", "Downloads that failed"],
+] as const;
 
 const WINDOWS = [["this_hour", "This hour"], ["last_hour", "Last hour"], ["since_start", "Since start"]] as const;
 
@@ -70,7 +80,7 @@ export function SystemPerformance() {
       <ErrorNotice error={error} />
       {isLoading || !data ? <Spinner /> : (
         <>
-          <p className="section-hint">Numbers since Mangarr last started, except disk sizes. Updates every 30 seconds.</p>
+          <p className="section-hint">Updates every 30 seconds. Chapters, source problems and disk sizes are saved; the rest counts from when Mangarr last started.</p>
           <div className="stat-tiles">
             <div>
               <span>Last new-chapter check</span>
@@ -93,6 +103,49 @@ export function SystemPerformance() {
               <small>{data.storage.total_bytes == null ? "" : `of ${formatBytes(data.storage.total_bytes)} · saved data ${formatBytes(savedTotal)}`}</small>
             </div>
           </div>
+
+          <section className="settings-section">
+            <h3>Chapters</h3>
+            <table className="data-table">
+              <thead><tr><th></th><th style={{ width: 150 }}>Last 24 hours</th><th style={{ width: 150 }}>Last 7 days</th><th style={{ width: 150 }}>Last 30 days</th></tr></thead>
+              <tbody>
+                {ACTIVITY_ROWS.map(([key, label, hint]) => (
+                  <tr key={key} title={hint}>
+                    <td>{label}</td>
+                    {(["day", "week", "month"] as const).map((w) => (
+                      <td key={w} style={key === "failed" ? warn(data.activity[w][key]) : undefined}>{data.activity[w][key].toLocaleString()}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="section-hint">Grabbed, imported and failed come from History, so they only go back as far as History is kept (Settings).</p>
+          </section>
+
+          <section className="settings-section">
+            <h3>Source problems, last 7 days</h3>
+            {data.sources.length === 0 ? <EmptyState icon="check" title="No source activity recorded yet" /> : (
+              <table className="data-table">
+                <thead><tr>
+                  <th>Source</th><th style={{ width: 100 }}>Imported</th><th style={{ width: 100 }}>Failed</th>
+                  <th style={{ width: 130 }} title="Chapter-list checks that got no answer in time">Timed out</th>
+                  <th style={{ width: 170 }} title="Paused because it kept failing or refusing; Mangarr tries again after the pause">Paused</th>
+                </tr></thead>
+                <tbody>
+                  {data.sources.map((s) => (
+                    <tr key={s.source}>
+                      <td>{s.name}{s.paused_now && <span className="pill orange" style={{ marginLeft: 6 }}>paused now</span>}</td>
+                      <td>{s.imported.toLocaleString()}</td>
+                      <td style={warn(s.failed)}>{s.failed.toLocaleString()}</td>
+                      <td style={warn(s.timeouts)}>{s.calls ? `${s.timeouts.toLocaleString()} of ${s.calls.toLocaleString()}` : "—"}</td>
+                      <td style={warn(s.pauses)}>{s.pauses ? `${s.pauses}× · ${took(s.paused_minutes * 60)}` : "0"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <p className="section-hint">Saved, so these survive a restart. Sources with the most trouble are listed first.</p>
+          </section>
 
           <section className="settings-section">
             <h3>Web requests by site</h3>

@@ -10,7 +10,12 @@ repository.
   new-chapter check and Catalog check took, how long each task takes (last
   20 runs), web requests per site (this hour, last hour, since start; how
   often a site said to slow down or failed), and how much disk the saved
-  data uses next to the free space. Read-only; numbers reset on restart.
+  data uses next to the free space.
+- It also shows chapters released, grabbed, imported and failed in the last
+  24 hours, 7 days and 30 days, and per source over 7 days: imports,
+  failures, timeouts and how often and how long it was paused for failing
+  or refusing. Pauses are now saved (`source_pauses` table, kept 90 days),
+  so these survive a restart; request counts and task times start over.
 
 ### Performance: saved chapter lists, tidier saved caches
 - Chapter and volume lists from Wikipedia and Viz are kept on disk for their
