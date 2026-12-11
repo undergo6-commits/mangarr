@@ -5,6 +5,17 @@ repository.
 
 ## December 2026
 
+### Performance: count web requests per site
+- Mangarr now counts every request it makes to a website (sources,
+  MangaUpdates, AniList, Suwayomi, Kavita...), per site and per reason
+  (new-chapter check, downloads, a page or button, each task). Once an hour
+  the log shows a summary: requests, how many asked for the same address
+  again, rate-limit answers, errors and average time. **System → Tasks**
+  lists it as "Log web request counts per site"; `GET /api/v1/system/requests`
+  shows the current hour and the totals since start.
+- Measurement only: nothing about the requests changes, and only site names
+  are kept (never addresses or keys).
+
 ### Catalog bulk actions continue after a restart
 - A Catalog bulk action (agree, split, control, leftovers, link files) that
   a restart or update cuts short now carries on at the next series when

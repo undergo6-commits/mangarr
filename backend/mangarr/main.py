@@ -90,6 +90,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Mangarr", version=__version__, lifespan=lifespan)
 app.middleware("http")(access_boundary)
+# Fork (PERF-06): count outgoing web requests per site and reason
+from . import request_stats  # noqa: E402
+
+request_stats.install()
+app.middleware("http")(request_stats.label_page_requests)
 
 api = FastAPI(dependencies=[Depends(require_api_access)])
 api.include_router(series.router)
