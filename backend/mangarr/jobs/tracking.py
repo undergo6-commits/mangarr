@@ -37,6 +37,7 @@ TASK_NAMES = {
     "chapter_repair": "Find missing whole chapters named by files on disk",
     "library_rename": "Preview renames for the whole library",
     "identity_check": "Check series identities (MangaBaka, Kavita)",
+    "request_stats": "Log web request counts per site",
     "check_recent_week": "Check for new chapters: series released in the last week",
     "check_recent_month": "Check for new chapters: series released in the last month",
     "check_recent_year": "Check for new chapters: series released in the last year",
@@ -104,6 +105,9 @@ def start_manual(task_id: str) -> bool:
     run.error = ""
 
     async def wrapper() -> None:
+        from ..request_stats import purpose
+
+        purpose.set(task_id)  # fork: its web requests count under the task (request_stats)
         try:
             await _manual[task_id]()
         except Exception as exc:

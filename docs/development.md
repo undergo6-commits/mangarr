@@ -66,6 +66,12 @@ Each line reports the median time, queries to mangarr.db, catalog.db opens and
 versions on the same machine, not real-library timings; the counts are the
 same everywhere.
 
+Outgoing web requests are counted in the running app (`request_stats.py`):
+once an hour the log gets a "Source requests, last 60 min" summary with one
+line per site, and `GET /api/v1/system/requests` returns the current hour and
+the totals since start. Use these before changing how often sources are
+asked for chapters.
+
 ## Backend dependency lock
 
 `backend/requirements.txt` is the pinned dependency lock file for the backend, which also pins the build backend.
