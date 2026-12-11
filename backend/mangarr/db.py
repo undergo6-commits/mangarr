@@ -134,6 +134,33 @@ WHERE provider_title = ''
 """
 
 
+# Fork (performance): indexes for lookups that read a whole table before.
+# Found by running EXPLAIN QUERY PLAN on every statement the test suite
+# issues; each one serves frequent or per-series queries (the download queue
+# every 10 s, the Wanted page, a series' history, downloads and issues).
+# Only adds indexes: no data changes; building them once takes seconds.
+# (index, table, columns, partial-index condition or "")
+_INDEXES = [
+    # download queue: kind + status (process_direct_queue, queue page)
+    ("ix_downloads_kind_status", "downloads", "kind, status", ""),
+    # status alone, with age (stalled / recent failures)
+    ("ix_downloads_status_updated", "downloads", "status, updated_at", ""),
+    # one series' downloads (in flight, failed, by source)
+    ("ix_downloads_series_status", "downloads", "series_id, status", ""),
+    ("ix_history_series", "history", "series_id, id", ""),
+    ("ix_history_chapter", "history", "chapter_id", ""),
+    ("ix_history_event_created", "history", "event, created_at", ""),
+    # hourly cleanup of old history
+    ("ix_history_created", "history", "created_at", ""),
+    ("ix_library_issues_series", "library_issues", "series_id", ""),
+    ("ix_library_issues_chapter", "library_issues", "chapter_id", ""),
+    # recent-release checks
+    ("ix_chapters_released_at", "chapters", "released_at", ""),
+    # Wanted page (polled every 15 s): only wanted chapters are in the index
+    ("ix_chapters_wanted", "chapters", "series_id", "monitored = 1 AND downloaded = 0 AND excluded = 0"),
+]
+
+
 async def init_db() -> None:
     from . import models  # noqa: F401 — register mappings
 
@@ -163,3 +190,11 @@ async def init_db() -> None:
         await conn.exec_driver_sql(
             "CREATE INDEX IF NOT EXISTS ix_downloads_chapter_id ON downloads (chapter_id, id)"
         )
+        for name, table, columns, where in _INDEXES:
+            # a very old database may not have every column yet: skip, never fail startup
+            info = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
+            have = {row[1] for row in info.fetchall()}
+            if all(c.strip() in have for c in columns.split(",")):
+                await conn.exec_driver_sql(
+                    f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})"
+                    + (f" WHERE {where}" if where else ""))

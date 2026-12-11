@@ -45,6 +45,13 @@ async def start() -> None:
     # stranded in a state the queue worker never picks up
     await recover_interrupted_downloads()
     await resume_pending_deletions()
+    # Fork: pick up a Catalog bulk action a restart cut short
+    try:
+        from .. import catalog_bridge
+
+        await catalog_bridge.resume_interrupted_job()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not resume catalog bulk action: %s", exc)
 
     scheduler.add_job(
         resume_pending_deletions, "interval", minutes=1,
@@ -118,6 +125,15 @@ async def start() -> None:
     from .tasks import RECENT_WINDOWS, recent_check
     for task_id in RECENT_WINDOWS:
         tracking.register_manual(task_id, recent_check(task_id))
+    # Fork (PERF-06): count each job's web requests under its name, and log
+    # a summary of them once an hour (request_stats)
+    from .. import request_stats
+    scheduler.add_job(
+        request_stats.log_and_reset_hour, "interval", hours=1,
+        id="request_stats", max_instances=1, coalesce=True,
+    )
+    for job in scheduler.get_jobs():
+        job.modify(func=request_stats.labelled(job.id, job.func))
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
 

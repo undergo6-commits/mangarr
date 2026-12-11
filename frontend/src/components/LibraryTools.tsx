@@ -700,27 +700,128 @@ function RangeMapper({ onMap }: { onMap: (from: number, to: number) => void }) {
   );
 }
 
-/** Fork: one chapter-number box for chapters-only libraries, pre-filled
- *  with the number read from the file name. */
-function NumberMapper({ initial, onMap, busy }: { initial: number | null; onMap: (n: number) => void; busy: boolean }) {
-  const [value, setValue] = useState(initial != null ? String(initial) : "");
-  const valid = value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
+/** Fork: the Unmatched list for chapters-only libraries. Every row starts
+ *  ticked with the number read from its file name; untick the wrong ones (or
+ *  fix their number) and map the rest in one go. Mapping only changes
+ *  Mangarr's chapter list; no file on disk is touched. */
+function UnmatchedNumberList({ seriesId, files, onMapped }: {
+  seriesId: number;
+  files: SeriesFile[];
+  onMapped: () => void;
+}) {
+  const [numbers, setNumbers] = useState<Record<string, string>>({});
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [seen, setSeen] = useState<Set<string>>(new Set());
+  // pre-tick rows the first time they appear, when the name gave a number
+  useEffect(() => {
+    const fresh = files.filter((f) => !seen.has(f.path));
+    if (fresh.length === 0) return;
+    setSeen((prev) => new Set([...prev, ...fresh.map((f) => f.path)]));
+    setNumbers((prev) => {
+      const next = { ...prev };
+      for (const f of fresh) next[f.path] = f.chapter_number != null ? String(f.chapter_number) : "";
+      return next;
+    });
+    setTicked((prev) => {
+      const next = new Set(prev);
+      for (const f of fresh) if (f.chapter_number != null && f.chapter_number >= 0) next.add(f.path);
+      return next;
+    });
+  }, [files, seen]);
+
+  const valid = (path: string) => {
+    const value = (numbers[path] ?? "").trim();
+    return value !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
+  };
+  const paths = files.map((f) => f.path);
+  const selected = paths.filter((p) => ticked.has(p));
+  const ready = selected.filter(valid);
+  const allTicked = paths.length > 0 && selected.length === paths.length;
+  const someTicked = selected.length > 0 && !allTicked;
+
+  const map = useMutation({
+    mutationFn: (items: { file_path: string; number: number }[]) =>
+      api.post<{ mapped: number; skipped: { file_path: string; reason: string }[] }>(
+        `/series/${seriesId}/files/map-numbers`, { items }),
+    onSuccess: onMapped,
+  });
+
+  const toggle = (path: string) =>
+    setTicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path); else next.add(path);
+      return next;
+    });
+  const nameOf = (path: string) => files.find((f) => f.path === path)?.name ?? path.split(/[\\/]/).pop();
+
   return (
-    <div className="range-mapper">
-      <span>Ch.</span>
-      <input
-        type="number"
-        step="any"
-        min={0}
-        placeholder="number"
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && valid) onMap(Number(value)); }}
-      />
-      <button className="btn sm" disabled={!valid || busy} onClick={() => valid && onMap(Number(value))}>
-        Map
-      </button>
-    </div>
+    <>
+      <div className="issue-bulk-actions">
+        <label className="chapter-select-all-label">
+          <input
+            type="checkbox"
+            aria-label="Select all unmatched files"
+            checked={allTicked}
+            ref={(el) => { if (el) el.indeterminate = someTicked; }}
+            onChange={() => setTicked(allTicked ? new Set() : new Set(paths))}
+          />
+          <span>Select all</span>
+        </label>
+        <span>{selected.length} selected</span>
+        <button
+          className="btn primary"
+          disabled={ready.length === 0 || map.isPending}
+          onClick={() => map.mutate(ready.map((p) => ({ file_path: p, number: Number(numbers[p]) })))}
+        >
+          {map.isPending ? `Mapping ${ready.length}…` : `Map ${ready.length} selected`}
+        </button>
+        {selected.length > ready.length && (
+          <span className="hint">{selected.length - ready.length} ticked without a chapter number</span>
+        )}
+      </div>
+      <ErrorNotice error={map.error} />
+      {map.data && (
+        <div className="scan-banner">
+          <strong>Mapped {map.data.mapped} file{map.data.mapped === 1 ? "" : "s"}.</strong>
+          {map.data.skipped.map((s) => (
+            <div key={s.file_path} className="health-help">{nameOf(s.file_path)}: {s.reason}</div>
+          ))}
+        </div>
+      )}
+      <table className="data-table">
+        <tbody>
+          {files.map((f) => (
+            <tr key={f.path} className={ticked.has(f.path) ? "selected" : undefined}>
+              <td style={{ width: 32 }}>
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${f.name}`}
+                  checked={ticked.has(f.path)}
+                  onChange={() => toggle(f.path)}
+                />
+              </td>
+              <td>{f.name}</td>
+              <td style={{ width: 150 }}>
+                <div className="range-mapper">
+                  <span>Ch.</span>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    placeholder="number"
+                    value={numbers[f.path] ?? ""}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setNumbers((prev) => ({ ...prev, [f.path]: value }));
+                    }}
+                  />
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
   );
 }
 
@@ -757,15 +858,6 @@ export function FilesModal({
     queryFn: () => api.get<Record<string, string>>("/settings"),
   });
   const chaptersOnly = settings?.chapters_only === "true";
-  const mapNumber = useMutation({
-    mutationFn: (args: { file_path: string; number: number }) =>
-      api.post(`/series/${seriesId}/files/map-number`, args),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["series-files", seriesId] });
-      onChanged();
-    },
-  });
-
   const mapRange = useMutation({
     mutationFn: (args: { file_path: string; from_number: number; to_number: number }) =>
       api.post(`/series/${seriesId}/files/map-range`, args),
@@ -797,29 +889,30 @@ export function FilesModal({
               <h4 className="files-heading">Unmatched ({unmatched.length})</h4>
               <p className="section-hint">
                 {chaptersOnly
-                  ? "These files couldn't be matched automatically. Check the chapter number and click Map. A chapter the series doesn't have yet is added."
+                  ? "These files couldn't be matched automatically. Each is ticked with the chapter number read from its name: untick or fix any that are wrong, then map the rest. A chapter the series doesn't have yet is added. Files on disk are not changed."
                   : "These files couldn't be matched automatically. Map one to a chapter if it belongs."}
               </p>
-              <ErrorNotice error={map.error || mapRange.error || mapNumber.error} />
+              {chaptersOnly ? (
+                <UnmatchedNumberList
+                  seriesId={seriesId}
+                  files={unmatched}
+                  onMapped={() => {
+                    queryClient.invalidateQueries({ queryKey: ["series-files", seriesId] });
+                    onChanged();
+                  }}
+                />
+              ) : (<>
+              <ErrorNotice error={map.error || mapRange.error} />
               <table className="data-table">
                 <tbody>
                   {unmatched.map((f) => (
                     <tr key={f.path}>
                       <td>
                         {f.name}
-                        {f.volume_number != null && !chaptersOnly && (
+                        {f.volume_number != null && (
                           <span className="tag">vol {f.volume_number}</span>
                         )}
                       </td>
-                      {chaptersOnly ? (
-                        <td style={{ width: 230 }}>
-                          <NumberMapper
-                            initial={f.chapter_number}
-                            busy={mapNumber.isPending}
-                            onMap={(number) => mapNumber.mutate({ file_path: f.path, number })}
-                          />
-                        </td>
-                      ) : (<>
                       <td style={{ width: 180 }}>
                         <select
                           defaultValue=""
@@ -843,11 +936,11 @@ export function FilesModal({
                           }
                         />
                       </td>
-                      </>)}
                     </tr>
                   ))}
                 </tbody>
               </table>
+              </>)}
             </>
           )}
           <h4 className="files-heading">Matched ({matched.length})</h4>

@@ -2,7 +2,7 @@
 // library is, the big steps in one go (each with a preview), and the series
 // that still need you. Per-series questions stay in each series' Chapter
 // sources. Only "Fix files that don't match" touches files on disk, after a preview.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -47,6 +47,8 @@ interface Job {
 
 interface Overview {
   computing: boolean;
+  revision: number; // goes up whenever any row changes
+  from_disk: boolean; // the overview saved before a restart, until the first check
   computed_at: string | null;
   error: string;
   totals: {
@@ -66,6 +68,8 @@ interface Overview {
   job: Job;
   collection: { running: boolean; done: number; total: number };
 }
+
+type OverviewSummary = Omit<Overview, "series">;
 
 const STATE_LABEL: Record<State, string> = {
   ready: "Ready",
@@ -99,15 +103,33 @@ type Step = "agree" | "split" | "control" | "leftovers" | null;
 
 export default function Catalog() {
   const queryClient = useQueryClient();
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["catalog-overview"],
-    queryFn: () => api.get<Overview>("/catalog/overview"),
+  // Fork: progress is polled from the small summary (no series rows); the
+  // full list (hundreds of KB) is fetched again only when a row changed.
+  const status = useQuery({
+    queryKey: ["catalog-overview", "summary"],
+    queryFn: () => api.get<OverviewSummary>("/catalog/overview?summary=true"),
     refetchInterval: (query) =>
       query.state.data?.computing || query.state.data?.job.running || query.state.data?.collection.running
         ? 3000 : 60000,
   });
+  const full = useQuery({
+    queryKey: ["catalog-overview", "full"],
+    queryFn: () => api.get<Overview>("/catalog/overview"),
+  });
+  const { isLoading, error } = full;
+  const live = status.data;
+  const stale = !!live && !!full.data && !full.isFetching
+    && (live.revision > full.data.revision || (full.data.computing && !live.computing));
+  useEffect(() => {
+    if (stale) queryClient.invalidateQueries({ queryKey: ["catalog-overview", "full"], exact: true });
+  }, [stale, queryClient]);
+  // rows and totals from the full list; progress from the latest poll
+  const data = full.data && live
+    ? { ...full.data, computing: live.computing, job: live.job, collection: live.collection, error: live.error }
+    : full.data;
   const refresh = useMutation({
-    mutationFn: () => api.post<Overview>("/catalog/overview/refresh"),
+    // fork: "Check again" recounts the series that changed; full recounts all
+    mutationFn: (full: boolean) => api.post<Overview>(`/catalog/overview/refresh${full ? "?full=true" : ""}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["catalog-overview"] }),
   });
   const bulk = useMutation({
@@ -206,8 +228,13 @@ export default function Catalog() {
   return (
     <>
       <Toolbar title="Catalog">
-        <button className="btn" disabled={refresh.isPending || data?.computing} onClick={() => refresh.mutate()}>
+        <button className="btn" disabled={refresh.isPending || data?.computing} onClick={() => refresh.mutate(false)}
+          title="Recount the series that changed since the last check">
           <Icon name="refresh" /> {data?.computing ? "Checking…" : "Check again"}
+        </button>
+        <button className="btn" disabled={refresh.isPending || data?.computing} onClick={() => refresh.mutate(true)}
+          title="Recount every series, changed or not (slower)">
+          Recheck everything
         </button>
       </Toolbar>
       <div className="content">

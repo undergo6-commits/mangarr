@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { SettingsSection } from "./SettingsSection";
 import type { Settings as SettingsType, SuwayomiExtension, SuwayomiSource, SuwayomiStatus, SuwayomiUpdates } from "../api/types";
 import { ErrorNotice, Spinner, Toggle } from "./common";
 import { Icon } from "./Icon";
@@ -18,6 +19,27 @@ export function useSuwayomiLabels() {
   });
   if (data) Object.assign(SOURCE_LABELS, data);
   return data;
+}
+
+/** Address the browser should open for Suwayomi's own web UI. Uses the
+ * "Suwayomi web address" setting when set; otherwise the connection URL, with
+ * a docker service name or localhost swapped for the host Mangarr is opened on
+ * (they run on the same machine, just different ports). */
+export function suwayomiWebUrl(settings: SettingsType | undefined): string | null {
+  if (!settings || settings.suwayomi_enabled !== "true") return null;
+  const explicit = (settings.suwayomi_web_url ?? "").trim();
+  if (explicit) return explicit;
+  const raw = (settings.suwayomi_url ?? "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    const host = u.hostname;
+    const reachable = host.includes(".") || host.includes(":") || host.startsWith("[");
+    if (!reachable || host === "localhost" || host.startsWith("127.")) u.hostname = window.location.hostname;
+    return u.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function SuwayomiUpdateBanner() {
@@ -69,8 +91,7 @@ export function SuwayomiSettings({
     mutationFn: () => api.get<SuwayomiStatus>(`/suwayomi/status?url=${encodeURIComponent(url)}`),
   });
   return (
-    <div className="settings-section">
-      <h3>Suwayomi (extension sources)</h3>
+    <SettingsSection title="Suwayomi (extension sources)">
       <p className="section-hint">
         A headless Suwayomi server runs Tachiyomi/Mihon extensions. Each Suwayomi source you pick below
         becomes a Mangarr source in the priority list above, and downloads go through Suwayomi
@@ -88,6 +109,16 @@ export function SuwayomiSettings({
           {test.isPending ? "Testing…" : "Test"}
         </button>
       </div>
+      <div className="form-row">
+        <label>Web address (optional)</label>
+        <input type="text" value={form.suwayomi_web_url ?? ""}
+          placeholder={suwayomiWebUrl({ ...form, suwayomi_enabled: "true", suwayomi_web_url: "" }) ?? "http://192.168.1.250:4567"}
+          onChange={(e) => setForm({ ...form, suwayomi_web_url: e.target.value })} />
+      </div>
+      <p className="section-hint">
+        Opened by the <strong>Suwayomi</strong> link in the sidebar. Leave blank to use the URL above
+        (a docker name like <code>suwayomi</code> is swapped for this server's address).
+      </p>
       {test.data && (
         test.data.reachable
           ? <p className="section-hint" style={{ color: "var(--success)" }}>Connected: {test.data.version}</p>
@@ -97,7 +128,7 @@ export function SuwayomiSettings({
       {savedEnabled && savedUrl ? <SuwayomiManager /> : (
         <p className="section-hint">Turn it on, set the URL and click <strong>Save Changes</strong> to manage extensions and sources here.</p>
       )}
-    </div>
+    </SettingsSection>
   );
 }
 

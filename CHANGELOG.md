@@ -5,6 +5,97 @@ repository.
 
 ## December 2026
 
+### System → Performance
+- A new **Performance** tab under System shows how long the last
+  new-chapter check and Catalog check took, how long each task takes (last
+  20 runs), web requests per site (this hour, last hour, since start; how
+  often a site said to slow down or failed), and how much disk the saved
+  data uses next to the free space.
+- It also shows chapters released, grabbed, imported and failed in the last
+  24 hours, 7 days and 30 days, and per source over 7 days: imports,
+  failures, timeouts and how often and how long it was paused for failing
+  or refusing. Pauses are now saved (`source_pauses` table, kept 90 days),
+  so these survive a restart; request counts and task times start over.
+
+### Performance: saved chapter lists, tidier saved caches
+- Chapter and volume lists from Wikipedia and Viz are kept on disk for their
+  24 hours (`metadata-cache.db` in the data folder), so the first check for
+  new chapters after a restart doesn't fetch them all again (about 5 MB for
+  500 series). The file can be deleted at any time.
+- The hourly maintenance task now drops saved file fingerprints nothing has
+  used for 60 days, and chapter lists that expired over a week ago. Saved
+  fingerprints (about 1 KB per chapter file) are capped at 200,000 files,
+  roughly 200 MB, dropping the least recently used first.
+
+### Performance: count web requests per site
+- Mangarr now counts every request it makes to a website (sources,
+  MangaUpdates, AniList, Suwayomi, Kavita...), per site and per reason
+  (new-chapter check, downloads, a page or button, each task). Once an hour
+  the log shows a summary: requests, how many asked for the same address
+  again, rate-limit answers, errors and average time. **System → Tasks**
+  lists it as "Log web request counts per site"; `GET /api/v1/system/requests`
+  shows the current hour and the totals since start.
+- Measurement only: nothing about the requests changes, and only site names
+  are kept (never addresses or keys).
+
+### Catalog bulk actions continue after a restart
+- A Catalog bulk action (agree, split, control, leftovers, link files) that
+  a restart or update cuts short now carries on at the next series when
+  Mangarr starts again; series it already finished aren't redone. Its
+  progress is kept in `catalog/bulk-job.json` while it runs.
+- **Fix files** is the exception, because it renames and moves files: after
+  a restart it shows how far it got and you run it again for the rest.
+
+### Performance: database indexes
+- Indexes for the lookups that read a whole table before: the download
+  queue (checked every 10 seconds), the Wanted page, and one series'
+  history, downloads and issues. They're created on the first start after
+  updating and change no data.
+
+### Performance: saved file fingerprints
+- The page fingerprints used by the download duplicate check are saved in
+  `archive-cache.db` in the data folder, so the first download after a
+  restart doesn't re-open every other chapter file in the series. A file
+  that changed is read again; the cache can be deleted at any time.
+
+### Performance: Catalog checks only redo what changed
+- The Catalog page's results are saved, so after a restart they show at
+  once, and **Check again** only recounts series that changed since the last
+  check (about 9 times faster when little changed). **Recheck everything**
+  recounts every series.
+- catalog.db keeps a change counter per series (updated automatically by
+  the database on every change, including fixes run by hand). Everything is
+  recounted once a day and after each update of Mangarr.
+
+### Performance: fewer file lookups per download
+- Before saving a download, Mangarr checks it isn't a copy of another
+  chapter in the series. That check now makes one file lookup per chapter
+  instead of about five, which matters most on network shares (SMB).
+
+### Performance: faster Catalog recounts
+- After a bulk action on the Catalog page, only the series it touched are
+  recounted, not the whole library. **Check again** still recounts
+  everything.
+- The whole-library check does less repeated work (about 20% faster on a
+  1,000-series test library).
+
+### Performance: less wasted Catalog work
+- Answering a question on the Catalog page recalculates only that series'
+  row instead of reading the whole library first (about 85 times faster on a
+  1,000-series test library).
+- A full Catalog check opens catalog.db once instead of three or more times
+  per series.
+- While a job runs, the Catalog page polls a small progress summary and
+  reloads the series list only when the result changes (0.6 KB instead of
+  about 340 KB every 3 seconds on 1,000 series). Results are unchanged.
+
+### Performance: baseline measurements
+- `scripts/perf_baseline.py` builds a throwaway fake library and times the
+  Catalog overview, one series' row, one series' readiness, the Catalog page's
+  poll size and the download duplicate-page check, with query, catalog.db and
+  file system call counts. Used to compare the performance PRs before and after.
+- The log now says how long each Catalog overview and bulk action took.
+
 ### Mangarr Catalog: confirm automatically (step 5)
 - Settings → Catalog → **Confirm automatically** (off by default): releases at
   least two sites number the same way, and the next chapter on a site whose

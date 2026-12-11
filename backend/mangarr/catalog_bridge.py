@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 
 from .catalog.observations import CACHED, COMPLETE, FAILED, ProviderObs, ReleaseObs, SeriesRef
 
@@ -545,7 +546,9 @@ def is_leftover(series, chapter, known: set[str]) -> bool:
                 and label_from_number(chapter.number) not in known)
 
 
-_overview: dict = {"computing": False, "again": False, "computed_at": None, "series": [], "error": ""}
+# revision: goes up whenever any row changes (the page reloads the list then)
+_overview: dict = {"computing": False, "again": False, "computed_at": None, "series": [], "error": "",
+                   "revision": 0}
 # when each row was last recomputed on its own (after an answer): a full
 # recount that started earlier must not put back what it read before that
 _row_touched: dict[int, float] = {}
@@ -553,21 +556,29 @@ _job: dict = {"running": False, "kind": "", "done": 0, "total": 0, "ok": 0, "ski
 JOB_KINDS = ("agree", "split", "control", "leftovers", "files", "fixfiles")
 
 
-async def _library() -> list[dict]:
-    """Every linked series with what the operational side knows about it."""
+async def _library(series_id: int | None = None, *, series_ids: set[int] | None = None) -> list[dict]:
+    """Every linked series with what the operational side knows about it
+    (``series_id`` / ``series_ids``: just those; fork: it no longer reads
+    the whole library to recompute a few rows)."""
     from sqlalchemy import select
 
     from .db import session_scope
     from .models import Chapter, Series
 
     async with session_scope() as session:
-        series = (await session.execute(
-            select(Series.id, Series.title, Series.catalog_uuid, Series.catalog_controlled, Series.root_folder_id)
-            .where(Series.deletion_pending.is_(False)).where(Series.catalog_uuid.is_not(None))
-            .order_by(Series.title))).all()
-        chapters = (await session.execute(select(
-            Chapter.series_id, Chapter.number, Chapter.downloaded, Chapter.monitored,
-            Chapter.excluded, Chapter.canonical_uuid))).all()
+        series_q = (select(Series.id, Series.title, Series.catalog_uuid, Series.catalog_controlled,
+                           Series.root_folder_id)
+                    .where(Series.deletion_pending.is_(False)).where(Series.catalog_uuid.is_not(None))
+                    .order_by(Series.title))
+        chapters_q = select(Chapter.series_id, Chapter.number, Chapter.downloaded, Chapter.monitored,
+                            Chapter.excluded, Chapter.canonical_uuid)
+        if series_id is not None:
+            series_ids = {series_id}
+        if series_ids is not None:
+            series_q = series_q.where(Series.id.in_(series_ids))
+            chapters_q = chapters_q.where(Chapter.series_id.in_(series_ids))
+        series = (await session.execute(series_q)).all()
+        chapters = (await session.execute(chapters_q)).all() if series else []
     from .catalog.labels import label_from_number
 
     from .catalog.readiness import known_labels
@@ -584,12 +595,18 @@ async def _library() -> list[dict]:
         elif (c.series_id in controlled and c.monitored and not c.excluded and not c.canonical_uuid):
             candidates.setdefault(c.series_id, []).append(label_from_number(c.number) or "?")
     store = get_catalog().store
-    leftovers: dict[int, list[str]] = {}
-    for sid, labels in candidates.items():
-        known = await asyncio.to_thread(known_labels, store, controlled[sid])
-        kept = [label for label in labels if label not in known]
-        if kept:
-            leftovers[sid] = kept
+
+    def find_leftovers() -> dict[int, list[str]]:
+        out: dict[int, list[str]] = {}
+        with store.read():  # one catalog.db connection for every series
+            for sid, labels in candidates.items():
+                known = known_labels(store, controlled[sid])
+                kept = [label for label in labels if label not in known]
+                if kept:
+                    out[sid] = kept
+        return out
+
+    leftovers = await asyncio.to_thread(find_leftovers) if candidates else {}
     return [{"id": s.id, "title": s.title, "uuid": s.catalog_uuid, "controlled": bool(s.catalog_controlled),
              "owned": owned.get(s.id, set()), "leftovers": leftovers.get(s.id, []),
              "has_root": s.root_folder_id is not None} for s in series]
@@ -608,42 +625,158 @@ def apply_root_check(r: dict, has_root: bool) -> dict:
     return r
 
 
-def _readiness_rows(library: list[dict]) -> list[dict]:
+# ------------------------------------------- saved readiness (performance)
+# A series' readiness is recalculated only when something it depends on
+# changed: its catalog.db change counter (kept by triggers, see
+# catalog/store.py), the global counter, the chapters you have, the day
+# (time-based rules: 30-day staleness, 14-day waits) or the code. Results are
+# saved in <data>/catalog/overview.json, so a restart shows the last overview
+# at once and the next check only recalculates what changed.
+
+OVERVIEW_FILE = "overview.json"
+_saved: dict[str, tuple[str, dict]] = {}  # series uuid -> (key, readiness)
+_algorithm: str | None = None
+_loaded = False
+_last_pass = {"calculated": 0}
+
+
+def _algorithm_version() -> str:
+    """Changes whenever the catalog code does (each build recalculates)."""
+    global _algorithm
+    if _algorithm is None:
+        import hashlib
+        from pathlib import Path
+
+        digest = hashlib.sha1()
+        here = Path(__file__).resolve().parent
+        for path in sorted([here / "catalog_bridge.py", *(here / "catalog").glob("*.py")]):
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+        _algorithm = digest.hexdigest()[:16]
+    return _algorithm
+
+
+def _owned_key(owned: set[str]) -> str:
+    import hashlib
+
+    return hashlib.sha1("\n".join(sorted(owned)).encode()).hexdigest()[:16]
+
+
+def _readiness_key(changes: dict[str, int], uuid: str, owned: set[str], day: str) -> str:
+    from .catalog.store import GLOBAL_CHANGES
+
+    return "|".join((_algorithm_version(), day, str(changes.get(GLOBAL_CHANGES, 0)),
+                     str(changes.get(uuid, 0)), _owned_key(owned)))
+
+
+def _overview_path():
+    from .catalog.service import get_catalog
+
+    return get_catalog().store.path.parent / OVERVIEW_FILE
+
+
+def _save_overview() -> None:
+    """Blocking; written to a temp file and renamed, so a crash never leaves
+    half a file. A failure only costs a full recount next time."""
+    import json
+    import os
+
+    try:
+        path = _overview_path()
+        tmp = path.with_suffix(".json.partial")
+        data = {"version": 1, "computed_at": _overview["computed_at"], "series": _overview["series"],
+                "saved": {uuid: [key, r] for uuid, (key, r) in _saved.items()}}
+        tmp.write_text(json.dumps(data, separators=(",", ":")))
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("couldn't save the catalog overview: %s", exc)
+
+
+def _load_overview() -> None:
+    """Once per run: the last saved overview, shown until the first check."""
+    global _loaded
+    if _loaded:
+        return
+    _loaded = True
+    import json
+
+    try:
+        path = _overview_path()
+        if not path.exists():
+            return
+        data = json.loads(path.read_text())
+        if data.get("version") != 1:
+            return
+        _saved.update({uuid: (key, r) for uuid, (key, r) in data.get("saved", {}).items()})
+        if not _overview["series"] and data.get("computed_at"):
+            _overview.update(series=data.get("series", []), computed_at=data["computed_at"], from_disk=True)
+            _overview["revision"] += 1
+    except Exception as exc:  # noqa: BLE001
+        log.warning("couldn't read the saved catalog overview: %s", exc)
+
+
+def _readiness_rows(library: list[dict], *, force: bool = False) -> list[dict]:
+    """Rows for these series. ``force``: recalculate even unchanged ones."""
+    from datetime import datetime, timezone
+
     from .catalog.readiness import readiness
     from .catalog.service import get_catalog
 
     store = get_catalog().store
+    day = datetime.now(timezone.utc).date().isoformat()
     out = []
-    for s in library:
-        try:
-            r = readiness(store, s["uuid"], owned=s["owned"])
-        except Exception as exc:  # noqa: BLE001 — one series never breaks the overview
-            r = {"state": "error", "bulk_ok": False, "reasons": [f"{type(exc).__name__}: {exc}"],
-                 "questions": 0, "put_off": 0, "set_aside": 0, "kinds": {}, "agree": None, "split": None,
-                 "whole": None, "downloadable": 0, "held_parts": 0, "identity": "unknown", "collection": None}
-        r = apply_root_check(dict(r), s.get("has_root", True))
-        out.append({
-            "id": s["id"], "title": s["title"], "controlled": s["controlled"],
-            "leftovers": s["leftovers"], "owned": len(s["owned"]),
-            **{k: r.get(k) for k in ("state", "bulk_ok", "reasons", "questions", "put_off", "set_aside",
-                                     "kinds", "agree", "split", "whole", "downloadable", "held_parts",
-                                     "identity")},
-            "collected": (r.get("collection") or {}).get("outcome"),
-        })
+    calculated = 0
+    with store.read() as conn:  # one catalog.db connection for the whole pass
+        # read before calculating: a change made meanwhile moves the counter
+        # past the saved key, so it is recalculated next time
+        changes = {r[0]: r[1] for r in conn.execute("SELECT series_uuid, seq FROM catalog_changes")}
+        for s in library:
+            key = _readiness_key(changes, s["uuid"], s["owned"], day)
+            saved = _saved.get(s["uuid"])
+            cached = saved[1] if saved and saved[0] == key and not force else None
+            row, r = _readiness_row(store, readiness, s, cached)
+            if cached is None:
+                calculated += 1
+                if r.get("state") != "error":
+                    _saved[s["uuid"]] = (key, r)
+            out.append(row)
+    _last_pass["calculated"] = calculated
     return out
 
 
-async def refresh_overview() -> None:
-    """Recompute readiness for the whole library (background; a minute or
-    two for ~1,000 series). The last result stays visible meanwhile."""
+def _readiness_row(store, readiness, s: dict, cached: dict | None = None) -> tuple[dict, dict]:
+    try:
+        r = cached if cached is not None else readiness(store, s["uuid"], owned=s["owned"])
+    except Exception as exc:  # noqa: BLE001 — one series never breaks the overview
+        r = {"state": "error", "bulk_ok": False, "reasons": [f"{type(exc).__name__}: {exc}"],
+             "questions": 0, "put_off": 0, "set_aside": 0, "kinds": {}, "agree": None, "split": None,
+             "whole": None, "downloadable": 0, "held_parts": 0, "identity": "unknown", "collection": None}
+    raw = r
+    r = apply_root_check(dict(r), s.get("has_root", True))
+    return {
+        "id": s["id"], "title": s["title"], "controlled": s["controlled"],
+        "leftovers": s["leftovers"], "owned": len(s["owned"]),
+        **{k: r.get(k) for k in ("state", "bulk_ok", "reasons", "questions", "put_off", "set_aside",
+                                 "kinds", "agree", "split", "whole", "downloadable", "held_parts",
+                                 "identity")},
+        "collected": (r.get("collection") or {}).get("outcome"),
+    }, raw
+
+
+async def refresh_overview(full: bool = False) -> None:
+    """Recompute readiness for the whole library (background). The last
+    result stays visible meanwhile. Fork: only series that changed are
+    recalculated unless ``full``."""
     from .catalog.store import utcnow
 
     import time
 
+    _load_overview()
     if _overview["computing"]:
         # asked again mid-recount: what it reads may already be out of date,
         # so one more recount follows this one
         _overview["again"] = True
+        _overview["again_full"] = _overview.get("again_full", False) or full
         return
     _overview.update(computing=True, error="")
     try:
@@ -651,12 +784,24 @@ async def refresh_overview() -> None:
             _overview["again"] = False
             started = time.monotonic()
             library = await _library()
-            rows = await asyncio.to_thread(_readiness_rows, library)
+            rows = await asyncio.to_thread(partial(_readiness_rows, library, force=full))
             fresher = {r["id"]: r for r in _overview["series"] if _row_touched.get(r["id"], 0) > started}
             _overview["series"] = [fresher.get(r["id"], r) for r in rows]
             _overview["computed_at"] = utcnow()
+            _overview["from_disk"] = False
+            _overview["revision"] += 1
+            linked = {s["uuid"] for s in library}
+            for uuid in [u for u in _saved if u not in linked]:
+                del _saved[uuid]
+            await asyncio.to_thread(_save_overview)
+            log.info("Catalog overview: %d series (%d recalculated%s) in %.1fs", len(rows),
+                     _last_pass["calculated"], ", full" if full else "", time.monotonic() - started)
+            # Fork: System → Performance
+            _last_pass.update(series=len(rows), seconds=round(time.monotonic() - started, 2),
+                              full=bool(full), at=utcnow())
             if not _overview["again"]:
                 break
+            full = _overview.pop("again_full", False)
     except Exception as exc:  # noqa: BLE001
         log.warning("catalog overview failed: %s", exc)
         _overview["error"] = f"{type(exc).__name__}: {exc}"
@@ -666,29 +811,46 @@ async def refresh_overview() -> None:
 
 async def refresh_row(series_id: int) -> dict | None:
     """Recompute one series' row (after you answer one of its questions)."""
-    library = [s for s in await _library() if s["id"] == series_id]
-    if not library:
-        return None
+    return (await refresh_rows({series_id})).get(series_id)
+
+
+async def refresh_rows(series_ids: set[int]) -> dict[int, dict]:
+    """Recompute just these series' rows (fork: after a bulk action, instead
+    of the whole library). A series no longer linked loses its row."""
     import time
 
-    row = (await asyncio.to_thread(_readiness_rows, library))[0]
-    _row_touched[series_id] = time.monotonic()
+    _load_overview()
+    library = await _library(series_ids=set(series_ids))
+    fresh = ({r["id"]: r for r in await asyncio.to_thread(partial(_readiness_rows, library, force=True))}
+             if library else {})
+    now = time.monotonic()
+    for sid in series_ids:
+        _row_touched[sid] = now
     rows = _overview["series"]
-    for i, existing in enumerate(rows):
-        if existing["id"] == series_id:
-            rows[i] = row
-            break
-    else:
-        rows.append(row)
-    return row
+    kept = []
+    for existing in rows:
+        if existing["id"] in fresh:
+            kept.append(fresh[existing["id"]])
+        elif existing["id"] not in series_ids:
+            kept.append(existing)
+    seen = {r["id"] for r in kept}
+    kept.extend(r for sid, r in fresh.items() if sid not in seen)
+    _overview["series"] = kept
+    _overview["revision"] += 1
+    if _overview["computed_at"] is not None:
+        await asyncio.to_thread(_save_overview)
+    return fresh
 
 
-def start_overview() -> None:
+def start_overview(full: bool = False) -> None:
     if not _overview["computing"]:
-        _spawn(refresh_overview())
+        _spawn(refresh_overview(full))
+    elif full:
+        _overview["again"] = _overview["again_full"] = True
 
 
 def overview() -> dict:
+    _load_overview()
     rows = _overview["series"]
     states: dict[str, int] = {}
     for r in rows:
@@ -707,6 +869,7 @@ def overview() -> dict:
         "leftovers": sum(len(r["leftovers"]) for r in rows),
     }
     return {"computing": _overview["computing"], "computed_at": _overview["computed_at"],
+            "revision": _overview["revision"], "from_disk": bool(_overview.get("from_disk")),
             "error": _overview["error"], "totals": totals, "series": rows,
             "job": job_progress(), "collection": backfill_progress()}
 
@@ -730,10 +893,91 @@ def start_job(kind: str, items: list) -> dict:
     return job_progress()
 
 
-async def _run_job(kind: str, items: list) -> None:
+# Fork: a bulk action is saved to disk as it goes, so a restart part-way
+# through picks it up at the next series instead of silently dropping the rest.
+JOB_FILE = "bulk-job.json"
+# renames/moves files on disk: never restarted on its own, the user runs it again
+_NO_AUTO_RESUME = ("fixfiles",)
+
+
+def _job_path():
+    from .catalog.service import get_catalog
+
+    return get_catalog().store.path.parent / JOB_FILE
+
+
+def _save_job(kind: str, items: list, next_index: int) -> None:
+    """Blocking; temp file + rename. A failure only means no resume."""
+    import json
+    import os
+
     try:
-        for item in items:
+        path = _job_path()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"kind": kind, "items": items, "next": next_index,
+                                   "ok": _job["ok"], "skipped": _job["skipped"]}))
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("could not save catalog bulk action progress: %s", exc)
+
+
+def _clear_job() -> None:
+    try:
+        _job_path().unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("could not clear catalog bulk action progress: %s", exc)
+
+
+async def resume_interrupted_job() -> dict | None:
+    """Called once at startup. Picks up a bulk action a restart cut short,
+    at the first series it hadn't finished; the finished ones are not redone."""
+    import json
+
+    try:
+        path = _job_path()
+        if not path.exists():
+            return None
+        saved = json.loads(path.read_text())
+        kind, items, nxt = saved["kind"], list(saved["items"]), int(saved["next"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Ignoring unreadable saved catalog bulk action: %s", exc)
+        _clear_job()
+        return None
+    if kind not in JOB_KINDS or _job["running"]:
+        _clear_job()
+        return None
+    nxt = max(0, min(nxt, len(items)))
+    skipped = list(saved.get("skipped") or [])
+    ok = int(saved.get("ok") or 0)
+    if nxt >= len(items):
+        _clear_job()
+        return None
+    if kind in _NO_AUTO_RESUME:
+        _job.update(running=False, kind=kind, done=nxt, total=len(items), ok=ok, skipped=skipped,
+                    error=f"Interrupted by a restart after {nxt} of {len(items)} series. "
+                          "Nothing was changed for the rest; run it again to finish them.")
+        log.warning("Catalog bulk action %s was interrupted by a restart after %d of %d series; "
+                    "not restarting it on its own (it changes files)", kind, nxt, len(items))
+        _clear_job()
+        return job_progress()
+    log.info("Resuming catalog bulk action %s after a restart: %d of %d series left",
+             kind, len(items) - nxt, len(items))
+    _job.update(running=True, kind=kind, done=nxt, total=len(items), ok=ok, skipped=skipped, error="")
+    _spawn(_run_job(kind, items, start=nxt))
+    return job_progress()
+
+
+async def _run_job(kind: str, items: list, start: int = 0) -> None:
+    import time
+
+    started = time.monotonic()
+    touched: set[int] = set()
+    try:
+        await asyncio.to_thread(_save_job, kind, items, start)
+        for index in range(start, len(items)):
+            item = items[index]
             sid = item["series_id"] if isinstance(item, dict) else int(item)
+            touched.add(sid)
             try:
                 problem = await {"agree": _bulk_agree, "split": _bulk_split, "control": _bulk_control,
                                  "leftovers": _bulk_leftovers, "files": _bulk_files,
@@ -745,11 +989,29 @@ async def _run_job(kind: str, items: list) -> None:
             else:
                 _job["ok"] += 1
             _job["done"] += 1
+            await asyncio.to_thread(_save_job, kind, items, index + 1)
+        # finished (or failed below): nothing to resume. A shutdown cancels the
+        # task instead, which skips this and leaves the file for next start.
+        await asyncio.to_thread(_clear_job)
     except Exception as exc:  # noqa: BLE001
         _job["error"] = f"{type(exc).__name__}: {exc}"
+        _clear_job()
     finally:
-        _job["running"] = False
-        await refresh_overview()
+        log.info("Catalog bulk action %s: %d of %d done, %d skipped, in %.1fs", kind, _job["ok"],
+                 _job["total"], len(_job["skipped"]), time.monotonic() - started)
+        # Fork: only the series the action touched are recounted (the rest
+        # didn't change); a full recount if there is no overview yet. The job
+        # shows as running until its rows are up to date.
+        try:
+            if _overview["computed_at"] is None or _overview["computing"]:
+                _job["running"] = False
+                await refresh_overview()
+            else:
+                await refresh_rows(touched)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("catalog overview rows after %s failed: %s", kind, exc)
+        finally:
+            _job["running"] = False
 
 
 async def _series_uuid(series_id: int) -> str | None:

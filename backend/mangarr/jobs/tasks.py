@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import catalog_bridge, kavita_sync, notifications, settings_service
 from .. import placeholders as placeholder_store
-from .. import source_report
+from .. import source_health, source_report
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -203,6 +203,7 @@ def _note_download_failure(name: str, exc: BaseException) -> None:
         if not any(_source_cooling_down(n) for n in names):
             log.warning("Suwayomi is failing (%s); pausing all Suwayomi sources for %d min",
                         exc, SOURCE_COOLDOWN_SECONDS // 60)
+            source_health.record_pause("suwayomi", SOURCE_COOLDOWN_SECONDS / 60, "Suwayomi down")
         until = time.monotonic() + SOURCE_COOLDOWN_SECONDS
         for n in names:
             _source_retry_at[n] = until
@@ -251,6 +252,7 @@ def _note_source_failure(name: str, exc: BaseException) -> None:
             # once per cooldown: the series skipped during it log at debug
             log.warning("source %s is failing (%s); skipping it for %d min",
                         name, exc, SOURCE_COOLDOWN_SECONDS // 60)
+            source_health.record_pause(name, SOURCE_COOLDOWN_SECONDS / 60, "failing")
         _source_retry_at[name] = time.monotonic() + SOURCE_COOLDOWN_SECONDS
         return
     status = _refusal_status(exc)
@@ -266,6 +268,7 @@ def _note_source_failure(name: str, exc: BaseException) -> None:
             "If this keeps happening the site is blocking this server: turn it off "
             "in Settings → Sources", name, streak, status, REFUSAL_COOLDOWN_SECONDS // 60,
         )
+        source_health.record_pause(name, REFUSAL_COOLDOWN_SECONDS / 60, f"refusing (HTTP {status})")
     _refusing[name] = (status, streak)
     _source_retry_at[name] = time.monotonic() + REFUSAL_COOLDOWN_SECONDS
 
@@ -580,6 +583,8 @@ _full_check_at: dict[int, float] = {}
 _other_sources_memo: dict[int, tuple[frozenset, frozenset]] = {}
 _folder_scan_at: dict[int, float] = {}
 PASS_STATS = {"series_partial": 0, "series_full": 0, "queries_skipped": 0, "scans_skipped": 0}
+# Fork: the last finished new-chapter check (System → Performance)
+LAST_PASS: dict = {}
 
 
 def _full_check_due(series_id: int) -> bool:
@@ -3327,6 +3332,11 @@ async def monitor_all(released_within_days: int | None = None) -> None:
                 log.exception("monitor pass failed for series %d", series_id)
         finally:
             lock.release()
+    # Fork: System → Performance
+    LAST_PASS.update(
+        series=len(series_ids), seconds=round(time.monotonic() - pass_started, 1),
+        recent_days=released_within_days, at=datetime.now(timezone.utc), **PASS_STATS,
+    )
     log.info(
         "monitor pass%s: %d series in %.0fs; %d checked their preferred source only "
         "(%d source list requests skipped), %d checked every source, %d folder scans skipped",

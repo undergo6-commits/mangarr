@@ -37,6 +37,7 @@ TASK_NAMES = {
     "chapter_repair": "Find missing whole chapters named by files on disk",
     "library_rename": "Preview renames for the whole library",
     "identity_check": "Check series identities (MangaBaka, Kavita)",
+    "request_stats": "Log web request counts per site",
     "check_recent_week": "Check for new chapters: series released in the last week",
     "check_recent_month": "Check for new chapters: series released in the last month",
     "check_recent_year": "Check for new chapters: series released in the last year",
@@ -51,6 +52,18 @@ class TaskRun:
     duration: float | None = None
     error: str = ""
     _started: float = field(default=0.0, repr=False)
+    # fork: recent run times in seconds, newest last (System → Performance)
+    history: list[float] = field(default_factory=list)
+
+    def finished(self) -> None:
+        self.running = False
+        self.finished_at = datetime.now(timezone.utc)
+        self.duration = time.monotonic() - self._started if self._started else None
+        if self.duration is not None:
+            self.history = [*self.history[-(HISTORY - 1):], round(self.duration, 2)]
+
+
+HISTORY = 20
 
 
 runs: dict[str, TaskRun] = {}
@@ -67,9 +80,7 @@ def on_event(event: JobEvent) -> None:
         run.started_at = datetime.now(timezone.utc)
         run._started = time.monotonic()
     elif event.code in (EVENT_JOB_EXECUTED, EVENT_JOB_ERROR):
-        run.running = False
-        run.finished_at = datetime.now(timezone.utc)
-        run.duration = time.monotonic() - run._started if run._started else None
+        run.finished()
         exc = getattr(event, "exception", None) if isinstance(event, JobExecutionEvent) else None
         run.error = f"{type(exc).__name__}: {exc}" if exc else ""
 
@@ -104,15 +115,16 @@ def start_manual(task_id: str) -> bool:
     run.error = ""
 
     async def wrapper() -> None:
+        from ..request_stats import purpose
+
+        purpose.set(task_id)  # fork: its web requests count under the task (request_stats)
         try:
             await _manual[task_id]()
         except Exception as exc:
             log.exception("task %s failed", task_id)
             run.error = f"{type(exc).__name__}: {exc}"
         finally:
-            run.running = False
-            run.finished_at = datetime.now(timezone.utc)
-            run.duration = time.monotonic() - run._started
+            run.finished()
 
     _manual_tasks[task_id] = asyncio.create_task(wrapper(), name=f"task-{task_id}")
     return True

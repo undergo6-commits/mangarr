@@ -23,6 +23,44 @@ BUSY_TIMEOUT_MS = 30_000
 
 # Each step runs once, in order, inside one transaction with the version
 # bump. Never edit a released step: add a new one.
+GLOBAL_CHANGES = "*"
+
+# table -> how to find the series of a row ("{r}" is NEW or OLD)
+_CHANGE_SOURCES = {
+    "catalog_series": "{r}.uuid",
+    "catalog_external_ids": "{r}.series_uuid",
+    "catalog_provider_series": "{r}.series_uuid",
+    "catalog_releases": "(SELECT series_uuid FROM catalog_provider_series WHERE id={r}.provider_series_id)",
+    "catalog_chapters": "{r}.series_uuid",
+    "catalog_mappings": "(SELECT series_uuid FROM catalog_chapters WHERE uuid={r}.chapter_uuid)",
+    "catalog_unresolved": ("(SELECT ps.series_uuid FROM catalog_releases rel JOIN catalog_provider_series ps"
+                           " ON ps.id=rel.provider_series_id WHERE rel.id={r}.release_id)"),
+    "catalog_decisions": "{r}.series_uuid",
+    "catalog_collection": "{r}.series_uuid",
+    "catalog_redirects": "'" + GLOBAL_CHANGES + "'",
+    "catalog_providers": "'" + GLOBAL_CHANGES + "'",
+    # "deferred:<uuid>", "notes:<uuid>" are one series'; other keys (settings) all
+    "meta": ("(CASE WHEN instr({r}.key, ':') > 0 THEN substr({r}.key, instr({r}.key, ':') + 1)"
+             " ELSE '" + GLOBAL_CHANGES + "' END)"),
+}
+
+
+def _change_triggers() -> list[str]:
+    """One line per trigger (the migration runner splits statements at a
+    line ending in ';')."""
+    def bump(expr: str) -> str:
+        return (f"INSERT INTO catalog_changes (series_uuid, seq) SELECT u, 1 FROM (SELECT {expr} AS u)"
+                " WHERE u IS NOT NULL ON CONFLICT (series_uuid) DO UPDATE SET seq=seq+1;")
+
+    out = []
+    for table, expr in _CHANGE_SOURCES.items():
+        for event, rows in (("INSERT", ["NEW"]), ("UPDATE", ["OLD", "NEW"]), ("DELETE", ["OLD"])):
+            body = " ".join(bump(expr.format(r=r)) for r in rows)
+            out.append(f"CREATE TRIGGER tr_changes_{table}_{event.lower()} AFTER {event} ON {table}"
+                       f" BEGIN {body} END;")
+    return out
+
+
 MIGRATIONS: list[str] = [
     # 1: initial schema
     """
@@ -226,6 +264,16 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX ix_catalog_shadow_series ON catalog_shadow (series_uuid);
     """,
+    # 5 (fork, performance): a change counter per series, kept by triggers so
+    # every write path counts (the app, repairs, hand-run fixes). The Catalog
+    # overview recalculates only series whose counter moved; '*' counts
+    # changes that can affect every series (merges, providers, settings).
+    """
+    CREATE TABLE catalog_changes (
+        series_uuid TEXT PRIMARY KEY NOT NULL,
+        seq         INTEGER NOT NULL
+    );
+    """ + "\n".join(_change_triggers()) + "\n",
 ]
 
 
@@ -242,6 +290,9 @@ class CatalogStore:
         self._write_lock = threading.Lock()
         self._ready = False
         self._ready_lock = threading.Lock()
+        # Fork: a read inside another read on the same thread reuses its
+        # connection (see read()).
+        self._local = threading.local()
 
     # ------------------------------------------------------------ plumbing
 
@@ -288,12 +339,23 @@ class CatalogStore:
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
+        """A connection for reading. Fork: a read opened while another read
+        is open on the same thread shares its connection, so a pass over many
+        series (wrapped in one outer read) opens catalog.db once instead of
+        several times per series. Connections are in autocommit mode, so each
+        statement still sees the latest committed data."""
         if not self._ready:
             self.ensure_schema()
+        shared = getattr(self._local, "conn", None)
+        if shared is not None:
+            yield shared
+            return
         conn = self._connect()
+        self._local.conn = conn
         try:
             yield conn
         finally:
+            self._local.conn = None
             conn.close()
 
     @contextmanager

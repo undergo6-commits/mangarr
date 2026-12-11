@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from .db import session_scope
-from .models import SourceHealth
+from .models import SourceHealth, SourcePause
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +57,19 @@ def record(source_name: str, timed_out: bool, series_title: str = "") -> None:
     del events[:-MAX_PENDING]
 
 
+# Fork (System → Performance): pauses waiting to be written, and how long
+# they're kept
+_pauses: list[SourcePause] = []
+PAUSE_RETENTION = timedelta(days=90)
+
+
+def record_pause(source_name: str, minutes: float, reason: str) -> None:
+    """Note that a source was paused (no database access here)."""
+    _pauses.append(SourcePause(source_name=source_name, started_at=utcnow(),
+                               minutes=round(minutes, 1), reason=reason))
+    del _pauses[:-MAX_PENDING]
+
+
 def _apply(row: SourceHealth, event: _Event) -> None:
     started = _aware(row.window_started_at)
     if started is None or event.at - started > WINDOW:
@@ -76,6 +89,7 @@ def _apply(row: SourceHealth, event: _Event) -> None:
 
 async def flush() -> None:
     """Scheduled: write the buffered results."""
+    await _flush_pauses()
     if not _pending:
         return
     batch = {name: events for name, events in _pending.items() if events}
@@ -100,6 +114,26 @@ async def flush() -> None:
             kept[:0] = events
             del kept[:-MAX_PENDING]
         log.exception("could not save source timeout statistics")
+
+
+async def _flush_pauses() -> None:
+    if not _pauses:
+        return
+    batch = list(_pauses)
+    _pauses.clear()
+    try:
+        from sqlalchemy import delete
+
+        async with session_scope() as session:
+            session.add_all(batch)
+            await session.execute(delete(SourcePause).where(
+                SourcePause.started_at < utcnow() - PAUSE_RETENTION))
+            await session.commit()
+    except Exception:
+        _pauses[:0] = [SourcePause(source_name=p.source_name, started_at=p.started_at,
+                                   minutes=p.minutes, reason=p.reason) for p in batch]
+        del _pauses[:-MAX_PENDING]
+        log.exception("could not save source pauses")
 
 
 @dataclass

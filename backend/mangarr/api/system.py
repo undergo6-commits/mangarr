@@ -48,6 +48,14 @@ async def system_status(session: AsyncSession = Depends(get_session)):
     )
 
 
+@router.get("/system/requests")
+async def request_counts():
+    """Fork (PERF-06): outgoing web requests per site, this hour and since start."""
+    from .. import request_stats
+
+    return request_stats.snapshot()
+
+
 @router.get("/wanted", response_model=list[WantedItemOut])
 async def wanted(limit: int = 100, session: AsyncSession = Depends(get_session), offset: int = 0):
     result = await session.execute(

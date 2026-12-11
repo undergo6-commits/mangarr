@@ -11,6 +11,23 @@ Each local image build leaves Docker build cache behind. Check with
 cache per source under its `cache` folder; a source you no longer use can have
 its folder removed.
 
+**System → Performance** shows free space and the size of Mangarr's own saved
+data. Besides the databases, Mangarr keeps a few files to save work after a
+restart, all in the data folder and all safe to delete (they're rebuilt as
+needed):
+
+| File | What | Size |
+|---|---|---|
+| `catalog/overview.json` | Saved Catalog page results | under 1 MB for 1,000 series |
+| `archive-cache.db` | Page fingerprints of chapter files (download duplicate check) | about 1 KB per file, capped at about 200 MB |
+| `metadata-cache.db` | VIZ and Wikipedia lists | about 5 MB for 500 series |
+
+Old entries are removed by the hourly maintenance task.
+
+`catalog/staging/manual/` keeps a MangaBaka dump you imported by hand. On the
+same disk it shares its space with `catalog/mangabaka.sqlite` (a hard link),
+so deleting it frees nothing.
+
 ## A refresh or search takes a long time
 
 Each source call is limited to about 90 seconds, and sources are asked in
@@ -18,6 +35,12 @@ parallel, so one slow source no longer holds up the others. A source that keeps
 timing out is listed as a warning under **System → Status** with a suggestion
 to lower it or turn it off. See
 [Sources](sources.md#timeouts-and-slow-sources).
+
+**System → Performance** shows where the time goes: how long the last
+**Check for new chapters** and each task took, and per site how many requests
+Mangarr sent, how long they took on average, how often a site said to slow
+down, and how often it failed. The log also gets a "Source requests" summary
+every hour.
 
 ## Downloads fail
 
