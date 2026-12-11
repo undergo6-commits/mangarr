@@ -108,3 +108,12 @@ async def test_the_api_shows_the_counts():
         await client.get("https://source.example/a")
     data = await request_counts()
     assert data["since_start"]["sites"][0]["site"] == "source.example"
+
+
+async def test_posts_with_different_bodies_are_not_repeats():
+    async with _client() as client:
+        await client.post("https://api.example/graphql", json={"query": "a"})
+        await client.post("https://api.example/graphql", json={"query": "b"})
+        await client.post("https://api.example/graphql", json={"query": "a"})
+    site = _site(request_stats.snapshot()["this_hour"], "api.example")
+    assert site["requests"] == 3 and site["repeated"] == 1
