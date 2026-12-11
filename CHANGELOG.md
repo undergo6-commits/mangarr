@@ -5,6 +5,14 @@ repository.
 
 ## December 2026
 
+### Catalog bulk actions continue after a restart
+- A Catalog bulk action (agree, split, control, leftovers, link files) that
+  a restart or update cuts short now carries on at the next series when
+  Mangarr starts again; series it already finished aren't redone. Its
+  progress is kept in `catalog/bulk-job.json` while it runs.
+- **Fix files** is the exception, because it renames and moves files: after
+  a restart it shows how far it got and you run it again for the rest.
+
 ### Performance: database indexes
 - Indexes for the lookups that read a whole table before: the download
   queue (checked every 10 seconds), the Wanted page, and one series'

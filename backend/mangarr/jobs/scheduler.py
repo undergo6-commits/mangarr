@@ -45,6 +45,13 @@ async def start() -> None:
     # stranded in a state the queue worker never picks up
     await recover_interrupted_downloads()
     await resume_pending_deletions()
+    # Fork: pick up a Catalog bulk action a restart cut short
+    try:
+        from .. import catalog_bridge
+
+        await catalog_bridge.resume_interrupted_job()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not resume catalog bulk action: %s", exc)
 
     scheduler.add_job(
         resume_pending_deletions, "interval", minutes=1,

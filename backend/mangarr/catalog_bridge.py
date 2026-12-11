@@ -890,13 +890,89 @@ def start_job(kind: str, items: list) -> dict:
     return job_progress()
 
 
-async def _run_job(kind: str, items: list) -> None:
+# Fork: a bulk action is saved to disk as it goes, so a restart part-way
+# through picks it up at the next series instead of silently dropping the rest.
+JOB_FILE = "bulk-job.json"
+# renames/moves files on disk: never restarted on its own, the user runs it again
+_NO_AUTO_RESUME = ("fixfiles",)
+
+
+def _job_path():
+    from .catalog.service import get_catalog
+
+    return get_catalog().store.path.parent / JOB_FILE
+
+
+def _save_job(kind: str, items: list, next_index: int) -> None:
+    """Blocking; temp file + rename. A failure only means no resume."""
+    import json
+    import os
+
+    try:
+        path = _job_path()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"kind": kind, "items": items, "next": next_index,
+                                   "ok": _job["ok"], "skipped": _job["skipped"]}))
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("could not save catalog bulk action progress: %s", exc)
+
+
+def _clear_job() -> None:
+    try:
+        _job_path().unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("could not clear catalog bulk action progress: %s", exc)
+
+
+async def resume_interrupted_job() -> dict | None:
+    """Called once at startup. Picks up a bulk action a restart cut short,
+    at the first series it hadn't finished; the finished ones are not redone."""
+    import json
+
+    try:
+        path = _job_path()
+        if not path.exists():
+            return None
+        saved = json.loads(path.read_text())
+        kind, items, nxt = saved["kind"], list(saved["items"]), int(saved["next"])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Ignoring unreadable saved catalog bulk action: %s", exc)
+        _clear_job()
+        return None
+    if kind not in JOB_KINDS or _job["running"]:
+        _clear_job()
+        return None
+    nxt = max(0, min(nxt, len(items)))
+    skipped = list(saved.get("skipped") or [])
+    ok = int(saved.get("ok") or 0)
+    if nxt >= len(items):
+        _clear_job()
+        return None
+    if kind in _NO_AUTO_RESUME:
+        _job.update(running=False, kind=kind, done=nxt, total=len(items), ok=ok, skipped=skipped,
+                    error=f"Interrupted by a restart after {nxt} of {len(items)} series. "
+                          "Nothing was changed for the rest; run it again to finish them.")
+        log.warning("Catalog bulk action %s was interrupted by a restart after %d of %d series; "
+                    "not restarting it on its own (it changes files)", kind, nxt, len(items))
+        _clear_job()
+        return job_progress()
+    log.info("Resuming catalog bulk action %s after a restart: %d of %d series left",
+             kind, len(items) - nxt, len(items))
+    _job.update(running=True, kind=kind, done=nxt, total=len(items), ok=ok, skipped=skipped, error="")
+    _spawn(_run_job(kind, items, start=nxt))
+    return job_progress()
+
+
+async def _run_job(kind: str, items: list, start: int = 0) -> None:
     import time
 
     started = time.monotonic()
     touched: set[int] = set()
     try:
-        for item in items:
+        await asyncio.to_thread(_save_job, kind, items, start)
+        for index in range(start, len(items)):
+            item = items[index]
             sid = item["series_id"] if isinstance(item, dict) else int(item)
             touched.add(sid)
             try:
@@ -910,8 +986,13 @@ async def _run_job(kind: str, items: list) -> None:
             else:
                 _job["ok"] += 1
             _job["done"] += 1
+            await asyncio.to_thread(_save_job, kind, items, index + 1)
+        # finished (or failed below): nothing to resume. A shutdown cancels the
+        # task instead, which skips this and leaves the file for next start.
+        await asyncio.to_thread(_clear_job)
     except Exception as exc:  # noqa: BLE001
         _job["error"] = f"{type(exc).__name__}: {exc}"
+        _clear_job()
     finally:
         log.info("Catalog bulk action %s: %d of %d done, %d skipped, in %.1fs", kind, _job["ok"],
                  _job["total"], len(_job["skipped"]), time.monotonic() - started)
