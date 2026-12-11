@@ -1058,6 +1058,8 @@ export default function SeriesDetail() {
     onSuccess: (res) => {
       setScanResult(res);
       invalidate();
+      // fork: open the Unmatched list straight away, every file pre-ticked
+      if (res.unmatched.length > 0) setShowFiles(true);
     },
   });
 

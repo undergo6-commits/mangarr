@@ -580,6 +580,22 @@ class FileMapNumberIn(BaseModel):
     number: float
 
 
+class FileMapNumbersIn(BaseModel):
+    """Fork: map several files at once, each to a chapter by number (the
+    ticked rows of the Unmatched list)."""
+    items: list[FileMapNumberIn]
+
+
+class FileMapNumbersSkippedOut(BaseModel):
+    file_path: str
+    reason: str
+
+
+class FileMapNumbersOut(BaseModel):
+    mapped: int
+    skipped: list[FileMapNumbersSkippedOut]
+
+
 class FileMapRangeIn(BaseModel):
     file_path: str
     from_number: float
