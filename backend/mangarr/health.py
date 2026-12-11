@@ -199,7 +199,7 @@ async def _run_checks(session: AsyncSession) -> list[Check]:
         if remaining > 0:
             checks.append(Check(
                 "warning", "Source",
-                f"{name} is failing and is skipped for another {max(1, round(remaining / 60))} min",
+                f"{registry.display_name(name)} is failing and is skipped for another {max(1, round(remaining / 60))} min",
                 "Usually the site is down or rate-limiting. It is retried automatically.",
             ))
 

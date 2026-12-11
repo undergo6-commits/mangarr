@@ -100,6 +100,31 @@ async def test_health_flags_missing_root_and_paused_queue(session, tmp_path, mon
     assert {d.available for d in disks if d.path == str(tmp_path)} == {True}
 
 
+async def test_health_names_skipped_sources(session, tmp_path, monkeypatch):
+    import json
+    import time
+
+    from mangarr.config import config
+    from mangarr.sources import registry, suwayomi
+
+    monkeypatch.setattr(config, "data_dir", tmp_path)
+    monkeypatch.setattr(health, "_checks_cache", None)
+    monkeypatch.setattr(registry, "DIRECT_SOURCES", dict(registry.DIRECT_SOURCES))
+    monkeypatch.setattr(suwayomi, "_signature", None)
+    suwayomi.sync(registry.DIRECT_SOURCES, {
+        "suwayomi_enabled": "true", "suwayomi_url": "http://suwa:4567",
+        "suwayomi_sources": json.dumps([{"id": "7", "name": "Flame Comics", "lang": "en"}]),
+    })
+    tasks._source_retry_at["suwa-7"] = time.monotonic() + 600
+    tasks._source_retry_at["suwa-999"] = time.monotonic() + 600  # no longer selected
+
+    messages = [c.message for c in await health.run_checks(session) if c.source == "Source"]
+
+    assert any(m.startswith("Flame Comics (EN) · Suwayomi is failing") for m in messages)
+    assert any(m.startswith("suwa-999 is failing") for m in messages)
+    assert not any(m.startswith("suwa-7 ") for m in messages)
+
+
 async def test_blocklist_lists_and_clears_blocking_failures(session):
     series = Series(title="Blocked", sort_title="blocked")
     chapter = Chapter(number=4.0, monitored=True)
