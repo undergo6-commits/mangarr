@@ -170,15 +170,19 @@ def _summary(window: _Window) -> dict:
             "sites": out}
 
 
+_last_hour: dict | None = None
+
+
 def snapshot() -> dict:
-    return {"this_hour": _summary(_hour), "since_start": _summary(_total)}
+    return {"this_hour": _summary(_hour), "last_hour": _last_hour, "since_start": _summary(_total)}
 
 
 def log_and_reset_hour() -> dict:
     """Scheduled hourly: one summary line plus one line per busy site."""
-    global _hour
+    global _hour, _last_hour
     summary = _summary(_hour)
     _hour = _Window()
+    _last_hour = summary
     if not summary["requests"]:
         return summary
     reasons = ", ".join(f"{k} {v}" for k, v in summary["by_reason"].items())
@@ -194,5 +198,5 @@ def log_and_reset_hour() -> dict:
 
 def reset() -> None:
     """Tests."""
-    global _hour, _total
-    _hour, _total = _Window(), _Window()
+    global _hour, _total, _last_hour
+    _hour, _total, _last_hour = _Window(), _Window(), None

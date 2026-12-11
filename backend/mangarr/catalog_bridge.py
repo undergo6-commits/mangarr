@@ -796,6 +796,9 @@ async def refresh_overview(full: bool = False) -> None:
             await asyncio.to_thread(_save_overview)
             log.info("Catalog overview: %d series (%d recalculated%s) in %.1fs", len(rows),
                      _last_pass["calculated"], ", full" if full else "", time.monotonic() - started)
+            # Fork: System → Performance
+            _last_pass.update(series=len(rows), seconds=round(time.monotonic() - started, 2),
+                              full=bool(full), at=utcnow())
             if not _overview["again"]:
                 break
             full = _overview.pop("again_full", False)

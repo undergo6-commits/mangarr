@@ -5,6 +5,13 @@ repository.
 
 ## December 2026
 
+### System → Performance
+- A new **Performance** tab under System shows how long the last
+  new-chapter check and Catalog check took, how long each task takes (last
+  20 runs), web requests per site (this hour, last hour, since start; how
+  often a site said to slow down or failed), and how much disk the saved
+  data uses next to the free space. Read-only; numbers reset on restart.
+
 ### Performance: saved chapter lists, tidier saved caches
 - Chapter and volume lists from Wikipedia and Viz are kept on disk for their
   24 hours (`metadata-cache.db` in the data folder), so the first check for

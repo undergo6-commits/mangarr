@@ -580,6 +580,8 @@ _full_check_at: dict[int, float] = {}
 _other_sources_memo: dict[int, tuple[frozenset, frozenset]] = {}
 _folder_scan_at: dict[int, float] = {}
 PASS_STATS = {"series_partial": 0, "series_full": 0, "queries_skipped": 0, "scans_skipped": 0}
+# Fork: the last finished new-chapter check (System → Performance)
+LAST_PASS: dict = {}
 
 
 def _full_check_due(series_id: int) -> bool:
@@ -3327,6 +3329,11 @@ async def monitor_all(released_within_days: int | None = None) -> None:
                 log.exception("monitor pass failed for series %d", series_id)
         finally:
             lock.release()
+    # Fork: System → Performance
+    LAST_PASS.update(
+        series=len(series_ids), seconds=round(time.monotonic() - pass_started, 1),
+        recent_days=released_within_days, at=datetime.now(timezone.utc), **PASS_STATS,
+    )
     log.info(
         "monitor pass%s: %d series in %.0fs; %d checked their preferred source only "
         "(%d source list requests skipped), %d checked every source, %d folder scans skipped",

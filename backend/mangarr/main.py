@@ -28,6 +28,7 @@ from .api import (
 )
 from .api import catalog as catalog_api
 from .api import source_report as source_report_api
+from .api import performance as performance_api
 from .api.deps import get_api_key, require_api_access
 from .browser_setup import load_browser_login, prepare_environment_login
 from .config import config
@@ -108,6 +109,7 @@ api.include_router(queue.router)
 api.include_router(settings.router)
 api.include_router(apikeys.router)
 api.include_router(system.router)
+api.include_router(performance_api.router)  # fork: System → Performance
 api.include_router(database.router)
 api.include_router(sysinfo.router)
 api.include_router(suwayomi.router)

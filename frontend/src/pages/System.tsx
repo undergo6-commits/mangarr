@@ -19,6 +19,7 @@ const TABS = [
   ["sources", "Sources"],
   ["match-check", "Needs Attention"],
   ["stats", "Statistics"],
+  ["performance", "Performance"],
   ["cleanup", "Cleanup"],
   ["database", "Database"],
 ] as const;
